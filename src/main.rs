@@ -1,8 +1,12 @@
 //! Minimal local CLI: `list` renders a snapshot, `check` validates one against a schema,
-//! and `emit` writes one back out with deterministic bytes.
+//! `emit` writes one back out with deterministic bytes, and `traverse` walks the lineage
+//! graph of a robot id on the in-memory Relate engine.
 //! The binary name `priora` is provisional: the product name is undecided.
 
+use std::collections::BTreeMap;
 use std::fs;
+
+use relate::{Database, Value};
 
 const USAGE: &str = "\
 priora (provisional CLI name; product name undecided)
@@ -11,11 +15,15 @@ Usage: priora [OPTIONS]
        priora list <SNAPSHOT.json>
        priora check <SNAPSHOT.json> <SCHEMA.json>
        priora emit <IN.json> <OUT.json>
+       priora traverse <SNAPSHOT.json> <ROBOT_ID>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
   check <SNAPSHOT.json> <SCHEMA.json>   Fail unless the snapshot conforms to the schema (exit 2)
   emit <IN.json> <OUT.json>              Write the snapshot JSON back out, byte-identical on every run
+  traverse <SNAPSHOT.json> <ROBOT_ID>   List the SimulationAsset/Dataset/Model nodes linked to a
+                                        robot id, each connecting edge's asserting_source, and the
+                                        unresolved conflicts, on the in-memory Relate engine
 
 Options:
   -h, --help     Print usage and exit
@@ -302,7 +310,15 @@ fn render(doc: &Json) -> Result<String, String> {
         out.push_str(&format!("    asserting_source: {asserting}\n"));
     }
 
+    out.push_str(&render_conflicts(doc)?);
+    Ok(out)
+}
+
+// The conflicts block, printed verbatim by both `list` and `traverse`, so a
+// walk answer never differs from a listing in how unresolved conflicts read.
+fn render_conflicts(doc: &Json) -> Result<String, String> {
     let conflicts = doc.get("conflicts").and_then(Json::as_arr).ok_or("fixture is missing a 'conflicts' array")?;
+    let mut out = String::new();
     out.push_str("Conflicts:\n");
     for conflict in conflicts {
         let id = text(conflict, "id", "conflict")?;
@@ -418,6 +434,192 @@ fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> 
     fs::write(output_path, out)
         .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
     Ok(String::new())
+}
+
+// ---- traverse: the Relate walk ----
+//
+// `traverse` answers the snapshot's point: given a robot id (SO-101), which
+// public assets are linked to that robot in this snapshot, and where was each
+// link asserted? The snapshot is loaded into an in-memory Relate graph — the
+// `relate` crate's embedded OpenCypher engine, `Database::open(":memory:")`,
+// with no server, no Neo4j, nothing installed, and no network — and the walk
+// itself is one Cypher query, so the traversal runs inside the engine.
+//
+// The robot id is anchored on Robot nodes only. The committed fixture has no
+// Robot node at all, so its answer is "none": the SO-101 conflict claim never
+// becomes a node, and no Robot is invented from it. Conflicts always print.
+
+// Does any Robot node carry the argument as its snapshot id? `count` answers
+// 0 in one row when none does, so the anchor check is one query.
+const ANCHOR_QUERY: &str = "MATCH (robot:Robot {snapshot_id: $robot}) RETURN count(robot) AS robots";
+
+// The walk: anchor on the Robot, then follow every relationship type, in
+// either direction, out to 3 hops (the ontology's whole chain is 2: Model
+// -derived_from-> Dataset -uses-> Robot) and keep the issue's three kinds.
+// `rels` holds the path's edges in start-to-linked order, so `last(rels)` is
+// the edge directly connecting the listed node and `asserting_source` is that
+// edge's source URL. SimulationAsset has no ontology relationship, so a
+// schema-conformant snapshot cannot link one yet and this query never returns
+// a SimulationAsset row; `ORDER BY` makes the listing deterministic.
+const WALK_QUERY: &str = "\
+    MATCH (robot:Robot {snapshot_id: $robot}) \
+    MATCH (robot)-[rels*1..3]-(linked) \
+    WHERE linked:SimulationAsset OR linked:Dataset OR linked:Model \
+    RETURN linked.snapshot_id AS id, linked.label AS label, labels(linked) AS kinds, \
+           type(last(rels)) AS relation, last(rels).asserting_source AS source \
+    ORDER BY id, relation, source";
+
+// Node kinds become Cypher labels and edge relations become relationship
+// types, and both come from snapshot data, so they are backtick-quoted with
+// any internal backtick doubled.
+fn cypher_ident(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+// A snapshot node as a Relate property map: `id` becomes `snapshot_id` (how
+// edges and the anchor reference nodes), `kind` becomes the label, and every
+// other scalar property is carried over. Arrays, objects, and null are not
+// ontology properties (the schema models no such datatypes) and are skipped.
+fn node_params(node: &Json, name: &str) -> Result<BTreeMap<String, Value>, String> {
+    let mut props = BTreeMap::new();
+    if let Some(entries) = node.as_obj() {
+        for (key, value) in entries {
+            if key == "id" || key == "kind" {
+                continue;
+            }
+            let value = match value {
+                Json::Str(text) => Value::String(text.as_str().into()),
+                Json::Bool(flag) => Value::Bool(*flag),
+                Json::Num(number) => {
+                    if let Ok(int) = number.parse::<i64>() {
+                        Value::Int(int)
+                    } else {
+                        let float = number.parse::<f64>().map_err(|_| {
+                            format!("error: {name} has a malformed number in '{key}': {number}")
+                        })?;
+                        Value::Float(float)
+                    }
+                }
+                Json::Null | Json::Arr(_) | Json::Obj(_) => continue,
+            };
+            props.insert(key.clone(), value);
+        }
+    }
+    let id = text(node, "id", name)?;
+    props.insert("snapshot_id".to_owned(), Value::String(id.into()));
+    Ok(props)
+}
+
+// The first Cypher label of a `labels()` result: every loaded node carries
+// exactly one label, its snapshot kind.
+fn first_label(value: &Value) -> Option<&str> {
+    match value {
+        Value::List(labels) => labels.first().and_then(Value::as_string),
+        _ => None,
+    }
+}
+
+fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("error: cannot read fixture '{path}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid fixture '{path}': {error}"))?;
+
+    let db = Database::open(":memory:")
+        .map_err(|error| format!("error: cannot open the in-memory graph: {error}"))?;
+    let mut conn = db
+        .connect()
+        .map_err(|error| format!("error: cannot connect to the in-memory graph: {error}"))?;
+
+    // Load nodes: one CREATE per node, `kind` as the label, all values as the
+    // one `$props` parameter so snapshot data never enters the Cypher text.
+    if let Some(nodes) = doc.get("nodes").and_then(Json::as_arr) {
+        for (index, node) in nodes.iter().enumerate() {
+            let name = match node.get("id").and_then(Json::as_str) {
+                Some(id) => format!("node '{id}'"),
+                None => format!("node #{}", index + 1),
+            };
+            let props = node_params(node, &name)?;
+            let query = match node.get("kind").and_then(Json::as_str) {
+                Some(kind) => format!("CREATE (n:{} $props)", cypher_ident(kind)),
+                None => "CREATE (n $props)".to_owned(),
+            };
+            let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
+            conn.query_with_params(&query, params)
+                .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
+        }
+    }
+
+    // Load edges: one MATCH+CREATE per edge. An edge whose endpoints do not
+    // exist (which `check` rejects) matches nothing and contributes no link.
+    if let Some(edges) = doc.get("edges").and_then(Json::as_arr) {
+        for (index, edge) in edges.iter().enumerate() {
+            let name = format!("edge {}", index + 1);
+            let from = text(edge, "from", &name)?;
+            let to = text(edge, "to", &name)?;
+            let relation = text(edge, "relation", &name)?;
+            let source = text(edge, "asserting_source", &name)?;
+            let query = format!(
+                "MATCH (a {{snapshot_id: $from}}), (b {{snapshot_id: $to}}) \
+                 CREATE (a)-[:{} {{asserting_source: $src}}]->(b)",
+                cypher_ident(relation)
+            );
+            let params = BTreeMap::from([
+                ("from".to_owned(), Value::String(from.into())),
+                ("to".to_owned(), Value::String(to.into())),
+                ("src".to_owned(), Value::String(source.into())),
+            ]);
+            conn.query_with_params(&query, params).map_err(|error| {
+                format!("error: cannot load {name} into the graph: {error}")
+            })?;
+        }
+    }
+
+    let params = BTreeMap::from([("robot".to_owned(), Value::String(robot_id.into()))]);
+    let anchored = conn
+        .query_with_params(ANCHOR_QUERY, params.clone())
+        .map_err(|error| format!("error: the graph walk failed: {error}"))?;
+    let robots = anchored
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(Value::as_int)
+        .unwrap_or(0);
+    let walked = conn
+        .query_with_params(WALK_QUERY, params)
+        .map_err(|error| format!("error: the graph walk failed: {error}"))?;
+
+    let mut out = String::new();
+    if robots == 0 {
+        // No Robot node carries this id, so nothing is linked; the conflict
+        // claim that mentions the robot never becomes a node.
+        out.push_str(&format!(
+            "Linked from {robot_id}: none (no Robot node with id '{robot_id}')\n"
+        ));
+    } else if walked.rows.is_empty() {
+        out.push_str(&format!("Linked from {robot_id}: none\n"));
+    } else {
+        out.push_str(&format!("Linked from {robot_id}:\n"));
+        // Column order is fixed by WALK_QUERY's RETURN clause.
+        for row in &walked.rows {
+            let id = row[0].as_string().unwrap_or("");
+            let label = row[1].as_string().unwrap_or("");
+            let kind = first_label(&row[2]).unwrap_or("");
+            let relation = row[3].as_string().unwrap_or("");
+            let source = row[4].as_string().unwrap_or("");
+            if label.is_empty() {
+                out.push_str(&format!("  [{id}]\n"));
+            } else {
+                out.push_str(&format!("  [{id}] {label}\n"));
+            }
+            out.push_str(&format!("    kind: {kind}\n"));
+            out.push_str(&format!("    relation: {relation}\n"));
+            out.push_str(&format!("    asserting_source: {source}\n"));
+        }
+    }
+    out.push_str(&render_conflicts(&doc)?);
+    Ok(out)
 }
 
 // Only the schema.json parts the checker reads: each label's allowed properties
@@ -794,6 +996,14 @@ fn run(args: &[String]) -> Result<String, String> {
             }
             emit_snapshot(&args[1], &args[2])
         }
+        Some("traverse") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'traverse' needs exactly two arguments: a local snapshot JSON and a robot id\n\n{USAGE}"
+                ));
+            }
+            traverse_snapshot(&args[1], &args[2])
+        }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
 }
@@ -872,6 +1082,7 @@ mod tests {
         assert!(output.contains("Usage: priora"), "{output}");
         assert!(output.contains("priora list"), "{output}");
         assert!(output.contains("priora check"), "{output}");
+        assert!(output.contains("priora traverse"), "{output}");
     }
 
     #[test]
@@ -1216,5 +1427,228 @@ mod tests {
         let error = run(&args(&["emit", fixture.as_str(), out.as_str()]))
             .expect_err("emit into a missing directory should fail");
         assert!(error.contains("cannot write snapshot"), "{error}");
+    }
+
+    // ---- traverse: the Relate walk (issue #8) ----
+
+    // The committed fixture's conflicts, exactly as `list` prints them; the
+    // walk answers must keep this block byte-identical and unresolved.
+    fn committed_conflicts_block() -> String {
+        let mut lines = vec![
+            "Conflicts:".to_owned(),
+            "  [dataset-robot-type] robot type of lerobot/svla_so101_pickplace".to_owned(),
+            "    status: unresolved".to_owned(),
+            "    claim: SO-101 (repository name implies SO-101)".to_owned(),
+        ];
+        lines.push(format!("      source_url: {REPO_URL}"));
+        lines.push("    claim: so100_follower (meta/info.json declares robot_type so100_follower)".to_owned());
+        lines.push(format!("      source_url: {INFO_URL}"));
+        lines.join("\n") + "\n"
+    }
+
+    #[test]
+    fn traverse_of_the_committed_fixture_links_nothing_and_keeps_the_conflict() {
+        // The committed fixture has no Robot node and no edges, so nothing
+        // is linked to SO-101: the walk answer is none, the SO-101 conflict
+        // claim never becomes a Robot, and the conflict stays unresolved.
+        let path = fixture_path();
+        let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
+            .expect("traverse of the committed fixture should succeed");
+
+        let expected = format!(
+            "Linked from SO-101: none (no Robot node with id 'SO-101')\n{}",
+            committed_conflicts_block()
+        );
+        assert_eq!(output, expected);
+    }
+
+    // A check-conformant, test-only snapshot: a Robot SO-101, a Dataset that
+    // `uses` it, a Model `derived_from` that Dataset (each edge with its own
+    // asserting_source URL), one unlinked SimulationAsset, and the committed
+    // fixture's unresolved conflict. Never committed as the fixture.
+    const WALK_SNAPSHOT: &str = r#"{
+  "nodes": [
+    {
+      "id": "SO-101",
+      "label": "SO-101 follower arm (synthetic)",
+      "kind": "Robot",
+      "source_url": "https://example.org/robots/so101",
+      "retrieved_at": "2026-12-01T10:38:30Z"
+    },
+    {
+      "id": "d1",
+      "label": "lerobot/svla_so101_pickplace dataset (synthetic walk snapshot)",
+      "kind": "Dataset",
+      "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "license": "apache-2.0",
+      "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
+      "codebase_version": "v3.0"
+    },
+    {
+      "id": "m1",
+      "label": "act-so101 pick policy (synthetic)",
+      "kind": "Model",
+      "source_url": "https://example.org/models/act-so101",
+      "retrieved_at": "2026-12-01T10:38:30Z"
+    },
+    {
+      "id": "s1",
+      "label": "so101 pick-place scene (synthetic, unlinked)",
+      "kind": "SimulationAsset",
+      "source_url": "https://example.org/assets/so101-scene",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "format": "urdf"
+    }
+  ],
+  "edges": [
+    {
+      "from": "d1",
+      "to": "SO-101",
+      "relation": "uses",
+      "asserting_source": "https://example.org/claims/d1-uses-so101"
+    },
+    {
+      "from": "m1",
+      "to": "d1",
+      "relation": "derived_from",
+      "asserting_source": "https://example.org/claims/m1-derived-from-d1"
+    }
+  ],
+  "conflicts": [
+    {
+      "id": "dataset-robot-type",
+      "subject": "robot type of lerobot/svla_so101_pickplace",
+      "status": "unresolved",
+      "claims": [
+        {
+          "value": "SO-101 (repository name implies SO-101)",
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace"
+        },
+        {
+          "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
+        }
+      ]
+    }
+  ]
+}"#;
+
+    fn walk_snapshot_path(tag: &str) -> String {
+        let path = temp_path(tag);
+        fs::write(&path, WALK_SNAPSHOT).expect("the test-only walk snapshot should be writable");
+        path
+    }
+
+    #[test]
+    fn the_walk_snapshot_conforms_to_the_committed_schema() {
+        // The walk proof below only counts if its snapshot is legal: the
+        // `uses` edge is Dataset -> Robot, the `derived_from` edge is
+        // Model -> Dataset, and every property fits the committed schema.
+        let path = walk_snapshot_path("walk-check");
+        let schema = schema_path();
+        let output = run(&args(&["check", path.as_str(), schema.as_str()]))
+            .expect("the test-only walk snapshot should conform to the committed schema");
+        assert!(output.contains("OK"), "{output}");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn traverse_lists_linked_nodes_with_each_edge_source_url() {
+        let path = walk_snapshot_path("walk-traverse");
+        let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
+            .expect("traverse of the walk snapshot should succeed");
+
+        let linked = [
+            "Linked from SO-101:",
+            "  [d1] lerobot/svla_so101_pickplace dataset (synthetic walk snapshot)",
+            "    kind: Dataset",
+            "    relation: uses",
+            "    asserting_source: https://example.org/claims/d1-uses-so101",
+            "  [m1] act-so101 pick policy (synthetic)",
+            "    kind: Model",
+            "    relation: derived_from",
+            "    asserting_source: https://example.org/claims/m1-derived-from-d1",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(
+            output,
+            linked + &committed_conflicts_block(),
+            "the walk must list the Dataset and the Model, each with its connecting edge's asserting_source"
+        );
+        assert!(!output.contains("[s1]"), "an unlinked SimulationAsset must not be listed: {output}");
+        assert!(
+            !output.contains("kind: SimulationAsset"),
+            "no SimulationAsset link may be invented: {output}"
+        );
+        assert!(output.contains("status: unresolved"), "{output}");
+        assert!(output.contains(REPO_URL), "{output}");
+        assert!(output.contains(INFO_URL), "{output}");
+        assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn traverse_of_a_linked_robot_with_no_edges_answers_none() {
+        // A Robot node exists but nothing links to it: the answer is none,
+        // without the no-robot note, and the conflict still prints.
+        let snapshot = mutated_fixture(&[(
+            "\"codebase_version\": \"v3.0\"\n    }",
+            "\"codebase_version\": \"v3.0\"\n    },\n    {\n      \"id\": \"SO-101\",\n      \
+             \"label\": \"SO-101 follower arm (synthetic)\",\n      \"kind\": \"Robot\",\n      \
+             \"source_url\": \"https://example.com/robots/so101\",\n      \"retrieved_at\": \
+             \"2026-12-01T10:38:30Z\"\n    }",
+        )]);
+        let path = temp_path("walk-no-edges");
+        fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
+        let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
+            .expect("traverse with an unlinked robot should succeed");
+        let expected = format!("Linked from SO-101: none\n{}", committed_conflicts_block());
+        assert_eq!(output, expected);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn traverse_without_two_arguments_is_an_error() {
+        let error = run(&args(&["traverse"])).expect_err("traverse with no arguments should fail");
+        assert!(error.contains("needs exactly two arguments"), "{error}");
+        assert!(error.contains("Usage:"), "{error}");
+
+        let error = run(&args(&["traverse", "snapshot.json"]))
+            .expect_err("traverse with one argument should fail");
+        assert!(error.contains("needs exactly two arguments"), "{error}");
+
+        let error = run(&args(&["traverse", "a.json", "SO-101", "extra"]))
+            .expect_err("traverse with three arguments should fail");
+        assert!(error.contains("needs exactly two arguments"), "{error}");
+    }
+
+    #[test]
+    fn traverse_with_a_missing_fixture_is_an_error() {
+        let error = run(&args(&["traverse", "fixtures/does-not-exist.json", "SO-101"]))
+            .expect_err("traverse with a missing fixture should fail");
+        assert!(error.contains("cannot read fixture"), "{error}");
+    }
+
+    #[test]
+    fn help_wins_over_an_unknown_argument() {
+        // `--bogus --help` must stay a usage print (exit 0), not an error.
+        let output = run(&args(&["--bogus", "--help"]))
+            .expect("--bogus --help should print usage and succeed");
+        assert_eq!(output, USAGE);
+    }
+
+    #[test]
+    fn the_walk_runs_on_the_relate_in_memory_engine() {
+        // `traverse` walks on the `relate` crate's embedded in-memory engine;
+        // this pins that engine (and the crate's presence in the build): no
+        // server, no Neo4j, no store file, no network.
+        let db = relate::Database::open(":memory:").expect("the in-memory engine should open");
+        let mut conn = db.connect().expect("a connection should open");
+        let result = conn
+            .query("CREATE (n:Robot {snapshot_id: 'SO-101'}) RETURN n.snapshot_id AS id")
+            .expect("a Cypher statement should run");
+        assert_eq!(result.rows[0][0].as_string(), Some("SO-101"));
     }
 }

@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[dependencies]
+# In-memory property graph engine (Cypher, no server, no Neo4j) used by `traverse`.
+relate = { version = "1.5.0", default-features = false }
+
 [[bin]]
 name = "priora"
 path = "src/main.rs"
