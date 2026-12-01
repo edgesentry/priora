@@ -453,19 +453,25 @@ fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> 
 // 0 in one row when none does, so the anchor check is one query.
 const ANCHOR_QUERY: &str = "MATCH (robot:Robot {snapshot_id: $robot}) RETURN count(robot) AS robots";
 
-// The walk: anchor on the Robot, then follow every relationship type, in
-// either direction, out to 3 hops (the ontology's whole chain is 2: Model
-// -derived_from-> Dataset -uses-> Robot) and keep the issue's three kinds.
-// `rels` holds the path's edges in start-to-linked order, so `last(rels)` is
-// the edge directly connecting the listed node and `asserting_source` is that
-// edge's source URL. SimulationAsset has no ontology relationship, so a
+// The walk: anchor on the Robot, then follow the ontology's direction only,
+// out to 3 hops. Both relationships point toward the robot — `uses` is
+// Dataset->Robot and `derived_from` is Model->Dataset — so every path from
+// the robot to a linked asset runs along incoming edges,
+// `(robot)<-[rels*1..3]-(linked)`; the reverse of a relationship is never
+// followed, so a Dataset is never listed through a Model. `rels` holds the
+// path's edges in robot-to-linked order, so `last(rels)` is the edge incident
+// on the listed node: a Dataset is listed with its `uses` URL and a Model
+// with its `derived_from` URL. DISTINCT keeps each (linked node, attaching
+// relation, asserting_source) once — a Model with two `derived_from` edges is
+// two rows, one per connecting edge, each with that edge's source URL, and
+// nothing else. SimulationAsset has no ontology relationship, so a
 // schema-conformant snapshot cannot link one yet and this query never returns
 // a SimulationAsset row; `ORDER BY` makes the listing deterministic.
 const WALK_QUERY: &str = "\
     MATCH (robot:Robot {snapshot_id: $robot}) \
-    MATCH (robot)-[rels*1..3]-(linked) \
+    MATCH (robot)<-[rels*1..3]-(linked) \
     WHERE linked:SimulationAsset OR linked:Dataset OR linked:Model \
-    RETURN linked.snapshot_id AS id, linked.label AS label, labels(linked) AS kinds, \
+    RETURN DISTINCT linked.snapshot_id AS id, linked.label AS label, labels(linked) AS kinds, \
            type(last(rels)) AS relation, last(rels).asserting_source AS source \
     ORDER BY id, relation, source";
 
@@ -1585,6 +1591,178 @@ mod tests {
         assert!(output.contains("status: unresolved"), "{output}");
         assert!(output.contains(REPO_URL), "{output}");
         assert!(output.contains(INFO_URL), "{output}");
+        assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
+        let _ = fs::remove_file(&path);
+    }
+
+    // A check-conformant, test-only diamond: two Datasets `uses` the Robot
+    // SO-101 and one Model is `derived_from` both, so the Robot sits under
+    // two 2-hop paths that meet at the Model, plus one unlinked
+    // SimulationAsset and the committed fixture's unresolved conflict. This
+    // shape is the directed-walk proof: an undirected walk also reaches d1
+    // through d1 <- m1 <- d2 <- robot (and d2 the mirror way), which lists
+    // each Dataset a second time with `derived_from` and the Model's
+    // asserting URL — the wrong source attributed to the wrong node.
+    const WALK_DIAMOND_SNAPSHOT: &str = r#"{
+  "nodes": [
+    {
+      "id": "SO-101",
+      "label": "SO-101 follower arm (synthetic)",
+      "kind": "Robot",
+      "source_url": "https://example.org/robots/so101",
+      "retrieved_at": "2026-12-01T10:38:30Z"
+    },
+    {
+      "id": "d1",
+      "label": "lerobot/svla_so101_pickplace dataset (synthetic, diamond)",
+      "kind": "Dataset",
+      "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "license": "apache-2.0",
+      "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
+      "codebase_version": "v3.0"
+    },
+    {
+      "id": "d2",
+      "label": "so101 mirror dataset (synthetic, diamond)",
+      "kind": "Dataset",
+      "source_url": "https://example.org/datasets/so101-mirror",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "license": "apache-2.0",
+      "info_json_url": "https://example.org/datasets/so101-mirror/meta/info.json",
+      "codebase_version": "v3.0"
+    },
+    {
+      "id": "m1",
+      "label": "act-so101 pick policy (synthetic, diamond)",
+      "kind": "Model",
+      "source_url": "https://example.org/models/act-so101",
+      "retrieved_at": "2026-12-01T10:38:30Z"
+    },
+    {
+      "id": "s1",
+      "label": "so101 pick-place scene (synthetic, unlinked)",
+      "kind": "SimulationAsset",
+      "source_url": "https://example.org/assets/so101-scene",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "format": "urdf"
+    }
+  ],
+  "edges": [
+    {
+      "from": "d1",
+      "to": "SO-101",
+      "relation": "uses",
+      "asserting_source": "https://example.org/claims/d1-uses-so101"
+    },
+    {
+      "from": "d2",
+      "to": "SO-101",
+      "relation": "uses",
+      "asserting_source": "https://example.org/claims/d2-uses-so101"
+    },
+    {
+      "from": "m1",
+      "to": "d1",
+      "relation": "derived_from",
+      "asserting_source": "https://example.org/claims/m1-derived-from-d1"
+    },
+    {
+      "from": "m1",
+      "to": "d2",
+      "relation": "derived_from",
+      "asserting_source": "https://example.org/claims/m1-derived-from-d2"
+    }
+  ],
+  "conflicts": [
+    {
+      "id": "dataset-robot-type",
+      "subject": "robot type of lerobot/svla_so101_pickplace",
+      "status": "unresolved",
+      "claims": [
+        {
+          "value": "SO-101 (repository name implies SO-101)",
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace"
+        },
+        {
+          "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
+        }
+      ]
+    }
+  ]
+}"#;
+
+    fn walk_diamond_snapshot_path(tag: &str) -> String {
+        let path = temp_path(tag);
+        fs::write(&path, WALK_DIAMOND_SNAPSHOT)
+            .expect("the test-only diamond walk snapshot should be writable");
+        path
+    }
+
+    #[test]
+    fn the_diamond_walk_snapshot_conforms_to_the_committed_schema() {
+        // The diamond proof below only counts if its snapshot is legal: both
+        // `uses` edges are Dataset -> Robot, both `derived_from` edges are
+        // Model -> Dataset, and every property fits the committed schema.
+        let path = walk_diamond_snapshot_path("diamond-check");
+        let schema = schema_path();
+        let output = run(&args(&["check", path.as_str(), schema.as_str()]))
+            .expect("the test-only diamond snapshot should conform to the committed schema");
+        assert!(output.contains("OK"), "{output}");
+        assert!(output.contains("nodes: 5, edges: 4"), "{output}");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn traverse_of_the_diamond_lists_each_link_once_with_its_own_source() {
+        // The directed-walk proof. The walk follows the ontology's direction
+        // only (`uses` Dataset -> Robot, `derived_from` Model -> Dataset), so
+        // each Dataset is listed once with its own `uses` asserting_source,
+        // and the Model is listed once per connecting `derived_from` edge,
+        // each with that edge's own URL. The old undirected query failed
+        // here: it listed each Dataset a second time with relation
+        // `derived_from` and the Model's URL.
+        let path = walk_diamond_snapshot_path("diamond-traverse");
+        let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
+            .expect("traverse of the diamond snapshot should succeed");
+
+        let linked = [
+            "Linked from SO-101:",
+            "  [d1] lerobot/svla_so101_pickplace dataset (synthetic, diamond)",
+            "    kind: Dataset",
+            "    relation: uses",
+            "    asserting_source: https://example.org/claims/d1-uses-so101",
+            "  [d2] so101 mirror dataset (synthetic, diamond)",
+            "    kind: Dataset",
+            "    relation: uses",
+            "    asserting_source: https://example.org/claims/d2-uses-so101",
+            "  [m1] act-so101 pick policy (synthetic, diamond)",
+            "    kind: Model",
+            "    relation: derived_from",
+            "    asserting_source: https://example.org/claims/m1-derived-from-d1",
+            "  [m1] act-so101 pick policy (synthetic, diamond)",
+            "    kind: Model",
+            "    relation: derived_from",
+            "    asserting_source: https://example.org/claims/m1-derived-from-d2",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(
+            output,
+            linked + &committed_conflicts_block(),
+            "the walk must follow ontology direction: each Dataset once with its own uses URL, the Model once per derived_from edge"
+        );
+        assert!(
+            !output.contains("kind: Dataset\n    relation: derived_from"),
+            "a Dataset must never be listed through the Model's edge: {output}"
+        );
+        assert!(!output.contains("[s1]"), "an unlinked SimulationAsset must not be listed: {output}");
+        assert!(
+            !output.contains("kind: SimulationAsset"),
+            "no SimulationAsset link may be invented: {output}"
+        );
+        assert!(output.contains("status: unresolved"), "{output}");
         assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
         let _ = fs::remove_file(&path);
     }
