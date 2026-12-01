@@ -4,3 +4,4 @@ Local CLI entry point: `cargo run -- --help` (CLI name `priora` is provisional; 
 List the committed local fixture: `cargo run -- list fixtures/snapshot.json`.
 Check the fixture against the generated schema: `cargo run -- check fixtures/snapshot.json schema.json` (`schema.json` comes from `ontographia schema ontology/lineage.native.yaml --json-out schema.json`; never hand-edit it).
 Emit the fixture to a new snapshot file, byte-identical on every run: `cargo run -- emit fixtures/snapshot.json OUT.json`.
+List the assets linked to a robot id by following the snapshot's relationships in ontology direction on the in-memory Relate engine (no server, no Neo4j, no network): `cargo run -- traverse fixtures/snapshot.json SO-101`.
