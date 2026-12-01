@@ -1,9 +1,9 @@
 [package]
-name = "placeholder-cli"
+name = "priora"
 version = "0.1.0"
 edition = "2021"
 publish = false
 
 [[bin]]
-name = "placeholder-cli"
+name = "priora"
 path = "src/main.rs"

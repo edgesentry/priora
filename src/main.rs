@@ -1,13 +1,13 @@
 //! Minimal local entry point for future commands.
-//! The binary name is a deliberate placeholder: the product and CLI name are undecided.
+//! The binary name `priora` is provisional: the product name is undecided.
 
 use std::fs;
 
 const USAGE: &str = "\
-placeholder-cli (placeholder name; product and CLI name undecided)
+priora (provisional CLI name; product name undecided)
 
-Usage: placeholder-cli [OPTIONS]
-       placeholder-cli list <SNAPSHOT.json>
+Usage: priora [OPTIONS]
+       priora list <SNAPSHOT.json>
 
 Commands:
   list <SNAPSHOT.json>  List nodes, edges, and conflicts from a local fixture snapshot
@@ -292,7 +292,7 @@ fn run(args: &[String]) -> Result<String, String> {
         return Ok(USAGE.to_owned());
     }
     if args.iter().any(|arg| arg == "-V" || arg == "--version") {
-        return Ok(format!("placeholder-cli {}\n", env!("CARGO_PKG_VERSION")));
+        return Ok(format!("priora {}\n", env!("CARGO_PKG_VERSION")));
     }
     match args.first().map(String::as_str) {
         None => Ok(USAGE.to_owned()),
@@ -341,7 +341,7 @@ mod tests {
     #[test]
     fn help_prints_usage() {
         let output = run(&args(&["--help"])).expect("--help should succeed");
-        assert!(output.contains("Usage: placeholder-cli"));
+        assert!(output.contains("Usage: priora"));
     }
 
     #[test]
