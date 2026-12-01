@@ -1,0 +1,53 @@
+{
+  "labels": {
+    "Robot": {
+      "properties": {
+        "label": "string",
+        "source_url": "iri",
+        "retrieved_at": "datetime",
+        "license": "string"
+      },
+      "unique_properties": []
+    },
+    "SimulationAsset": {
+      "properties": {
+        "label": "string",
+        "source_url": "iri",
+        "retrieved_at": "datetime",
+        "license": "string",
+        "format": "string"
+      },
+      "unique_properties": []
+    },
+    "Dataset": {
+      "properties": {
+        "label": "string",
+        "source_url": "iri",
+        "retrieved_at": "datetime",
+        "license": "string",
+        "info_json_url": "iri",
+        "codebase_version": "string"
+      },
+      "unique_properties": []
+    },
+    "Model": {
+      "properties": {
+        "label": "string",
+        "source_url": "iri",
+        "retrieved_at": "datetime",
+        "license": "string"
+      },
+      "unique_properties": []
+    }
+  },
+  "relationship_types": {
+    "derived_from": {
+      "from_class": "Model",
+      "to_class": "Dataset"
+    },
+    "uses": {
+      "from_class": "Dataset",
+      "to_class": "Robot"
+    }
+  }
+}
