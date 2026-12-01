@@ -486,7 +486,15 @@ fn cypher_ident(name: &str) -> String {
 // edges and the anchor reference nodes), `kind` becomes the label, and every
 // other scalar property is carried over. Arrays, objects, and null are not
 // ontology properties (the schema models no such datatypes) and are skipped.
+// `snapshot_id` itself is reserved for the node `id`, so a node that already
+// carries a JSON property of that name is refused with an error naming it,
+// never silently overwritten (issue #14).
 fn node_params(node: &Json, name: &str) -> Result<BTreeMap<String, Value>, String> {
+    if node.get("snapshot_id").is_some() {
+        return Err(format!(
+            "error: {name} already has a 'snapshot_id' property, which the load reserves for the node id"
+        ));
+    }
     let mut props = BTreeMap::new();
     if let Some(entries) = node.as_obj() {
         for (key, value) in entries {
@@ -1807,6 +1815,46 @@ mod tests {
         let error = run(&args(&["traverse", "fixtures/does-not-exist.json", "SO-101"]))
             .expect_err("traverse with a missing fixture should fail");
         assert!(error.contains("cannot read fixture"), "{error}");
+    }
+
+    // ---- snapshot_id is reserved (issue #14) ----
+
+    #[test]
+    fn a_node_with_a_json_snapshot_id_property_is_refused_and_named() {
+        // The load writes the node `id` into the Relate property
+        // `snapshot_id` — how edges and the Robot anchor reference nodes —
+        // so a JSON property of that name used to be silently replaced. The
+        // load must refuse it instead, naming the node.
+        let raw = r#"{"id": "1", "kind": "Dataset", "snapshot_id": "preexisting"}"#;
+        let node = Parser::new(raw).parse().expect("the node JSON should parse");
+        let error = node_params(&node, "node '1'")
+            .expect_err("a JSON 'snapshot_id' property must not be silently overwritten");
+        assert!(error.contains("node '1'"), "the error must name the node: {error}");
+        assert!(error.contains("snapshot_id"), "{error}");
+
+        // Without the property, `snapshot_id` still carries the node id.
+        let raw = r#"{"id": "1", "kind": "Dataset", "label": "a dataset"}"#;
+        let node = Parser::new(raw).parse().expect("the node JSON should parse");
+        let props = node_params(&node, "node '1'").expect("a node without the property should load");
+        assert_eq!(props.get("snapshot_id").and_then(Value::as_string), Some("1"));
+    }
+
+    #[test]
+    fn traverse_refuses_a_snapshot_whose_node_already_has_snapshot_id() {
+        // End to end: the committed fixture's node gains a JSON
+        // `snapshot_id` property, and `traverse` must fail the load naming
+        // the node rather than overwrite that value with the node id.
+        let snapshot = mutated_fixture(&[(
+            "\"codebase_version\": \"v3.0\"",
+            "\"codebase_version\": \"v3.0\",\n      \"snapshot_id\": \"not-the-node-id\"",
+        )]);
+        let path = temp_path("traverse-node-snapshot-id");
+        fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
+        let error = run(&args(&["traverse", path.as_str(), "SO-101"]))
+            .expect_err("traverse must refuse to overwrite a JSON 'snapshot_id'");
+        assert!(error.contains("node '1'"), "the error must name the node: {error}");
+        assert!(error.contains("snapshot_id"), "{error}");
+        let _ = fs::remove_file(&path);
     }
 
     #[test]
