@@ -1,4 +1,5 @@
-//! Minimal local CLI: `list` renders a snapshot, `check` validates one against a schema.
+//! Minimal local CLI: `list` renders a snapshot, `check` validates one against a schema,
+//! and `emit` writes one back out with deterministic bytes.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 use std::fs;
@@ -9,10 +10,12 @@ priora (provisional CLI name; product name undecided)
 Usage: priora [OPTIONS]
        priora list <SNAPSHOT.json>
        priora check <SNAPSHOT.json> <SCHEMA.json>
+       priora emit <IN.json> <OUT.json>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
   check <SNAPSHOT.json> <SCHEMA.json>   Fail unless the snapshot conforms to the schema (exit 2)
+  emit <IN.json> <OUT.json>              Write the snapshot JSON back out, byte-identical on every run
 
 Options:
   -h, --help     Print usage and exit
@@ -318,10 +321,103 @@ fn render(doc: &Json) -> Result<String, String> {
     Ok(out)
 }
 
+// Deterministic JSON writer: the mirror of the parser above. Objects keep their
+// input key order and arrays their input order (the parser stores both in Vecs,
+// never in a HashMap), numbers keep their source text, and the shape is fixed:
+// two-space indent, ": " after each key, empty arrays and objects inline, and a
+// single newline at EOF. No timestamp, hostname, or random id is added, so the
+// same parse always yields the same bytes.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            control if (control as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", control as u32)),
+            ch => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn write_json(value: &Json, indent: usize, out: &mut String) {
+    match value {
+        Json::Null => out.push_str("null"),
+        Json::Bool(true) => out.push_str("true"),
+        Json::Bool(false) => out.push_str("false"),
+        Json::Num(number) => out.push_str(number),
+        Json::Str(text) => out.push_str(&json_string(text)),
+        Json::Arr(items) => {
+            if items.is_empty() {
+                out.push_str("[]");
+                return;
+            }
+            out.push_str("[\n");
+            for (index, item) in items.iter().enumerate() {
+                out.push_str(&" ".repeat(indent + 2));
+                write_json(item, indent + 2, out);
+                if index + 1 < items.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(&" ".repeat(indent));
+            out.push(']');
+        }
+        Json::Obj(entries) => {
+            if entries.is_empty() {
+                out.push_str("{}");
+                return;
+            }
+            out.push_str("{\n");
+            for (index, (key, value)) in entries.iter().enumerate() {
+                out.push_str(&" ".repeat(indent + 2));
+                out.push_str(&json_string(key));
+                out.push_str(": ");
+                write_json(value, indent + 2, out);
+                if index + 1 < entries.len() {
+                    out.push(',');
+                }
+                out.push('\n');
+            }
+            out.push_str(&" ".repeat(indent));
+            out.push('}');
+        }
+    }
+}
+
+fn serialize_snapshot(doc: &Json) -> String {
+    let mut out = String::new();
+    write_json(doc, 0, &mut out);
+    out.push('\n');
+    out
+}
+
 fn list_snapshot(path: &str) -> Result<String, String> {
     let raw = fs::read_to_string(path).map_err(|error| format!("error: cannot read fixture '{path}': {error}"))?;
     let doc = Parser::new(&raw).parse().map_err(|error| format!("error: invalid fixture '{path}': {error}"))?;
     render(&doc)
+}
+
+// `emit` reads a snapshot, parses it once, and writes the serializer's bytes
+// back out. It adds nothing, so two runs on the same input write equal files.
+fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> {
+    let raw = fs::read_to_string(input_path)
+        .map_err(|error| format!("error: cannot read snapshot '{input_path}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid snapshot '{input_path}': {error}"))?;
+    let out = serialize_snapshot(&doc);
+    fs::write(output_path, out)
+        .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
+    Ok(String::new())
 }
 
 // Only the schema.json parts the checker reads: each label's allowed properties
@@ -690,6 +786,14 @@ fn run(args: &[String]) -> Result<String, String> {
             }
             check_snapshot(&args[1], &args[2])
         }
+        Some("emit") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'emit' needs exactly two local paths: an input snapshot JSON and an output snapshot JSON\n\n{USAGE}"
+                ));
+            }
+            emit_snapshot(&args[1], &args[2])
+        }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
 }
@@ -723,6 +827,21 @@ mod tests {
 
     fn schema_path() -> String {
         format!("{}/schema.json", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    // Unique per-test tags plus the process id keep parallel tests inside one
+    // `cargo test` run, and concurrent `cargo test` runs, from colliding in the
+    // shared temp directory.
+    fn temp_path(tag: &str) -> String {
+        format!("{}/priora-emit-{}-{tag}.json", std::env::temp_dir().display(), std::process::id())
+    }
+
+    // Emit the committed fixture once and return the path of the emitted file.
+    fn emitted_fixture(tag: &str) -> String {
+        let fixture = fixture_path();
+        let out = temp_path(tag);
+        run(&args(&["emit", fixture.as_str(), out.as_str()])).expect("emit of the committed fixture should succeed");
+        out
     }
 
     fn listing() -> String {
@@ -976,5 +1095,126 @@ mod tests {
     fn check_without_two_paths_is_an_error() {
         let error = run(&args(&["check"])).expect_err("check without paths should fail");
         assert!(error.contains("needs exactly two local paths"), "{error}");
+    }
+
+    #[test]
+    fn two_emits_of_the_committed_fixture_are_byte_identical() {
+        let fixture = fixture_path();
+        let first = temp_path("twice-first");
+        let second = temp_path("twice-second");
+
+        run(&args(&["emit", fixture.as_str(), first.as_str()])).expect("the first emit should succeed");
+        run(&args(&["emit", fixture.as_str(), second.as_str()])).expect("the second emit should succeed");
+        let first_bytes = fs::read(&first).expect("the first emitted file should be readable");
+        let second_bytes = fs::read(&second).expect("the second emitted file should be readable");
+        assert!(!first_bytes.is_empty(), "emit must write the snapshot out, not an empty file");
+        assert_eq!(first_bytes, second_bytes, "two emits of the same input must be byte-identical");
+
+        // The bytes on disk must come from the serializer, so a fresh
+        // serialization of the same parse is compared against them directly.
+        let raw = fs::read_to_string(&fixture).expect("committed fixture should be readable");
+        let doc = Parser::new(&raw).parse().expect("committed fixture should be valid JSON");
+        assert_eq!(
+            first_bytes.as_slice(),
+            serialize_snapshot(&doc).as_bytes(),
+            "the emitted file must equal a fresh serialization of the same parse"
+        );
+
+        let _ = fs::remove_file(&first);
+        let _ = fs::remove_file(&second);
+    }
+
+    #[test]
+    fn emit_of_the_committed_fixture_is_byte_identical_to_the_committed_file() {
+        let emitted = emitted_fixture("identity");
+        let emitted_bytes = fs::read(&emitted).expect("emitted file should be readable");
+        let fixture_bytes = fs::read(fixture_path()).expect("committed fixture should be readable");
+        assert_eq!(
+            emitted_bytes, fixture_bytes,
+            "emit of the committed fixture must reproduce the committed bytes exactly"
+        );
+        let _ = fs::remove_file(&emitted);
+    }
+
+    #[test]
+    fn emitted_snapshot_passes_check_against_the_committed_schema() {
+        let emitted = emitted_fixture("check");
+        let schema = schema_path();
+        let output = run(&args(&["check", emitted.as_str(), schema.as_str()]))
+            .expect("the emitted snapshot should conform to the committed schema");
+        assert!(output.contains("OK"), "{output}");
+        let _ = fs::remove_file(&emitted);
+    }
+
+    #[test]
+    fn listing_the_emitted_snapshot_keeps_the_committed_facts() {
+        let emitted = emitted_fixture("listing");
+        let output = run(&args(&["list", emitted.as_str()]))
+            .expect("the emitted snapshot should list like the committed fixture");
+
+        assert_eq!(output, listing(), "the emitted snapshot must list exactly like the committed fixture");
+        assert!(output.contains("kind: Dataset"), "{output}");
+        assert!(output.contains("Edges:\nConflicts:\n"), "edges must stay empty: {output}");
+        assert!(output.contains("status: unresolved"), "{output}");
+        assert!(output.contains(REPO_URL), "{output}");
+        assert!(output.contains(INFO_URL), "{output}");
+        assert_eq!(output.matches("license:").count(), 1, "{output}");
+        assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
+        assert!(!output.to_ascii_lowercase().contains("unspecified"), "{output}");
+        let _ = fs::remove_file(&emitted);
+    }
+
+    #[test]
+    fn emit_without_two_paths_is_an_error() {
+        let error = run(&args(&["emit"])).expect_err("emit with no paths should fail");
+        assert!(error.contains("needs exactly two local paths"), "{error}");
+        assert!(error.contains("Usage:"), "{error}");
+
+        let error = run(&args(&["emit", "snapshot.json"])).expect_err("emit with one path should fail");
+        assert!(error.contains("needs exactly two local paths"), "{error}");
+
+        let error = run(&args(&["emit", "a.json", "b.json", "c.json"]))
+            .expect_err("emit with three paths should fail");
+        assert!(error.contains("needs exactly two local paths"), "{error}");
+    }
+
+    #[test]
+    fn emit_with_a_missing_input_is_an_error() {
+        let out = temp_path("missing-input");
+        let error = run(&args(&["emit", "fixtures/does-not-exist.json", out.as_str()]))
+            .expect_err("emit with a missing input should fail");
+        assert!(error.contains("cannot read snapshot"), "{error}");
+        assert!(
+            !std::path::Path::new(&out).exists(),
+            "a failed emit must not create the output file"
+        );
+    }
+
+    #[test]
+    fn emit_with_invalid_json_is_an_error() {
+        let bad = temp_path("invalid-input");
+        fs::write(&bad, "{\"nodes\": [").expect("the temp input should be writable");
+        let out = temp_path("invalid-output");
+        let error = run(&args(&["emit", bad.as_str(), out.as_str()]))
+            .expect_err("emit with invalid JSON should fail");
+        assert!(error.contains("invalid snapshot"), "{error}");
+        assert!(
+            !std::path::Path::new(&out).exists(),
+            "a failed emit must not create the output file"
+        );
+        let _ = fs::remove_file(&bad);
+    }
+
+    #[test]
+    fn emit_into_a_missing_directory_is_an_error() {
+        let fixture = fixture_path();
+        let out = format!(
+            "{}/priora-emit-{}-no-such-dir/out.json",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        let error = run(&args(&["emit", fixture.as_str(), out.as_str()]))
+            .expect_err("emit into a missing directory should fail");
+        assert!(error.contains("cannot write snapshot"), "{error}");
     }
 }
