@@ -1,4 +1,4 @@
-//! Minimal local entry point for future commands.
+//! Minimal local CLI: `list` renders a snapshot, `check` validates one against a schema.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 use std::fs;
@@ -8,14 +8,21 @@ priora (provisional CLI name; product name undecided)
 
 Usage: priora [OPTIONS]
        priora list <SNAPSHOT.json>
+       priora check <SNAPSHOT.json> <SCHEMA.json>
 
 Commands:
-  list <SNAPSHOT.json>  List nodes, edges, and conflicts from a local fixture snapshot
+  list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
+  check <SNAPSHOT.json> <SCHEMA.json>   Fail unless the snapshot conforms to the schema (exit 2)
 
 Options:
   -h, --help     Print usage and exit
   -V, --version  Print version and exit
 ";
+
+// Snapshot envelope keys; everything else must be an ontology property or a violation.
+const SNAPSHOT_TOP_LEVEL_KEYS: [&str; 3] = ["nodes", "edges", "conflicts"];
+const NODE_ENVELOPE_KEYS: [&str; 2] = ["id", "kind"];
+const EDGE_ENVELOPE_KEYS: [&str; 4] = ["from", "to", "relation", "asserting_source"];
 
 // A tiny JSON reader keeps the CLI dependency-free: no crates to fetch and no network use.
 #[allow(dead_code)]
@@ -47,6 +54,13 @@ impl Json {
     fn as_arr(&self) -> Option<&[Json]> {
         match self {
             Json::Arr(values) => Some(values),
+            _ => None,
+        }
+    }
+
+    fn as_obj(&self) -> Option<&[(String, Json)]> {
+        match self {
+            Json::Obj(entries) => Some(entries),
             _ => None,
         }
     }
@@ -233,6 +247,27 @@ fn text<'a>(value: &'a Json, key: &str, place: &str) -> Result<&'a str, String> 
     value.get(key).and_then(Json::as_str).ok_or_else(|| format!("missing '{key}' in {place}"))
 }
 
+fn render_value(value: &Json) -> String {
+    match value {
+        Json::Null => "null".to_owned(),
+        Json::Bool(true) => "true".to_owned(),
+        Json::Bool(false) => "false".to_owned(),
+        Json::Num(number) => number.clone(),
+        Json::Str(text) => text.clone(),
+        Json::Arr(items) => {
+            let parts: Vec<String> = items.iter().map(render_value).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Json::Obj(entries) => {
+            let parts: Vec<String> = entries
+                .iter()
+                .map(|(key, value)| format!("{key}: {}", render_value(value)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
 fn render(doc: &Json) -> Result<String, String> {
     let mut out = String::new();
 
@@ -241,13 +276,15 @@ fn render(doc: &Json) -> Result<String, String> {
     for node in nodes {
         let id = text(node, "id", "node")?;
         let label = text(node, "label", "node")?;
-        let source = text(node, "source_url", "node")?;
-        let retrieved = text(node, "retrieved_at", "node")?;
         out.push_str(&format!("  [{id}] {label}\n"));
-        out.push_str(&format!("    source_url: {source}\n"));
-        out.push_str(&format!("    retrieved_at: {retrieved}\n"));
-        if let Some(license) = node.get("license").and_then(Json::as_str) {
-            out.push_str(&format!("    license: {license}\n"));
+        // The header line shows id and label; every other key is printed in fixture order.
+        if let Json::Obj(entries) = node {
+            for (key, value) in entries {
+                if key == "id" || key == "label" {
+                    continue;
+                }
+                out.push_str(&format!("    {key}: {}\n", render_value(value)));
+            }
         }
     }
 
@@ -287,6 +324,349 @@ fn list_snapshot(path: &str) -> Result<String, String> {
     render(&doc)
 }
 
+// Only the schema.json parts the checker reads: each label's allowed properties
+// (name -> datatype) and each relationship's from/to classes. Ontographia emits
+// no `required` field, so a missing property never fails the check.
+struct ClassSchema {
+    properties: Vec<(String, String)>,
+}
+
+struct LineageSchema {
+    labels: Vec<(String, ClassSchema)>,
+    relationships: Vec<(String, Option<String>, Option<String>)>,
+}
+
+impl ClassSchema {
+    fn datatype(&self, property: &str) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|(name, _)| name.as_str() == property)
+            .map(|(_, datatype)| datatype.as_str())
+    }
+}
+
+impl LineageSchema {
+    fn class(&self, kind: &str) -> Option<&ClassSchema> {
+        self.labels
+            .iter()
+            .find(|(name, _)| name.as_str() == kind)
+            .map(|(_, class)| class)
+    }
+
+    fn relationship(&self, name: &str) -> Option<(Option<&str>, Option<&str>)> {
+        self.relationships
+            .iter()
+            .find(|(rel, _, _)| rel.as_str() == name)
+            .map(|(_, from, to)| (from.as_deref(), to.as_deref()))
+    }
+}
+
+fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
+    let labels = doc
+        .get("labels")
+        .and_then(Json::as_obj)
+        .ok_or("error: schema is missing a 'labels' object")?;
+
+    let mut schema = LineageSchema { labels: Vec::new(), relationships: Vec::new() };
+    for (name, body) in labels {
+        let mut properties = Vec::new();
+        if let Some(entries) = body.get("properties").and_then(Json::as_obj) {
+            for (property, datatype) in entries {
+                if let Some(datatype) = datatype.as_str() {
+                    properties.push((property.clone(), datatype.to_owned()));
+                }
+            }
+        }
+        schema.labels.push((name.clone(), ClassSchema { properties }));
+    }
+
+    let relationships = doc
+        .get("relationship_types")
+        .and_then(Json::as_obj)
+        .ok_or("error: schema is missing a 'relationship_types' object")?;
+    for (name, body) in relationships {
+        let from = body.get("from_class").and_then(Json::as_str).map(str::to_owned);
+        let to = body.get("to_class").and_then(Json::as_str).map(str::to_owned);
+        schema.relationships.push((name.clone(), from, to));
+    }
+
+    Ok(schema)
+}
+
+// Datatype rules: string/iri/datetime/date need a JSON string, iri must start with
+// http:// or https://, datetime must look like YYYY-MM-DDTHH:MM:SS with a Z or a
+// numeric offset, and integer/float/boolean need the matching JSON types.
+// Datatypes the checker does not model never fail.
+fn datatype_violation(value: &Json, datatype: &str) -> Option<&'static str> {
+    match datatype {
+        "string" | "date" => match value {
+            Json::Str(_) => None,
+            _ => Some("must be a string"),
+        },
+        "iri" => match value {
+            Json::Str(url) if url.starts_with("http://") || url.starts_with("https://") => None,
+            _ => Some("must be an iri string starting with http:// or https://"),
+        },
+        "datetime" => match value {
+            Json::Str(text) if looks_like_datetime(text) => None,
+            _ => Some("must be a datetime string like YYYY-MM-DDTHH:MM:SSZ"),
+        },
+        "integer" => match value {
+            Json::Num(number) if !number.contains('.') && !number.contains('e') && !number.contains('E') => None,
+            _ => Some("must be an integer"),
+        },
+        "float" => match value {
+            Json::Num(_) => None,
+            _ => Some("must be a number"),
+        },
+        "boolean" => match value {
+            Json::Bool(_) => None,
+            _ => Some("must be a boolean"),
+        },
+        _ => None,
+    }
+}
+
+fn looks_like_datetime(text: &str) -> bool {
+    fn digits(bytes: &[u8]) -> bool {
+        !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit)
+    }
+
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 {
+        return false;
+    }
+    let head = &bytes[..19];
+    let shape = digits(&head[0..4])
+        && head[4] == b'-'
+        && digits(&head[5..7])
+        && head[7] == b'-'
+        && digits(&head[8..10])
+        && head[10] == b'T'
+        && digits(&head[11..13])
+        && head[13] == b':'
+        && digits(&head[14..16])
+        && head[16] == b':'
+        && digits(&head[17..19]);
+    if !shape {
+        return false;
+    }
+
+    // Trailing 'Z' or a numeric offset like +09:00, +0900, or +09.
+    match bytes[19] {
+        b'Z' => bytes.len() == 20,
+        b'+' | b'-' => {
+            let rest = &bytes[20..];
+            match rest.len() {
+                2 | 4 => digits(rest),
+                5 => digits(&rest[0..2]) && rest[2] == b':' && digits(&rest[3..5]),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn conformance_violations(doc: &Json, schema: &LineageSchema) -> Vec<String> {
+    let mut violations = Vec::new();
+
+    let Json::Obj(entries) = doc else {
+        return vec!["snapshot must be a JSON object".to_owned()];
+    };
+    for (key, value) in entries {
+        if !SNAPSHOT_TOP_LEVEL_KEYS.contains(&key.as_str()) {
+            violations.push(format!("unknown top-level key '{key}'"));
+        } else if !matches!(value, Json::Arr(_)) {
+            violations.push(format!("top-level '{key}' must be an array"));
+        }
+    }
+
+    // Node ids and kinds in fixture order, for edge endpoint checks.
+    let mut nodes: Vec<(String, Option<String>)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    if let Some(items) = doc.get("nodes").and_then(Json::as_arr) {
+        for (index, node) in items.iter().enumerate() {
+            check_node(node, index, schema, &mut seen, &mut nodes, &mut violations);
+        }
+    }
+
+    if let Some(items) = doc.get("edges").and_then(Json::as_arr) {
+        for (index, edge) in items.iter().enumerate() {
+            check_edge(edge, index, schema, &nodes, &mut violations);
+        }
+    }
+
+    violations
+}
+
+fn check_node(
+    node: &Json,
+    index: usize,
+    schema: &LineageSchema,
+    seen: &mut Vec<String>,
+    nodes: &mut Vec<(String, Option<String>)>,
+    violations: &mut Vec<String>,
+) {
+    let id = node.get("id").and_then(Json::as_str);
+    let name = match id {
+        Some(id) => format!("node '{id}'"),
+        None => format!("node #{}", index + 1),
+    };
+
+    let mut node_id: Option<String> = None;
+    match node.get("id") {
+        None => violations.push(format!("{name}: missing 'id'")),
+        Some(Json::Str(id)) => {
+            if seen.iter().any(|seen| seen.as_str() == id) {
+                violations.push(format!("{name}: duplicate id '{id}'"));
+            } else {
+                seen.push(id.to_owned());
+            }
+            node_id = Some(id.to_owned());
+        }
+        Some(_) => violations.push(format!("{name}: 'id' must be a string")),
+    }
+
+    let kind = match node.get("kind") {
+        None => {
+            violations.push(format!("{name}: missing 'kind'"));
+            None
+        }
+        Some(Json::Str(kind)) => Some(kind),
+        Some(_) => {
+            violations.push(format!("{name}: 'kind' must be a string"));
+            None
+        }
+    };
+    if let Some(id) = node_id {
+        nodes.push((id, kind.map(|kind| kind.to_owned())));
+    }
+
+    let Some(kind) = kind else { return };
+    let Some(class) = schema.class(kind) else {
+        violations.push(format!("{name}: unknown kind '{kind}'"));
+        return;
+    };
+    if let Json::Obj(entries) = node {
+        for (key, value) in entries {
+            if NODE_ENVELOPE_KEYS.contains(&key.as_str()) {
+                continue;
+            }
+            match class.datatype(key) {
+                None => violations.push(format!("{name}: unknown property '{key}'")),
+                Some(datatype) => {
+                    if let Some(rule) = datatype_violation(value, datatype) {
+                        violations.push(format!("{name}: property '{key}' {rule}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_edge(
+    edge: &Json,
+    index: usize,
+    schema: &LineageSchema,
+    nodes: &[(String, Option<String>)],
+    violations: &mut Vec<String>,
+) {
+    let name = format!("edge {}", index + 1);
+    let from = edge_text(edge, "from", &name, violations);
+    let to = edge_text(edge, "to", &name, violations);
+    let relation = edge_text(edge, "relation", &name, violations);
+
+    if let Json::Obj(entries) = edge {
+        for (key, _) in entries {
+            if !EDGE_ENVELOPE_KEYS.contains(&key.as_str()) {
+                violations.push(format!("{name}: unknown key '{key}'"));
+            }
+        }
+    }
+
+    let Some(relation) = relation else { return };
+    let Some((from_class, to_class)) = schema.relationship(relation) else {
+        violations.push(format!("{name}: unknown relation '{relation}'"));
+        return;
+    };
+    check_endpoint(from, "from", from_class, &name, nodes, violations);
+    check_endpoint(to, "to", to_class, &name, nodes, violations);
+}
+
+fn edge_text<'a>(
+    edge: &'a Json,
+    key: &str,
+    name: &str,
+    violations: &mut Vec<String>,
+) -> Option<&'a str> {
+    match edge.get(key) {
+        None => {
+            violations.push(format!("{name}: missing '{key}'"));
+            None
+        }
+        Some(Json::Str(value)) => Some(value),
+        Some(_) => {
+            violations.push(format!("{name}: '{key}' must be a string"));
+            None
+        }
+    }
+}
+
+fn check_endpoint(
+    id: Option<&str>,
+    side: &str,
+    expected: Option<&str>,
+    name: &str,
+    nodes: &[(String, Option<String>)],
+    violations: &mut Vec<String>,
+) {
+    let Some(id) = id else { return };
+    let Some(node) = nodes.iter().find(|(node_id, _)| node_id.as_str() == id) else {
+        violations.push(format!("{name}: '{side}' endpoint '{id}' not found"));
+        return;
+    };
+    if let (Some(expected), Some(kind)) = (expected, node.1.as_deref()) {
+        if kind != expected {
+            violations.push(format!(
+                "{name}: '{side}' endpoint '{id}' has kind '{kind}', expected '{expected}'"
+            ));
+        }
+    }
+}
+
+fn check_texts(snapshot: &str, schema: &str) -> Result<String, String> {
+    let doc = Parser::new(snapshot)
+        .parse()
+        .map_err(|error| format!("error: invalid snapshot JSON: {error}"))?;
+    let schema_doc = Parser::new(schema)
+        .parse()
+        .map_err(|error| format!("error: invalid schema JSON: {error}"))?;
+    let lineage = read_schema(&schema_doc)?;
+    let violations = conformance_violations(&doc, &lineage);
+    if violations.is_empty() {
+        let nodes = doc.get("nodes").and_then(Json::as_arr).map(|nodes| nodes.len()).unwrap_or(0);
+        let edges = doc.get("edges").and_then(Json::as_arr).map(|edges| edges.len()).unwrap_or(0);
+        return Ok(format!(
+            "OK: snapshot conforms to schema (nodes: {nodes}, edges: {edges})\n"
+        ));
+    }
+    let mut message = String::from("error: snapshot does not conform to schema\n");
+    for violation in &violations {
+        message.push_str("  ");
+        message.push_str(violation);
+        message.push('\n');
+    }
+    Err(message)
+}
+
+fn check_snapshot(snapshot_path: &str, schema_path: &str) -> Result<String, String> {
+    let snapshot = fs::read_to_string(snapshot_path)
+        .map_err(|error| format!("error: cannot read snapshot '{snapshot_path}': {error}"))?;
+    let schema = fs::read_to_string(schema_path)
+        .map_err(|error| format!("error: cannot read schema '{schema_path}': {error}"))?;
+    check_texts(&snapshot, &schema)
+}
+
 fn run(args: &[String]) -> Result<String, String> {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         return Ok(USAGE.to_owned());
@@ -301,6 +681,14 @@ fn run(args: &[String]) -> Result<String, String> {
                 return Err(format!("error: 'list' needs exactly one local fixture path\n\n{USAGE}"));
             }
             list_snapshot(&args[1])
+        }
+        Some("check") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'check' needs exactly two local paths: a snapshot JSON and a schema JSON\n\n{USAGE}"
+                ));
+            }
+            check_snapshot(&args[1], &args[2])
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
@@ -333,15 +721,38 @@ mod tests {
         format!("{}/fixtures/snapshot.json", env!("CARGO_MANIFEST_DIR"))
     }
 
+    fn schema_path() -> String {
+        format!("{}/schema.json", env!("CARGO_MANIFEST_DIR"))
+    }
+
     fn listing() -> String {
         let path = fixture_path();
         run(&args(&["list", path.as_str()])).expect("committed fixture should list")
     }
 
+    // Build a mutated snapshot from the committed fixture so the check tests
+    // also notice fixture drift. No mutations are written to disk.
+    fn mutated_fixture(replacements: &[(&str, &str)]) -> String {
+        let mut text =
+            fs::read_to_string(fixture_path()).expect("committed fixture should be readable");
+        for (from, to) in replacements {
+            assert!(text.contains(from), "committed fixture must contain '{from}'");
+            text = text.replace(from, to);
+        }
+        text
+    }
+
+    fn check_snapshot_texts(snapshot: &str) -> Result<String, String> {
+        let schema = fs::read_to_string(schema_path()).expect("committed schema should be readable");
+        check_texts(snapshot, &schema)
+    }
+
     #[test]
     fn help_prints_usage() {
         let output = run(&args(&["--help"])).expect("--help should succeed");
-        assert!(output.contains("Usage: priora"));
+        assert!(output.contains("Usage: priora"), "{output}");
+        assert!(output.contains("priora list"), "{output}");
+        assert!(output.contains("priora check"), "{output}");
     }
 
     #[test]
@@ -369,6 +780,17 @@ mod tests {
     }
 
     #[test]
+    fn listing_shows_the_dataset_node_block() {
+        let output = listing();
+        let expected = format!(
+            "Nodes:\n  [1] lerobot/svla_so101_pickplace dataset\n    kind: Dataset\n    \
+             source_url: {REPO_URL}\n    retrieved_at: {RETRIEVED}\n    license: apache-2.0\n    \
+             info_json_url: {INFO_URL}\n    codebase_version: v3.0\nEdges:\nConflicts:\n"
+        );
+        assert!(output.contains(&expected), "{output}");
+    }
+
+    #[test]
     fn listing_shows_conflict_and_both_source_urls() {
         let output = listing();
         assert!(output.contains("Conflicts:"), "{output}");
@@ -387,24 +809,6 @@ mod tests {
     }
 
     #[test]
-    fn listing_shows_node_source_url_and_retrieval_time() {
-        let output = listing();
-        assert!(output.contains("Nodes:"), "{output}");
-        assert!(output.contains(&format!("source_url: {REPO_URL}")), "{output}");
-        assert!(output.contains(&format!("source_url: {INFO_URL}")), "{output}");
-        let stamp = format!("retrieved_at: {RETRIEVED}");
-        assert_eq!(output.matches(&stamp).count(), 2, "{output}");
-    }
-
-    #[test]
-    fn listing_shows_edge_asserting_source() {
-        let output = listing();
-        assert!(output.contains("Edges:"), "{output}");
-        assert!(output.contains("contains"), "{output}");
-        assert!(output.contains(&format!("asserting_source: {INFO_URL}")), "{output}");
-    }
-
-    #[test]
     fn license_is_listed_only_when_the_source_states_one() {
         let output = listing();
         assert!(output.contains("license: apache-2.0"), "{output}");
@@ -413,11 +817,24 @@ mod tests {
     }
 
     #[test]
-    fn committed_fixture_has_no_winner_and_no_extra_claims() {
+    fn committed_fixture_has_one_dataset_node_and_no_edges() {
         let raw = fs::read_to_string(fixture_path()).expect("fixture should be readable");
         let doc = Parser::new(&raw).parse().expect("fixture should be valid JSON");
-        assert_eq!(doc.get("nodes").and_then(Json::as_arr).map(|nodes| nodes.len()), Some(2));
-        assert_eq!(doc.get("edges").and_then(Json::as_arr).map(|edges| edges.len()), Some(1));
+        assert_eq!(doc.get("nodes").and_then(Json::as_arr).map(|nodes| nodes.len()), Some(1));
+        assert_eq!(doc.get("edges").and_then(Json::as_arr).map(|edges| edges.len()), Some(0));
+        let node = &doc.get("nodes").and_then(Json::as_arr).expect("nodes array")[0];
+        assert_eq!(text(node, "kind", "node").expect("kind"), "Dataset");
+        assert_eq!(text(node, "source_url", "node").expect("source_url"), REPO_URL);
+        assert_eq!(text(node, "retrieved_at", "node").expect("retrieved_at"), RETRIEVED);
+        assert_eq!(text(node, "info_json_url", "node").expect("info_json_url"), INFO_URL);
+        assert_eq!(text(node, "codebase_version", "node").expect("codebase_version"), "v3.0");
+        assert!(node.get("robot_type").is_none(), "the robot-type conflict must not be resolved by a property");
+    }
+
+    #[test]
+    fn committed_conflict_stays_unresolved_with_both_claims() {
+        let raw = fs::read_to_string(fixture_path()).expect("fixture should be readable");
+        let doc = Parser::new(&raw).parse().expect("fixture should be valid JSON");
         let conflicts = doc.get("conflicts").and_then(Json::as_arr).expect("conflicts array");
         assert_eq!(conflicts.len(), 1);
         let conflict = &conflicts[0];
@@ -429,15 +846,135 @@ mod tests {
             assert!(claim.get("winner").is_none(), "no claim may be marked as the winner");
             assert!(text(claim, "source_url", "claim").is_ok());
         }
-        for node in doc.get("nodes").and_then(Json::as_arr).expect("nodes array") {
-            assert!(text(node, "source_url", "node").is_ok());
-            assert!(text(node, "retrieved_at", "node").is_ok());
-        }
+    }
+
+    #[test]
+    fn committed_fixture_conforms_to_the_committed_schema() {
+        let fixture = fixture_path();
+        let schema = schema_path();
+        let output = run(&args(&["check", fixture.as_str(), schema.as_str()]))
+            .expect("committed fixture should conform to the committed schema");
+        assert!(output.contains("OK"), "{output}");
+    }
+
+    #[test]
+    fn dataset_without_license_still_conforms() {
+        let snapshot = mutated_fixture(&[(",\n      \"license\": \"apache-2.0\"", "")]);
+        let output =
+            check_snapshot_texts(&snapshot).expect("a missing license must not fail the check");
+        assert!(output.contains("OK"), "{output}");
+    }
+
+    #[test]
+    fn kind_file_is_not_a_schema_label() {
+        let snapshot = mutated_fixture(&[("\"kind\": \"Dataset\"", "\"kind\": \"file\"")]);
+        let error = check_snapshot_texts(&snapshot).expect_err("a 'file' kind must fail the check");
+        assert!(error.contains("unknown kind 'file'"), "{error}");
+    }
+
+    #[test]
+    fn unknown_kind_fails_the_check() {
+        let snapshot = mutated_fixture(&[("\"kind\": \"Dataset\"", "\"kind\": \"Foo\"")]);
+        let error = check_snapshot_texts(&snapshot).expect_err("an unknown kind must fail the check");
+        assert!(error.contains("unknown kind 'Foo'"), "{error}");
+    }
+
+    #[test]
+    fn unknown_property_fails_the_check() {
+        let snapshot = mutated_fixture(&[(
+            "\"codebase_version\": \"v3.0\"",
+            "\"codebase_version\": \"v3.0\",\n      \"mystery\": \"value\"",
+        )]);
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("an unknown property must fail the check");
+        assert!(error.contains("unknown property 'mystery'"), "{error}");
+    }
+
+    #[test]
+    fn unknown_relationship_fails_the_check() {
+        let snapshot = mutated_fixture(&[(
+            "\"edges\": []",
+            "\"edges\": [{\"from\": \"1\", \"to\": \"1\", \"relation\": \"contains\"}]",
+        )]);
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("an unknown relationship must fail the check");
+        assert!(error.contains("unknown relation 'contains'"), "{error}");
+    }
+
+    #[test]
+    fn domain_and_range_mismatch_fails_the_check() {
+        let snapshot = mutated_fixture(&[
+            (
+                "\"codebase_version\": \"v3.0\"\n    }",
+                "\"codebase_version\": \"v3.0\"\n    },\n    {\n      \"id\": \"2\",\n      \
+                 \"label\": \"SO-101 follower arm (synthetic)\",\n      \"kind\": \"Robot\",\n      \
+                 \"source_url\": \"https://example.com/robots/so101\",\n      \"retrieved_at\": \
+                 \"2026-12-01T10:38:30Z\"\n    }",
+            ),
+            (
+                "\"edges\": []",
+                "\"edges\": [{\"from\": \"2\", \"to\": \"1\", \"relation\": \"uses\"}]",
+            ),
+        ]);
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("a domain/range mismatch must fail the check");
+        assert!(error.contains("'from' endpoint '2' has kind 'Robot', expected 'Dataset'"), "{error}");
+    }
+
+    #[test]
+    fn datatype_mismatch_fails_the_check() {
+        let snapshot = mutated_fixture(&[(
+            "\"retrieved_at\": \"2026-12-01T10:38:30Z\"",
+            "\"retrieved_at\": \"2026-12-01\"",
+        )]);
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("a malformed datetime must fail the check");
+        assert!(error.contains("property 'retrieved_at' must be a datetime"), "{error}");
+
+        let snapshot = mutated_fixture(&[(
+            "\"source_url\": \"https://huggingface.co/datasets/lerobot/svla_so101_pickplace\",",
+            "\"source_url\": \"ftp://huggingface.co/datasets/lerobot/svla_so101_pickplace\",",
+        )]);
+        let error = check_snapshot_texts(&snapshot).expect_err("a non-http source_url must fail the check");
+        assert!(error.contains("property 'source_url' must be an iri"), "{error}");
+    }
+
+    #[test]
+    fn dangling_edge_endpoint_fails_the_check() {
+        let snapshot = mutated_fixture(&[(
+            "\"edges\": []",
+            "\"edges\": [{\"from\": \"1\", \"to\": \"9\", \"relation\": \"uses\"}]",
+        )]);
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("a dangling endpoint must fail the check");
+        assert!(error.contains("'to' endpoint '9' not found"), "{error}");
+    }
+
+    #[test]
+    fn unknown_top_level_key_fails_the_check() {
+        let snapshot = mutated_fixture(&[("\"edges\": [],", "\"edges\": [],\n  \"extra\": true,")]);
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("an unknown top-level key must fail the check");
+        assert!(error.contains("unknown top-level key 'extra'"), "{error}");
+    }
+
+    #[test]
+    fn missing_schema_file_is_an_error() {
+        let fixture = fixture_path();
+        let error = run(&args(&["check", fixture.as_str(), "schema/does-not-exist.json"]))
+            .expect_err("a missing schema file must fail");
+        assert!(error.contains("cannot read schema"), "{error}");
     }
 
     #[test]
     fn missing_fixture_is_an_error() {
         let error = run(&args(&["list", "fixtures/does-not-exist.json"])).expect_err("missing fixture should fail");
         assert!(error.contains("cannot read fixture"), "{error}");
+    }
+
+    #[test]
+    fn check_without_two_paths_is_an_error() {
+        let error = run(&args(&["check"])).expect_err("check without paths should fail");
+        assert!(error.contains("needs exactly two local paths"), "{error}");
     }
 }

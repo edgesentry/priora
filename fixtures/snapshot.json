@@ -3,28 +3,15 @@
     {
       "id": "1",
       "label": "lerobot/svla_so101_pickplace dataset",
-      "kind": "dataset",
+      "kind": "Dataset",
       "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
       "retrieved_at": "2026-12-01T10:38:30Z",
-      "license": "apache-2.0"
-    },
-    {
-      "id": "2",
-      "label": "meta/info.json at commit f641879e22172be7e8161d5e6c1503c2d2feb657",
-      "kind": "file",
-      "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
-      "retrieved_at": "2026-12-01T10:38:30Z",
+      "license": "apache-2.0",
+      "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
       "codebase_version": "v3.0"
     }
   ],
-  "edges": [
-    {
-      "from": "1",
-      "to": "2",
-      "relation": "contains",
-      "asserting_source": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
-    }
-  ],
+  "edges": [],
   "conflicts": [
     {
       "id": "dataset-robot-type",

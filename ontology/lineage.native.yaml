@@ -1,0 +1,82 @@
+# Ontographia native ontology — priora lineage
+# Lineage across robots, simulation assets, datasets, and models.
+
+classes:
+  - name: Robot
+    description: Physical robot referenced by recorded data
+  - name: SimulationAsset
+    description: Definition asset such as URDF, MJCF, or Space, distinguished by format
+  - name: Dataset
+    description: Recorded dataset published at a source URL
+  - name: Model
+    description: Model derived from a dataset
+
+relationships:
+  - name: derived_from
+    from_class: Model
+    to_class: Dataset
+    direction: out
+  - name: uses
+    from_class: Dataset
+    to_class: Robot
+    direction: out
+
+properties:
+  # Provenance properties on every class.
+  - name: label
+    owner_class: Robot
+    datatype: string
+  - name: source_url
+    owner_class: Robot
+    datatype: iri
+  - name: retrieved_at
+    owner_class: Robot
+    datatype: datetime
+  - name: license
+    owner_class: Robot
+    datatype: string
+  - name: label
+    owner_class: SimulationAsset
+    datatype: string
+  - name: source_url
+    owner_class: SimulationAsset
+    datatype: iri
+  - name: retrieved_at
+    owner_class: SimulationAsset
+    datatype: datetime
+  - name: license
+    owner_class: SimulationAsset
+    datatype: string
+  - name: format
+    owner_class: SimulationAsset
+    datatype: string
+  - name: label
+    owner_class: Dataset
+    datatype: string
+  - name: source_url
+    owner_class: Dataset
+    datatype: iri
+  - name: retrieved_at
+    owner_class: Dataset
+    datatype: datetime
+  - name: license
+    owner_class: Dataset
+    datatype: string
+  - name: info_json_url
+    owner_class: Dataset
+    datatype: iri
+  - name: codebase_version
+    owner_class: Dataset
+    datatype: string
+  - name: label
+    owner_class: Model
+    datatype: string
+  - name: source_url
+    owner_class: Model
+    datatype: iri
+  - name: retrieved_at
+    owner_class: Model
+    datatype: datetime
+  - name: license
+    owner_class: Model
+    datatype: string
