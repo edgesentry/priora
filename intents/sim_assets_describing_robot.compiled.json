@@ -1,0 +1,6 @@
+{
+  "params": {
+    "param_0": "SO-101"
+  },
+  "query": "CYPHER 25\nMATCH (asset:SimulationAsset)-[:describes]->(robot:Robot)\nFILTER robot.id = $param_0\nRETURN asset.id AS id, asset.label AS label\nORDER BY id ASC"
+}

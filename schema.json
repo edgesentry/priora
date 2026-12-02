@@ -2,6 +2,7 @@
   "labels": {
     "Robot": {
       "properties": {
+        "id": "string",
         "label": "string",
         "source_url": "iri",
         "retrieved_at": "datetime",
@@ -11,6 +12,7 @@
     },
     "SimulationAsset": {
       "properties": {
+        "id": "string",
         "label": "string",
         "source_url": "iri",
         "retrieved_at": "datetime",
@@ -21,6 +23,7 @@
     },
     "Dataset": {
       "properties": {
+        "id": "string",
         "label": "string",
         "source_url": "iri",
         "retrieved_at": "datetime",
@@ -32,6 +35,7 @@
     },
     "Model": {
       "properties": {
+        "id": "string",
         "label": "string",
         "source_url": "iri",
         "retrieved_at": "datetime",

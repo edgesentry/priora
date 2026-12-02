@@ -470,6 +470,53 @@ fn read_schema_reports_a_schema_missing_its_sections() {
     );
 }
 
+// ---- iso_from_unix_secs / civil_from_days / hex_sha ----
+
+#[test]
+fn iso_from_unix_secs_formats_known_utc_times() {
+    assert_eq!(iso_from_unix_secs(0), "1970-01-01T00:00:00Z");
+    assert_eq!(iso_from_unix_secs(86_399), "1970-01-01T23:59:59Z");
+    assert_eq!(iso_from_unix_secs(1_764_547_200), "2025-12-01T00:00:00Z");
+    assert_eq!(iso_from_unix_secs(1_767_139_200), "2025-12-31T00:00:00Z");
+    // A century boundary exercises the leap-year arithmetic.
+    assert_eq!(iso_from_unix_secs(4_102_444_800), "2100-01-01T00:00:00Z");
+    // Seconds before the epoch stay UTC too.
+    assert_eq!(iso_from_unix_secs(-1), "1969-12-31T23:59:59Z");
+}
+
+#[test]
+fn civil_from_days_agrees_with_the_epoch_start() {
+    assert_eq!(civil_from_days(0), (1970, 1, 1));
+    assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    // 1972-02-29 was the first leap day after the epoch (day 789).
+    assert_eq!(civil_from_days(789), (1972, 2, 29));
+}
+
+#[test]
+fn hex_sha_accepts_a_40_hex_sha_and_rejects_anything_else() {
+    assert_eq!(
+        hex_sha(
+            "141aea7bcac2744d92998e30268c413202a56f96",
+            "https://example.org/api"
+        )
+        .expect("40 hex digits are a sha"),
+        "141aea7bcac2744d92998e30268c413202a56f96"
+    );
+    for bad in [
+        "",
+        "141a",
+        "141aea7bcac2744d92998e30268c413202a56f9g",
+        "141aea7bcac2744d92998e30268c413202a56f967",
+    ] {
+        let error =
+            hex_sha(bad, "https://example.org/api").expect_err("only 40 hex digits are a sha");
+        assert!(
+            error.contains("not a 40-hex commit sha"),
+            "a malformed sha must be named: {error}"
+        );
+    }
+}
+
 #[test]
 fn read_schema_skips_non_string_datatypes_and_reads_unconstrained_relationships() {
     let doc = parse_json(

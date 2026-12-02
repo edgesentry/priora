@@ -1,0 +1,40 @@
+{
+  "start": {
+    "class": "SimulationAsset",
+    "alias": "asset"
+  },
+  "traverse": [
+    {
+      "relationship": "describes",
+      "direction": "out",
+      "to": {
+        "class": "Robot",
+        "alias": "robot"
+      }
+    }
+  ],
+  "filter": [
+    {
+      "alias": "robot",
+      "property": "id",
+      "op": "eq",
+      "value": "SO-101"
+    }
+  ],
+  "return": [
+    {
+      "alias": "asset",
+      "property": "id",
+      "as_name": "id"
+    },
+    {
+      "alias": "asset",
+      "property": "label",
+      "as_name": "label"
+    }
+  ],
+  "order_by": {
+    "alias": "id",
+    "descending": false
+  }
+}
