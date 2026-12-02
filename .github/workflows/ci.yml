@@ -22,3 +22,29 @@ jobs:
       - run: cargo test
       - run: cargo run -- --help
       - run: cargo run -- list fixtures/snapshot.json
+      - name: Regenerate schema.json with the pinned otg and compare
+        shell: bash
+        env:
+          OTG_VERSION: "0.1.10"
+          OTG_SHA256: "0069c0dffb6c6db8dade881ef677c7b1d49cd176c3be2c4a3accd3cc67b84efe"
+        run: |
+          set -euo pipefail
+
+          TMP="$(mktemp -d)"
+          trap 'rm -rf "$TMP"' EXIT
+
+          URL="https://github.com/edgesentry/ontographia/releases/download/v${OTG_VERSION}/ontographia-${OTG_VERSION}-linux-x86_64.tar.gz"
+
+          curl -fsSL --retry 3 -o "$TMP/ontographia.tar.gz" "$URL"
+
+          printf '%s  %s\n' "$OTG_SHA256" "$TMP/ontographia.tar.gz" > "$TMP/ontographia.tar.gz.sha256"
+          sha256sum -c "$TMP/ontographia.tar.gz.sha256"
+
+          tar -xf "$TMP/ontographia.tar.gz" -C "$TMP"
+
+          "$TMP/ontographia-${OTG_VERSION}-linux-x86_64/otg" schema ontology/lineage.native.yaml --json-out "$TMP/schema.json" > /dev/null
+
+          if ! cmp schema.json "$TMP/schema.json"; then
+            echo "schema.json is stale or hand-edited; regenerate it with: otg schema ontology/lineage.native.yaml --json-out schema.json" >&2
+            exit 1
+          fi
