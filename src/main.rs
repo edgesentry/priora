@@ -501,9 +501,9 @@ const ANCHOR_QUERY: &str =
 // with its `derived_from` URL. DISTINCT keeps each (linked node, attaching
 // relation, asserting_source) once — a Model with two `derived_from` edges is
 // two rows, one per connecting edge, each with that edge's source URL, and
-// nothing else. SimulationAsset has no ontology relationship, so a
-// schema-conformant snapshot cannot link one yet and this query never returns
-// a SimulationAsset row; `ORDER BY` makes the listing deterministic.
+// nothing else. `describes` is SimulationAsset -> Robot, so an asset that
+// describes the robot is listed with that edge's asserting_source;
+// `ORDER BY` makes the listing deterministic.
 const WALK_QUERY: &str = "\
     MATCH (robot:Robot {snapshot_id: $robot}) \
     MATCH (robot)<-[rels*1..3]-(linked) \
@@ -1593,6 +1593,104 @@ mod tests {
         );
     }
 
+    // ---- `describes`: a SimulationAsset can be linked (issue #18) ----
+
+    // The committed fixture grown in memory into a `describes` snapshot: the
+    // committed nodes — the committed Robot SO-101 stays the describes
+    // endpoint — plus a synthetic SimulationAsset s1, and the committed
+    // edges plus the caller-supplied `edge`. Appending through a JSON parse
+    // rather than a string replace keeps the helper working now that the
+    // committed edges array is not empty. Like every mutated_fixture build
+    // this notices fixture drift and writes no new data file.
+    fn describes_snapshot(edge: &str) -> String {
+        let raw = fs::read_to_string(fixture_path()).expect("committed fixture should be readable");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&raw).expect("committed fixture should be valid JSON");
+        let nodes = doc
+            .get_mut("nodes")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("committed fixture should have a nodes array");
+        nodes.push(serde_json::json!({
+            "id": "s1",
+            "label": "so101 pick-place scene (synthetic)",
+            "kind": "SimulationAsset",
+            "source_url": "https://example.com/assets/so101-scene",
+            "retrieved_at": RETRIEVED,
+            "format": "urdf",
+        }));
+        let edge: serde_json::Value =
+            serde_json::from_str(edge).expect("the supplied edge should be valid JSON");
+        let edges = doc
+            .get_mut("edges")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("committed fixture should have an edges array");
+        edges.push(edge);
+        serde_json::to_string_pretty(&doc).expect("the grown snapshot should serialize")
+    }
+
+    #[test]
+    fn simulation_asset_describing_a_robot_conforms() {
+        // The relationship this issue adds: a SimulationAsset linked to a
+        // Robot by `describes` is schema-conformant end to end.
+        let snapshot = describes_snapshot(
+            "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
+             \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
+        );
+        let output = check_snapshot_texts(&snapshot)
+            .expect("a SimulationAsset linked to a Robot with `describes` should conform");
+        assert!(output.contains("OK"), "{output}");
+        assert!(output.contains("nodes: 4, edges: 2"), "{output}");
+    }
+
+    #[test]
+    fn describes_in_the_reverse_direction_fails_the_check() {
+        // `describes` runs SimulationAsset -> Robot only, so the reversed
+        // edge fails with the endpoint-kind message on both endpoints.
+        let snapshot = describes_snapshot(
+            "{\"from\": \"SO-101\", \"to\": \"s1\", \"relation\": \"describes\", \
+             \"asserting_source\": \"https://example.com/claims/so101-described-by-s1\"}",
+        );
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("a Robot -> SimulationAsset `describes` edge must fail the check");
+        assert!(
+            error.contains("'from' endpoint 'SO-101' has kind 'Robot', expected 'SimulationAsset'"),
+            "{error}"
+        );
+        assert!(
+            error.contains("'to' endpoint 's1' has kind 'SimulationAsset', expected 'Robot'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn describes_from_a_dataset_fails_the_check() {
+        // The from-class of `describes` is SimulationAsset, so the committed
+        // Dataset node cannot use it even with a Robot on the to side.
+        let snapshot = describes_snapshot(
+            "{\"from\": \"1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
+             \"asserting_source\": \"https://example.com/claims/1-describes-so101\"}",
+        );
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("a Dataset -> Robot `describes` edge must fail the check");
+        assert!(
+            error.contains("'from' endpoint '1' has kind 'Dataset', expected 'SimulationAsset'"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_relation_name_near_describes_is_still_unknown() {
+        // Adding `describes` opens exactly one name: a near miss still fails
+        // as an unknown relation, so the check did not grow looser.
+        let snapshot = describes_snapshot(
+            "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"described_by\", \
+             \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
+        );
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("a relation name other than `describes` must fail the check");
+        assert!(error.contains("unknown relation 'described_by'"), "{error}");
+    }
+
     #[test]
     fn datatype_mismatch_fails_the_check() {
         let snapshot = mutated_fixture(&[(
@@ -1992,6 +2090,44 @@ mod tests {
         assert!(output.contains(REPO_URL), "{output}");
         assert!(output.contains(INFO_URL), "{output}");
         assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn traverse_lists_a_simulation_asset_that_describes_the_robot() {
+        // `describes` points toward the Robot like `uses`, so the directed
+        // walk reaches the asset along the incoming edge with no query
+        // change and lists it with that edge's relation and source. The
+        // committed `uses` edge still lists Dataset "2", ordered first.
+        let snapshot = describes_snapshot(
+            "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
+             \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
+        );
+        check_snapshot_texts(&snapshot)
+            .expect("the walk proof only counts if the describes snapshot conforms");
+        let path = temp_path("traverse-describes");
+        fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
+        let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
+            .expect("traverse of a describes snapshot should succeed");
+        let linked = [
+            "Linked from SO-101:",
+            "  [2] arash2060/so101-generalist-pretrain-v1 dataset",
+            "    kind: Dataset",
+            "    relation: uses",
+            &format!("    asserting_source: {DATASET2_INFO_URL}"),
+            "  [s1] so101 pick-place scene (synthetic)",
+            "    kind: SimulationAsset",
+            "    relation: describes",
+            "    asserting_source: https://example.com/claims/s1-describes-so101",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(
+            output,
+            linked + &committed_conflicts_block(),
+            "the walk must list the committed Dataset and the SimulationAsset, each with its \
+             connecting edge's relation and asserting_source"
+        );
         let _ = fs::remove_file(&path);
     }
 
