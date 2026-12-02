@@ -26,7 +26,10 @@ relationships:
     direction: out
 
 properties:
-  # Provenance properties on every class.
+  # The node identity and provenance properties on every class.
+  - name: id
+    owner_class: Robot
+    datatype: string
   - name: label
     owner_class: Robot
     datatype: string
@@ -38,6 +41,9 @@ properties:
     datatype: datetime
   - name: license
     owner_class: Robot
+    datatype: string
+  - name: id
+    owner_class: SimulationAsset
     datatype: string
   - name: label
     owner_class: SimulationAsset
@@ -53,6 +59,9 @@ properties:
     datatype: string
   - name: format
     owner_class: SimulationAsset
+    datatype: string
+  - name: id
+    owner_class: Dataset
     datatype: string
   - name: label
     owner_class: Dataset
@@ -71,6 +80,9 @@ properties:
     datatype: iri
   - name: codebase_version
     owner_class: Dataset
+    datatype: string
+  - name: id
+    owner_class: Model
     datatype: string
   - name: label
     owner_class: Model

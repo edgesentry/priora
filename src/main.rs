@@ -1,12 +1,23 @@
 //! Minimal local CLI: `list` renders a snapshot, `check` validates one against a schema,
 //! `emit` writes one back out with deterministic bytes, `rebuild` reconstructs one from
-//! local pins with no network, and `traverse` walks the lineage graph of a robot id on
-//! the in-memory Relate engine.
+//! local pins with no network, `traverse` walks the lineage graph of a robot id on
+//! the in-memory Relate engine, `live` fetches the pinned public sources' metadata
+//! into Parquet tables, and `ask` answers the committed Ontographia intents on them.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::process::Command;
+use std::sync::Arc;
 
+use parquet::basic::Compression;
+use parquet::data_type::{ByteArray, ByteArrayType};
+use parquet::file::properties::WriterProperties;
+use parquet::file::reader::SerializedFileReader;
+use parquet::file::writer::SerializedFileWriter;
+use parquet::record::reader::RowIter;
+use parquet::record::Field;
+use parquet::schema::parser::parse_message_type;
 use relate::{Database, Value};
 
 const USAGE: &str = "\
@@ -18,6 +29,8 @@ Usage: priora [OPTIONS]
        priora emit <IN.json> <OUT.json>
        priora rebuild <PINS_DIR> <OUT.json>
        priora traverse <SNAPSHOT.json> <ROBOT_ID>
+       priora live <OUT_DIR>
+       priora ask <PARQUET_DIR>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -28,6 +41,13 @@ Commands:
   traverse <SNAPSHOT.json> <ROBOT_ID>   List the SimulationAsset/Dataset/Model nodes linked to a
                                         robot id, each connecting edge's asserting_source, and the
                                         unresolved conflicts, on the in-memory Relate engine
+  live <OUT_DIR>                        Fetch metadata only, live and unauthenticated, from the
+                                        pinned public sources, write OUT_DIR's three Parquet tables,
+                                        then print the answer `ask` prints on them
+  ask <PARQUET_DIR>                     No network: load the directory's three Parquet tables into
+                                        the in-memory Relate engine, answer the committed
+                                        Ontographia intents, and print each link's asserting
+                                        source and the unresolved conflicts
 
 Options:
   -h, --help     Print usage and exit
@@ -874,8 +894,19 @@ fn rebuild_simulation_asset(
 // manifest lists under the pins directory, adds no clock or randomness, and
 // writes only the output path, so two runs on the same pins are
 // byte-identical. Like `emit`, success prints nothing and every error leaves
-// no output file behind.
+// no output file behind. `live` reuses the same rules through
+// `rebuild_document`, so no linkability or conflict judgement lives anywhere
+// else.
 fn rebuild_snapshot(pins_dir: &str, output_path: &str) -> Result<String, String> {
+    let doc = rebuild_document(pins_dir)?;
+    let out = serialize_snapshot(&doc);
+    fs::write(output_path, out)
+        .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
+    Ok(String::new())
+}
+
+// The snapshot document the rebuild rules produce for one pins directory.
+fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
     let manifest_path = format!("{pins_dir}/manifest.json");
     let raw = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("error: cannot read pins manifest '{manifest_path}': {error}"))?;
@@ -925,10 +956,7 @@ fn rebuild_snapshot(pins_dir: &str, output_path: &str) -> Result<String, String>
         ("edges", Json::Arr(edges)),
         ("conflicts", Json::Arr(conflicts)),
     ]);
-    let out = serialize_snapshot(&doc);
-    fs::write(output_path, out)
-        .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
-    Ok(String::new())
+    Ok(doc)
 }
 
 // ---- traverse: the Relate walk ----
@@ -1129,6 +1157,879 @@ fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, String> {
     }
     out.push_str(&render_conflicts(&doc)?);
     Ok(out)
+}
+
+// ---- parquet: priora's three tables ----
+//
+// `live` writes what it fetched as three flat Parquet tables and `ask` reads
+// them back: nodes (id, kind, and every property column the nodes carry, all
+// nullable strings), edges (from, to, relation, asserting_source), and
+// conflicts (one row per claim: conflict_id, subject, status, claim_value,
+// claim_source_url, so no claim is lost). Rows are sorted before writing and
+// the writer adds no clock, so the same fetched data writes the same bytes.
+
+// One table as columns of nullable strings: every column carries one value
+// per row, in the fixed column order the caller chose.
+struct Table {
+    columns: Vec<(String, Vec<Option<String>>)>,
+}
+
+// One Parquet row as read back: column name to nullable string value, in
+// file column order.
+type TableRow = Vec<(String, Option<String>)>;
+
+// The value a table row's column carries, or an error naming the row: a
+// missing column or a null cell never reaches the graph or the answer.
+fn row_text<'a>(
+    row: &'a [(String, Option<String>)],
+    column: &str,
+    name: &str,
+) -> Result<&'a str, String> {
+    row.iter()
+        .find(|(key, _)| key == column)
+        .and_then(|(_, value)| value.as_deref())
+        .ok_or_else(|| format!("error: {name} is missing a '{column}' string"))
+}
+
+// The snapshot's nodes as a table: id and kind first, then every other
+// property the nodes carry as one sorted column, rows sorted by id. Only
+// string properties are carried, which is all the rebuild ever writes.
+fn nodes_table(doc: &Json) -> Result<Table, String> {
+    let nodes = doc
+        .get("nodes")
+        .and_then(Json::as_arr)
+        .ok_or("error: the snapshot is missing a 'nodes' array")?;
+    let mut rows: Vec<(String, Option<String>, BTreeMap<String, String>)> = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let name = match node.get("id").and_then(Json::as_str) {
+            Some(id) => format!("node '{id}'"),
+            None => format!("node #{}", index + 1),
+        };
+        let id = text(node, "id", &name)?.to_owned();
+        let kind = node.get("kind").and_then(Json::as_str).map(str::to_owned);
+        let mut props = BTreeMap::new();
+        if let Some(entries) = node.as_obj() {
+            for (key, value) in entries {
+                if key == "id" || key == "kind" {
+                    continue;
+                }
+                match value {
+                    Json::Str(value) => {
+                        props.insert(key.clone(), value.clone());
+                    }
+                    _ => {
+                        return Err(format!(
+                            "error: {name} has a non-string property '{key}', which the Parquet tables do not carry"
+                        ))
+                    }
+                }
+            }
+        }
+        rows.push((id, kind, props));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut names: Vec<String> = rows
+        .iter()
+        .flat_map(|(_, _, props)| props.keys().cloned())
+        .collect();
+    names.sort();
+    names.dedup();
+
+    let mut columns = vec![
+        (
+            "id".to_owned(),
+            rows.iter().map(|(id, _, _)| Some(id.clone())).collect(),
+        ),
+        (
+            "kind".to_owned(),
+            rows.iter().map(|(_, kind, _)| kind.clone()).collect(),
+        ),
+    ];
+    for name in &names {
+        columns.push((
+            name.clone(),
+            rows.iter()
+                .map(|(_, _, props)| props.get(name).cloned())
+                .collect(),
+        ));
+    }
+    Ok(Table { columns })
+}
+
+// The snapshot's edges as a table, rows sorted by from, to, relation, and
+// asserting_source.
+fn edges_table(doc: &Json) -> Result<Table, String> {
+    let edges = doc
+        .get("edges")
+        .and_then(Json::as_arr)
+        .ok_or("error: the snapshot is missing an 'edges' array")?;
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    for (index, edge) in edges.iter().enumerate() {
+        let name = format!("edge {}", index + 1);
+        rows.push([
+            text(edge, "from", &name)?.to_owned(),
+            text(edge, "to", &name)?.to_owned(),
+            text(edge, "relation", &name)?.to_owned(),
+            text(edge, "asserting_source", &name)?.to_owned(),
+        ]);
+    }
+    rows.sort();
+    let columns = ["from", "to", "relation", "asserting_source"]
+        .into_iter()
+        .enumerate()
+        .map(|(position, name)| {
+            (
+                name.to_owned(),
+                rows.iter().map(|row| Some(row[position].clone())).collect(),
+            )
+        })
+        .collect();
+    Ok(Table { columns })
+}
+
+// The snapshot's conflicts as a table with one row per claim, sorted by
+// conflict_id, subject, claim_value, claim_source_url.
+fn conflicts_table(doc: &Json) -> Result<Table, String> {
+    let conflicts = doc
+        .get("conflicts")
+        .and_then(Json::as_arr)
+        .ok_or("error: the snapshot is missing a 'conflicts' array")?;
+    let mut rows: Vec<[String; 5]> = Vec::new();
+    for (index, conflict) in conflicts.iter().enumerate() {
+        let name = format!("conflict {}", index + 1);
+        let conflict_id = text(conflict, "id", &name)?.to_owned();
+        let subject = text(conflict, "subject", &name)?.to_owned();
+        let status = text(conflict, "status", &name)?.to_owned();
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .ok_or_else(|| format!("error: {name} is missing a 'claims' array"))?;
+        for (claim_index, claim) in claims.iter().enumerate() {
+            let claim_name = format!("claim {} of {name}", claim_index + 1);
+            rows.push([
+                conflict_id.clone(),
+                subject.clone(),
+                status.clone(),
+                text(claim, "value", &claim_name)?.to_owned(),
+                text(claim, "source_url", &claim_name)?.to_owned(),
+            ]);
+        }
+    }
+    rows.sort();
+    let columns = [
+        "conflict_id",
+        "subject",
+        "status",
+        "claim_value",
+        "claim_source_url",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(position, name)| {
+        (
+            name.to_owned(),
+            rows.iter().map(|row| Some(row[position].clone())).collect(),
+        )
+    })
+    .collect();
+    Ok(Table { columns })
+}
+
+// Write one table as a Parquet file: every column an optional UTF-8 string,
+// uncompressed, one row group, no clock. The same table always writes the
+// same bytes.
+fn write_table(path: &str, table: &Table) -> Result<(), String> {
+    let rows = table
+        .columns
+        .first()
+        .map(|(_, values)| values.len())
+        .unwrap_or(0);
+    let fields: Vec<String> = table
+        .columns
+        .iter()
+        .map(|(name, _)| format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"))
+        .collect();
+    let schema = parse_message_type(&format!("message priora {{ {}}}", fields.join(" ")))
+        .map_err(|error| format!("error: invalid Parquet schema for '{path}': {error}"))?;
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let file = fs::File::create(path)
+        .map_err(|error| format!("error: cannot create parquet '{path}': {error}"))?;
+    let mut writer = SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props))
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    let mut group = writer
+        .next_row_group()
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    for (name, values) in &table.columns {
+        let mut column = group
+            .next_column()
+            .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?
+            .ok_or_else(|| format!("error: cannot write column '{name}' of '{path}'"))?;
+        let mut batch: Vec<ByteArray> = Vec::with_capacity(rows);
+        let mut levels: Vec<i16> = Vec::with_capacity(rows);
+        for value in values {
+            match value {
+                Some(value) => {
+                    batch.push(ByteArray::from(value.as_str()));
+                    levels.push(1);
+                }
+                None => levels.push(0),
+            }
+        }
+        column
+            .typed::<ByteArrayType>()
+            .write_batch(&batch, Some(&levels), None)
+            .map_err(|error| format!("error: cannot write column '{name}' of '{path}': {error}"))?;
+        column
+            .close()
+            .map_err(|error| format!("error: cannot write column '{name}' of '{path}': {error}"))?;
+    }
+    group
+        .close()
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    writer
+        .close()
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    Ok(())
+}
+
+// Read one Parquet file back into rows of nullable strings, in file column
+// order: the mirror of write_table.
+fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
+    let reader = SerializedFileReader::new(file)
+        .map_err(|error| format!("error: invalid parquet '{path}': {error}"))?;
+    let mut rows = Vec::new();
+    for row in RowIter::from_file_into(Box::new(reader)) {
+        let row =
+            row.map_err(|error| format!("error: invalid parquet row in '{path}': {error}"))?;
+        let mut out = Vec::new();
+        for (name, field) in row.get_column_iter() {
+            let value = match field {
+                Field::Str(text) => Some(text.clone()),
+                Field::Null => None,
+                other => {
+                    return Err(format!(
+                        "error: parquet '{path}' column '{name}' must be a string or null, not {other:?}"
+                    ))
+                }
+            };
+            out.push((name.clone(), value));
+        }
+        rows.push(out);
+    }
+    Ok(rows)
+}
+
+// ---- ask: the committed intents answered on the Parquet tables ----
+//
+// `ask` is the no-network half of `live`: it reads a Parquet directory's
+// three tables, loads nodes and edges into an in-memory Relate graph the
+// same way `traverse` loads a snapshot (parameter-bound CREATE per node and
+// per edge, `cypher_ident` for labels and relationship types), compiles the
+// committed intents under intents/ against the committed ontology with
+// Ontographia, executes the parameter-bound Cypher on Relate, and prints
+// each linked id with the relation that reaches it and the URL that asserts
+// it, then the unresolved conflicts. Neo4j is never used.
+
+// The committed intents, executed in this order. Each starts on the linked
+// class and traverses its relationship out to the Robot, filtering the robot
+// by its `id` property, which the ontology models for exactly this.
+const INTENTS: [&str; 2] = ["datasets_using_robot", "sim_assets_describing_robot"];
+
+// Ontographia v0.1.10 only allows a relationship from its own from_class and
+// cannot return relationship properties, so each returned link's asserting
+// source is read by one fixed parameter-bound follow-up query.
+const EDGE_SOURCE_QUERY: &str = "\
+    MATCH (a {id: $from})-[r]->(b {id: $to}) \
+    WHERE type(r) = $relation \
+    RETURN DISTINCT r.asserting_source AS source \
+    ORDER BY source";
+
+// One committed intent compiled in-process: the fixed query text, the
+// relation its one traverse step names, and the robot id its `id` filter pins.
+struct CompiledIntent {
+    relation: String,
+    robot_id: String,
+    query: String,
+    params: BTreeMap<String, Value>,
+}
+
+// A compiled parameter as a Relate value: the committed intents bind only
+// strings, and anything else is refused rather than silently dropped.
+fn relate_value(value: &serde_json::Value) -> Result<Value, String> {
+    match value {
+        serde_json::Value::String(text) => Ok(Value::String(text.as_str().into())),
+        serde_json::Value::Bool(flag) => Ok(Value::Bool(*flag)),
+        serde_json::Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Ok(Value::Int(int))
+            } else {
+                number.as_f64().map(Value::Float).ok_or_else(|| {
+                    format!("error: the compiled intents bind no value like '{number}'")
+                })
+            }
+        }
+        other => Err(format!(
+            "error: the compiled intents bind no structured value like '{other}'"
+        )),
+    }
+}
+
+// Compile the committed intents in-process against the committed ontology.
+// The intents and the ontology are committed with the repository, resolved
+// relative to the manifest directory so the command runs from anywhere.
+fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
+    let ontology_path = format!(
+        "{}/ontology/lineage.native.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
+        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let engine = ontographia_core::engine::Engine::new(ontology);
+    INTENTS
+        .iter()
+        .map(|name| {
+            let path = format!("{}/intents/{name}.json", env!("CARGO_MANIFEST_DIR"));
+            let raw = fs::read_to_string(&path)
+                .map_err(|error| format!("error: cannot read intent '{path}': {error}"))?;
+            let intent: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
+            // The intents' shape is fixed: one traverse step naming the
+            // relation, one `id` filter on the Robot pinning the robot.
+            let relation = intent
+                .pointer("/traverse/0/relationship")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("error: intent '{path}' names no traverse relationship"))?
+                .to_owned();
+            let filter = intent
+                .get("filter")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|filters| {
+                    filters.iter().find(|filter| {
+                        filter.get("property").and_then(serde_json::Value::as_str) == Some("id")
+                    })
+                })
+                .ok_or_else(|| format!("error: intent '{path}' has no robot 'id' filter"))?;
+            let robot_id = filter
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("error: intent '{path}' pins no robot id string"))?
+                .to_owned();
+            let emitted = engine
+                .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
+                .map_err(|error| format!("error: cannot compile intent '{path}': {error}"))?;
+            let params = emitted
+                .params
+                .iter()
+                .map(|(name, value)| relate_value(value).map(|value| (name.clone(), value)))
+                .collect::<Result<BTreeMap<String, Value>, String>>()?;
+            Ok(CompiledIntent {
+                relation,
+                robot_id,
+                query: emitted.query,
+                params,
+            })
+        })
+        .collect()
+}
+
+// The conflicts table rendered in the `render_conflicts` style: one block
+// per (conflict_id, subject) in sorted order, one claim line per table row,
+// only the unresolved ones — so no claim the fetch recorded is lost.
+fn render_unresolved_conflicts(rows: &[TableRow]) -> Result<String, String> {
+    let mut blocks: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("conflict row {}", index + 1);
+        let conflict_id = row_text(row, "conflict_id", &name)?;
+        let subject = row_text(row, "subject", &name)?;
+        let status = row_text(row, "status", &name)?;
+        let claim_value = row_text(row, "claim_value", &name)?;
+        let claim_source = row_text(row, "claim_source_url", &name)?;
+        if status != "unresolved" {
+            continue;
+        }
+        blocks
+            .entry((conflict_id.to_owned(), subject.to_owned()))
+            .or_default()
+            .push((claim_value.to_owned(), claim_source.to_owned()));
+    }
+    if blocks.is_empty() {
+        return Ok("Unresolved conflicts:\n  none\n".to_owned());
+    }
+    let mut out = String::from("Unresolved conflicts:\n");
+    for ((conflict_id, subject), claims) in blocks {
+        out.push_str(&format!("  [{conflict_id}] {subject}\n"));
+        out.push_str("    status: unresolved\n");
+        let mut claims = claims;
+        claims.sort();
+        for (value, source) in claims {
+            out.push_str(&format!("    claim: {value}\n      source_url: {source}\n"));
+        }
+    }
+    Ok(out)
+}
+
+// `ask`: answer the committed intents on one Parquet directory, no network.
+fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
+    let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
+    let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
+    let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
+
+    let db = Database::open(":memory:")
+        .map_err(|error| format!("error: cannot open the in-memory graph: {error}"))?;
+    let mut conn = db
+        .connect()
+        .map_err(|error| format!("error: cannot connect to the in-memory graph: {error}"))?;
+
+    // Load nodes: one CREATE per node, the kind as the label, the row's
+    // columns as the node's properties — `id` included, since the ontology
+    // models it and the intents filter on it. All values as the one `$props`
+    // parameter, so table data never enters the Cypher text.
+    for (index, row) in nodes.iter().enumerate() {
+        let name = match row.iter().find(|(key, _)| key == "id") {
+            Some((_, Some(id))) => format!("node '{id}'"),
+            _ => format!("node #{}", index + 1),
+        };
+        let id = row_text(row, "id", &name)?;
+        let mut props = BTreeMap::from([("id".to_owned(), Value::String(id.into()))]);
+        let mut kind = None;
+        for (column, value) in row {
+            if column == "id" {
+                continue;
+            }
+            match (column.as_str(), value) {
+                ("kind", Some(kind_value)) => kind = Some(kind_value.clone()),
+                (_, Some(text)) => {
+                    props.insert(column.clone(), Value::String(text.as_str().into()));
+                }
+                (_, None) => {}
+            }
+        }
+        let query = match &kind {
+            Some(kind) => format!("CREATE (n:{} $props)", cypher_ident(kind)),
+            None => "CREATE (n $props)".to_owned(),
+        };
+        let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
+        conn.query_with_params(&query, params)
+            .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
+    }
+
+    // Load edges: one MATCH+CREATE per edge, on the nodes' `id` properties;
+    // an edge whose endpoints do not exist matches nothing, like `traverse`.
+    for (index, row) in edges.iter().enumerate() {
+        let name = format!("edge {}", index + 1);
+        let from = row_text(row, "from", &name)?;
+        let to = row_text(row, "to", &name)?;
+        let relation = row_text(row, "relation", &name)?;
+        let source = row_text(row, "asserting_source", &name)?;
+        let query = format!(
+            "MATCH (a {{id: $from}}), (b {{id: $to}}) \
+             CREATE (a)-[:{} {{asserting_source: $src}}]->(b)",
+            cypher_ident(relation)
+        );
+        let params = BTreeMap::from([
+            ("from".to_owned(), Value::String(from.into())),
+            ("to".to_owned(), Value::String(to.into())),
+            ("src".to_owned(), Value::String(source.into())),
+        ]);
+        conn.query_with_params(&query, params)
+            .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
+    }
+
+    // Execute the compiled intents, then the fixed follow-up on each
+    // returned link's edge for its asserting_source.
+    let intents = compile_intents()?;
+    let robot_id = intents
+        .first()
+        .map(|intent| intent.robot_id.clone())
+        .ok_or("error: no committed intents to answer")?;
+    if intents.iter().any(|intent| intent.robot_id != robot_id) {
+        return Err(format!(
+            "error: the committed intents pin different robot ids than '{robot_id}'"
+        ));
+    }
+    let mut links: Vec<(String, String, String, String)> = Vec::new();
+    for intent in intents {
+        let returned = conn
+            .query_with_params(&intent.query, intent.params)
+            .map_err(|error| format!("error: the intent query failed: {error}"))?;
+        for row in &returned.rows {
+            // Column order is fixed by each intent's RETURN clause.
+            let id = row.first().and_then(Value::as_string).unwrap_or("");
+            let label = row.get(1).and_then(Value::as_string).unwrap_or("");
+            let params = BTreeMap::from([
+                ("from".to_owned(), Value::String(id.into())),
+                ("to".to_owned(), Value::String(robot_id.as_str().into())),
+                (
+                    "relation".to_owned(),
+                    Value::String(intent.relation.as_str().into()),
+                ),
+            ]);
+            let sources = conn
+                .query_with_params(EDGE_SOURCE_QUERY, params)
+                .map_err(|error| format!("error: the follow-up query failed: {error}"))?;
+            for row in &sources.rows {
+                let source = row.first().and_then(Value::as_string).unwrap_or("");
+                links.push((
+                    intent.relation.clone(),
+                    id.to_owned(),
+                    label.to_owned(),
+                    source.to_owned(),
+                ));
+            }
+        }
+    }
+    links.sort_by(|a, b| (&a.0, &a.1, &a.3).cmp(&(&b.0, &b.1, &b.3)));
+
+    let mut out = String::new();
+    if links.is_empty() {
+        out.push_str(&format!(
+            "Linked to {robot_id} (Ontographia intents on Relate): none\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "Linked to {robot_id} (Ontographia intents on Relate):\n"
+        ));
+        for (relation, id, label, source) in &links {
+            if label.is_empty() {
+                out.push_str(&format!("  {relation:<9} {id}\n"));
+            } else {
+                out.push_str(&format!("  {relation:<9} {id}  {label}\n"));
+            }
+            out.push_str(&format!("    asserting_source: {source}\n"));
+        }
+    }
+    out.push_str(&render_unresolved_conflicts(&conflicts)?);
+    Ok(out)
+}
+
+// ---- live: fetch the pinned sources, write Parquet, answer ----
+//
+// `live` fetches metadata only — the same kinds of files the committed pins
+// hold — live and unauthenticated from the four pinned public sources,
+// writes them into a temp pins directory with a generated manifest whose
+// URLs are sha-pinned in the committed manifest's shape, and lets the
+// existing rebuild decide every edge and conflict. It then writes the three
+// Parquet tables and answers on them exactly the way `ask` does. Never a
+// video, a data shard, or a weight; never a token read or sent.
+
+// The four pinned public sources the fetch resolves and downloads against.
+const SO_ARM100_REPO: &str = "TheRobotStudio/SO-ARM100";
+const MENAGERIE_REPO: &str = "google-deepmind/mujoco_menagerie";
+const MENAGERIE_ASSET: &str = "robotstudio_so101";
+const SVLA_DATASET: &str = "lerobot/svla_so101_pickplace";
+const ARASH_DATASET: &str = "arash2060/so101-generalist-pretrain-v1";
+
+// Fetch one URL to text: unauthenticated curl with a fixed argument vector
+// (no shell, no token read or sent), 30 seconds and 5 MB caps.
+fn fetch_text(url: &str) -> Result<String, String> {
+    let output = Command::new("curl")
+        .arg("-fsSL")
+        .arg("--max-time")
+        .arg("30")
+        .arg("--max-filesize")
+        .arg("5000000")
+        .arg("-A")
+        .arg("priora")
+        .arg(url)
+        .output()
+        .map_err(|error| format!("error: cannot run curl for '{url}': {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "error: cannot fetch '{url}': curl exited {}; {}",
+            output.status,
+            stderr.trim_end()
+        ));
+    }
+    String::from_utf8(output.stdout)
+        .map_err(|_| format!("error: '{url}' returned bytes that are not UTF-8"))
+}
+
+// A 40-hex commit sha, or an error naming where it came from: the URLs the
+// generated manifest pins are only ever a sha the source itself states.
+fn hex_sha(sha: &str, url: &str) -> Result<String, String> {
+    if sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(sha.to_owned())
+    } else {
+        Err(format!(
+            "error: '{url}' named '{sha}', which is not a 40-hex commit sha"
+        ))
+    }
+}
+
+// The `sha` field a JSON API response states.
+fn response_sha(url: &str, text: &str) -> Result<String, String> {
+    let doc = Parser::new(text)
+        .parse()
+        .map_err(|error| format!("error: invalid JSON from '{url}': {error}"))?;
+    let sha = doc
+        .get("sha")
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: '{url}' states no 'sha' string"))?;
+    hex_sha(sha, url)
+}
+
+// The `sha` of the first commit a GitHub commits-with-path listing returns:
+// the latest commit touching the asset.
+fn first_response_sha(url: &str, text: &str) -> Result<String, String> {
+    let doc = Parser::new(text)
+        .parse()
+        .map_err(|error| format!("error: invalid JSON from '{url}': {error}"))?;
+    let sha = doc
+        .as_arr()
+        .and_then(|commits| commits.first())
+        .and_then(|commit| commit.get("sha"))
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: '{url}' lists no commit with a 'sha'"))?;
+    hex_sha(sha, url)
+}
+
+// The real fetch time in UTC, as the `retrieved_at` the generated manifest
+// records: the only clock `live` writes anywhere.
+fn utc_now_iso() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or(0);
+    iso_from_unix_secs(secs)
+}
+
+// Unix seconds as UTC YYYY-MM-DDTHH:MM:SSZ.
+fn iso_from_unix_secs(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let time = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        time / 3600,
+        (time % 3600) / 60,
+        time % 60
+    )
+}
+
+// The civil date of a Unix day (Howard Hinnant's civil_from_days).
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+// Write one fetched file into the temp pins directory.
+fn write_pin(pins_dir: &str, relative: &str, contents: &str) -> Result<(), String> {
+    let path = format!("{pins_dir}/{relative}");
+    if let Some(dir) = std::path::Path::new(&path).parent() {
+        fs::create_dir_all(dir).map_err(|error| {
+            format!(
+                "error: cannot create the pins directory '{}': {error}",
+                dir.display()
+            )
+        })?;
+    }
+    fs::write(&path, contents)
+        .map_err(|error| format!("error: cannot write the fetched pin '{path}': {error}"))
+}
+
+// Fetch the four pinned sources' metadata at their current revisions and
+// write the temp pins directory: the same kinds of files the committed pins
+// hold plus a generated manifest in the committed manifest's shape, every
+// URL sha-pinned and one real retrieval time for the whole fetch.
+fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
+    let head_url = format!("https://api.github.com/repos/{SO_ARM100_REPO}/commits/HEAD");
+    let so_arm100_sha = response_sha(&head_url, &fetch_text(&head_url)?)?;
+    let menagerie_url = format!(
+        "https://api.github.com/repos/{MENAGERIE_REPO}/commits?path={MENAGERIE_ASSET}&per_page=1"
+    );
+    let menagerie_sha = first_response_sha(&menagerie_url, &fetch_text(&menagerie_url)?)?;
+    let svla_url = format!("https://huggingface.co/api/datasets/{SVLA_DATASET}");
+    let svla_sha = response_sha(&svla_url, &fetch_text(&svla_url)?)?;
+    let arash_url = format!("https://huggingface.co/api/datasets/{ARASH_DATASET}");
+    let arash_sha = response_sha(&arash_url, &fetch_text(&arash_url)?)?;
+
+    let robot_license = fetch_text(&format!(
+        "https://raw.githubusercontent.com/{SO_ARM100_REPO}/{so_arm100_sha}/LICENSE"
+    ))?;
+    let asset_readme = fetch_text(&format!(
+        "https://raw.githubusercontent.com/{MENAGERIE_REPO}/{menagerie_sha}/{MENAGERIE_ASSET}/README.md"
+    ))?;
+    let asset_license = fetch_text(&format!(
+        "https://raw.githubusercontent.com/{MENAGERIE_REPO}/{menagerie_sha}/{MENAGERIE_ASSET}/LICENSE"
+    ))?;
+    let svla_card = fetch_text(&format!(
+        "https://huggingface.co/datasets/{SVLA_DATASET}/resolve/{svla_sha}/README.md"
+    ))?;
+    let svla_info = fetch_text(&format!(
+        "https://huggingface.co/datasets/{SVLA_DATASET}/resolve/{svla_sha}/meta/info.json"
+    ))?;
+    let arash_card = fetch_text(&format!(
+        "https://huggingface.co/datasets/{ARASH_DATASET}/resolve/{arash_sha}/README.md"
+    ))?;
+    let arash_info = fetch_text(&format!(
+        "https://huggingface.co/datasets/{ARASH_DATASET}/resolve/{arash_sha}/meta/info.json"
+    ))?;
+
+    write_pin(pins_dir, "so-arm100/LICENSE", &robot_license)?;
+    write_pin(
+        pins_dir,
+        &format!("{MENAGERIE_ASSET}/README.md"),
+        &asset_readme,
+    )?;
+    write_pin(
+        pins_dir,
+        &format!("{MENAGERIE_ASSET}/LICENSE"),
+        &asset_license,
+    )?;
+    write_pin(pins_dir, "svla_so101_pickplace/README.md", &svla_card)?;
+    write_pin(pins_dir, "svla_so101_pickplace/info.json", &svla_info)?;
+    write_pin(
+        pins_dir,
+        "so101-generalist-pretrain-v1/README.md",
+        &arash_card,
+    )?;
+    write_pin(
+        pins_dir,
+        "so101-generalist-pretrain-v1/info.json",
+        &arash_info,
+    )?;
+
+    let manifest = obj(vec![(
+        "nodes",
+        Json::Arr(vec![
+            obj(vec![
+                ("id", string_value("1")),
+                ("kind", string_value("Dataset")),
+                ("label", string_value("lerobot/svla_so101_pickplace dataset")),
+                (
+                    "source_url",
+                    string_value(&format!("https://huggingface.co/datasets/{SVLA_DATASET}")),
+                ),
+                ("retrieved_at", string_value(retrieved_at)),
+                (
+                    "info_json_url",
+                    string_value(&format!(
+                        "https://huggingface.co/datasets/{SVLA_DATASET}/blob/{svla_sha}/meta/info.json"
+                    )),
+                ),
+                ("card", string_value("svla_so101_pickplace/README.md")),
+                ("info_json", string_value("svla_so101_pickplace/info.json")),
+            ]),
+            obj(vec![
+                ("id", string_value("SO-101")),
+                ("kind", string_value("Robot")),
+                (
+                    "label",
+                    string_value("SO-101 follower arm (SO-ARM100 open hardware repository)"),
+                ),
+                (
+                    "source_url",
+                    string_value(&format!("https://github.com/{SO_ARM100_REPO}/tree/{so_arm100_sha}")),
+                ),
+                ("retrieved_at", string_value(retrieved_at)),
+                ("license_file", string_value("so-arm100/LICENSE")),
+            ]),
+            obj(vec![
+                ("id", string_value("2")),
+                ("kind", string_value("Dataset")),
+                (
+                    "label",
+                    string_value("arash2060/so101-generalist-pretrain-v1 dataset"),
+                ),
+                (
+                    "source_url",
+                    string_value(&format!("https://huggingface.co/datasets/{ARASH_DATASET}")),
+                ),
+                ("retrieved_at", string_value(retrieved_at)),
+                (
+                    "info_json_url",
+                    string_value(&format!(
+                        "https://huggingface.co/datasets/{ARASH_DATASET}/blob/{arash_sha}/meta/info.json"
+                    )),
+                ),
+                ("card", string_value("so101-generalist-pretrain-v1/README.md")),
+                ("info_json", string_value("so101-generalist-pretrain-v1/info.json")),
+            ]),
+            obj(vec![
+                ("id", string_value(MENAGERIE_ASSET)),
+                ("kind", string_value("SimulationAsset")),
+                (
+                    "label",
+                    string_value("The Robot Studio SO101 Description (MJCF)"),
+                ),
+                (
+                    "source_url",
+                    string_value(&format!(
+                        "https://github.com/{MENAGERIE_REPO}/tree/{menagerie_sha}/{MENAGERIE_ASSET}"
+                    )),
+                ),
+                ("retrieved_at", string_value(retrieved_at)),
+                ("readme", string_value(&format!("{MENAGERIE_ASSET}/README.md"))),
+                ("license_file", string_value(&format!("{MENAGERIE_ASSET}/LICENSE"))),
+                (
+                    "readme_url",
+                    string_value(&format!(
+                        "https://github.com/{MENAGERIE_REPO}/blob/{menagerie_sha}/{MENAGERIE_ASSET}/README.md"
+                    )),
+                ),
+            ]),
+        ]),
+    )]);
+    write_pin(pins_dir, "manifest.json", &serialize_snapshot(&manifest))
+}
+
+// `live`: fetch into a temp pins directory, rebuild through the existing
+// rebuild rules, write the three Parquet tables into OUT_DIR, then answer on
+// OUT_DIR exactly the way `ask` does. A failed fetch or rebuild leaves no
+// output directory behind, and the temp pins directory is removed on every
+// exit — a `?` error return included — by the guard bound below.
+
+// The temp directory a step owns and must not leak: removed, with everything
+// under it, when the guard drops. Binding one before the first fallible step
+// makes every later `?` return clean the directory up on the way out.
+struct TempDirGuard(String);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn live_fetch_and_answer(out_dir: &str) -> Result<String, String> {
+    let temp = format!(
+        "{}/priora-live-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&temp);
+    let pins_dir = format!("{temp}/pins");
+    let _temp_dir = TempDirGuard(temp);
+    fs::create_dir_all(&pins_dir).map_err(|error| {
+        format!("error: cannot create the temp pins directory '{pins_dir}': {error}")
+    })?;
+    let retrieved_at = utc_now_iso();
+    live_pins(&pins_dir, &retrieved_at)?;
+    let doc = rebuild_document(&pins_dir)?;
+
+    fs::create_dir_all(out_dir).map_err(|error| {
+        format!("error: cannot create the output directory '{out_dir}': {error}")
+    })?;
+    write_table(&format!("{out_dir}/nodes.parquet"), &nodes_table(&doc)?)?;
+    write_table(&format!("{out_dir}/edges.parquet"), &edges_table(&doc)?)?;
+    write_table(
+        &format!("{out_dir}/conflicts.parquet"),
+        &conflicts_table(&doc)?,
+    )?;
+    ask_parquet_dir(out_dir)
 }
 
 // Only the schema.json parts the checker reads: each label's allowed properties
@@ -1545,6 +2446,22 @@ fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             traverse_snapshot(&args[1], &args[2])
+        }
+        Some("live") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'live' needs exactly one argument: an output directory\n\n{USAGE}"
+                ));
+            }
+            live_fetch_and_answer(&args[1])
+        }
+        Some("ask") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'ask' needs exactly one argument: a Parquet directory\n\n{USAGE}"
+                ));
+            }
+            ask_parquet_dir(&args[1])
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
@@ -3034,6 +3951,17 @@ mod tests {
         lines.join("\n") + "\n"
     }
 
+    // The committed conflicts as `ask` prints them: the committed block with
+    // the `list` header swapped for `ask`'s.
+    fn unresolved_conflicts_block() -> String {
+        format!(
+            "Unresolved conflicts:\n{}",
+            committed_conflicts_block()
+                .strip_prefix("Conflicts:\n")
+                .expect("the committed block starts with 'Conflicts:'")
+        )
+    }
+
     #[test]
     fn traverse_of_the_committed_fixture_lists_both_linked_assets() {
         // The walk over the committed facts: the arash2060 dataset `uses`
@@ -3575,5 +4503,194 @@ mod tests {
             .query("CREATE (n:Robot {snapshot_id: 'SO-101'}) RETURN n.snapshot_id AS id")
             .expect("a Cypher statement should run");
         assert_eq!(result.rows[0][0].as_string(), Some("SO-101"));
+    }
+
+    // ---- live/ask: intents, Parquet, and the answer (issue #44) ----
+
+    // The golden compiled files were written by the v0.1.10 release binary;
+    // compiling the same committed intents in-process must agree with them.
+    #[test]
+    fn the_in_process_compile_equals_each_golden_compiled_intent() {
+        let ontology_path = format!(
+            "{}/ontology/lineage.native.yaml",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
+            .expect("the committed ontology should load");
+        let engine = ontographia_core::engine::Engine::new(ontology);
+        for name in INTENTS {
+            let raw = fs::read_to_string(format!(
+                "{}/intents/{name}.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap_or_else(|error| panic!("intent '{name}' should be readable: {error}"));
+            let intent: serde_json::Value = serde_json::from_str(&raw)
+                .unwrap_or_else(|error| panic!("intent '{name}' should be valid JSON: {error}"));
+            let emitted = engine
+                .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
+                .unwrap_or_else(|error| panic!("intent '{name}' should compile: {error}"));
+            let compiled = serde_json::json!({"query": emitted.query, "params": emitted.params});
+            let golden_raw = fs::read_to_string(format!(
+                "{}/intents/{name}.compiled.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .unwrap_or_else(|error| panic!("golden file for '{name}' should be readable: {error}"));
+            let golden: serde_json::Value =
+                serde_json::from_str(&golden_raw).unwrap_or_else(|error| {
+                    panic!("golden file for '{name}' should be valid JSON: {error}")
+                });
+            assert_eq!(
+                compiled, golden,
+                "the in-process compile must equal the release-binary golden file"
+            );
+        }
+    }
+
+    #[test]
+    fn two_writes_of_the_same_table_are_byte_identical() {
+        // The Parquet writer adds no clock, so the same table always writes
+        // the same bytes — the recording on disk is reproducible from the
+        // same fetched data.
+        let out = rebuilt_snapshot("parquet-twice");
+        let doc = parsed_file(&out);
+        let tables = [
+            (
+                "nodes",
+                nodes_table(&doc).expect("the nodes should tabulate"),
+            ),
+            (
+                "edges",
+                edges_table(&doc).expect("the edges should tabulate"),
+            ),
+            (
+                "conflicts",
+                conflicts_table(&doc).expect("the conflicts should tabulate"),
+            ),
+        ];
+        let dir = format!(
+            "{}/priora-parquet-{}-twice",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        fs::create_dir_all(&dir).expect("the temp parquet directory should be creatable");
+        for (name, table) in &tables {
+            let first = format!("{dir}/{name}.parquet.first");
+            let second = format!("{dir}/{name}.parquet.second");
+            write_table(&first, table).expect("the first write should succeed");
+            write_table(&second, table).expect("the second write should succeed");
+            let first_bytes = fs::read(&first).expect("the first table should be readable");
+            let second_bytes = fs::read(&second).expect("the second table should be readable");
+            assert!(
+                !first_bytes.is_empty(),
+                "{name} must not write an empty file"
+            );
+            assert_eq!(
+                first_bytes, second_bytes,
+                "{name} must write byte-identical bytes on every run"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&out);
+    }
+
+    #[test]
+    fn ask_on_parquet_from_the_committed_pins_answers_the_pinned_links() {
+        // The no-network end to end: rebuild the committed pins, tabulate to
+        // Parquet, and `ask` on that directory. The answer is the two links
+        // the committed pins assert, each with the URL that asserts it, and
+        // the committed conflicts — never a `uses` row for the dataset whose
+        // robot type stays a conflict.
+        let out = rebuilt_snapshot("ask-pins");
+        let doc = parsed_file(&out);
+        let dir = format!(
+            "{}/priora-ask-{}-pins",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        fs::create_dir_all(&dir).expect("the temp parquet directory should be creatable");
+        write_table(
+            &format!("{dir}/nodes.parquet"),
+            &nodes_table(&doc).expect("the nodes should tabulate"),
+        )
+        .expect("the nodes table should write");
+        write_table(
+            &format!("{dir}/edges.parquet"),
+            &edges_table(&doc).expect("the edges should tabulate"),
+        )
+        .expect("the edges table should write");
+        write_table(
+            &format!("{dir}/conflicts.parquet"),
+            &conflicts_table(&doc).expect("the conflicts should tabulate"),
+        )
+        .expect("the conflicts table should write");
+
+        let answer = run(&args(&["ask", dir.as_str()]))
+            .expect("ask on the committed pins' Parquet should answer");
+        // Rows sort by relation, then linked id, then asserting source.
+        let expected = format!(
+            "Linked to SO-101 (Ontographia intents on Relate):\n  \
+             describes {ASSET_ID}  {ASSET_LABEL}\n    \
+             asserting_source: {MENAGERIE_TREE_URL}\n  \
+             uses      2  arash2060/so101-generalist-pretrain-v1 dataset\n    \
+             asserting_source: {DATASET2_INFO_URL}\n{}",
+            unresolved_conflicts_block()
+        );
+        assert_eq!(answer, expected);
+        assert!(
+            !answer.contains("  uses      1 "),
+            "a conflict claim must not turn into a uses row: {answer}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_file(&out);
+    }
+
+    #[test]
+    fn ask_without_one_argument_is_an_error() {
+        let error = run(&args(&["ask"])).expect_err("ask with no argument should fail");
+        assert!(error.contains("needs exactly one argument"), "{error}");
+        assert!(error.contains("Usage:"), "{error}");
+
+        let error = run(&args(&["ask", "a", "b"])).expect_err("ask with two arguments should fail");
+        assert!(error.contains("needs exactly one argument"), "{error}");
+
+        let error = run(&args(&["live"])).expect_err("live with no argument should fail");
+        assert!(error.contains("needs exactly one argument"), "{error}");
+        assert!(error.contains("Usage:"), "{error}");
+    }
+
+    #[test]
+    fn ask_on_a_missing_directory_is_an_error() {
+        let error = run(&args(&["ask", "fixtures/does-not-exist"]))
+            .expect_err("ask on a missing directory should fail");
+        assert!(error.contains("cannot read parquet"), "{error}");
+    }
+
+    #[test]
+    fn a_failing_live_step_removes_the_temp_pins_directory() {
+        // The guard `live_fetch_and_answer` binds before its first fallible
+        // step must remove the temp pins directory even when a later step
+        // returns an error through `?`. The failure is the real one the
+        // rebuild half of `live` reports — a pins directory with no manifest —
+        // so no network is needed to exercise the cleanup.
+        let dir = format!(
+            "{}/priora-live-fail-{}",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(format!("{dir}/pins"))
+            .expect("the temp pins directory should be creatable");
+        fn guarded_rebuild(dir: &str) -> Result<Json, String> {
+            let _temp_dir = TempDirGuard(dir.to_owned());
+            rebuild_document(&format!("{dir}/pins"))
+        }
+        let error = guarded_rebuild(&dir)
+            .err()
+            .unwrap_or_else(|| panic!("a rebuild with no manifest must fail"));
+        assert!(error.contains("cannot read pins manifest"), "{error}");
+        assert!(
+            !std::path::Path::new(&dir).exists(),
+            "a failing step must not leave the temp pins directory behind"
+        );
     }
 }
