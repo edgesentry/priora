@@ -1,0 +1,53 @@
+{
+  "comment": "Short, finite list of candidate public URLs that might contain SO-101 simulation evaluation results. This list does not claim what any page contains, its license, or whether any source can be linked. Those checks belong to a follow-up issue. Public URLs only. No evaluation results are ingested.",
+  "candidates": [
+    {
+      "id": "so101-bench-project",
+      "name": "SO-101 Bench project page",
+      "url": "https://so101-bench.github.io/",
+      "why": "Public project page for a named SO-101 simulated benchmark, so it might publish simulation evaluation results."
+    },
+    {
+      "id": "so101-bench-leaderboard",
+      "name": "SO-101 Bench live leaderboard",
+      "url": "https://so101-bench.github.io/leaderboard/",
+      "why": "Public leaderboard URL for that SO-101 simulated benchmark, so it might list policy evaluation scores."
+    },
+    {
+      "id": "so101-bench-arxiv",
+      "name": "SO-101 Bench arXiv preprint",
+      "url": "https://arxiv.org/abs/2610.36420",
+      "why": "Public preprint titled \"SO-101 Bench: Accessible Spatial Manipulation\", so it might report simulation evaluation results."
+    },
+    {
+      "id": "so101-bench-github",
+      "name": "SO-101 Bench source repository",
+      "url": "https://github.com/5hadytru/so101_bench",
+      "why": "Public GitHub repository for that SO-101 simulated benchmark, so it might include evaluation protocols or published scores."
+    },
+    {
+      "id": "nvidia-so101-sim-evaluation",
+      "name": "NVIDIA Isaac SO-101 sim evaluation guide",
+      "url": "https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/11-sim-evaluation.html",
+      "why": "Public NVIDIA documentation page titled \"Sim Evaluation\" in an SO-101 sim-to-real guide, so it might include simulation evaluation results."
+    },
+    {
+      "id": "lerobot-so101-tabletop-mujoco",
+      "name": "LeRobot SO-101 tabletop MuJoCo environment",
+      "url": "https://huggingface.co/lerobot/so101-tabletop-mujoco",
+      "why": "Official public LeRobot EnvHub page for an SO-101 MuJoCo tabletop task, so it might describe or host simulation evaluation results."
+    },
+    {
+      "id": "davidlinjiahao-so101-mujoco-pickplace",
+      "name": "Community SO-101 MuJoCo pick-and-place policy card",
+      "url": "https://huggingface.co/davidlinjiahao/lerobot_so101_base_sim_pickplace",
+      "why": "Public Hugging Face model card for an SO-101 policy trained in MuJoCo, so it might report simulation evaluation results."
+    },
+    {
+      "id": "latchbench-github",
+      "name": "LatchBench source repository",
+      "url": "https://github.com/UD-Y/latchbench",
+      "why": "Public GitHub repository for a named SO-101 insertion benchmark in simulation, so it might publish simulation evaluation results."
+    }
+  ]
+}

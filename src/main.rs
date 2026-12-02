@@ -94,7 +94,10 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(text: &'a str) -> Self {
-        Self { bytes: text.as_bytes(), pos: 0 }
+        Self {
+            bytes: text.as_bytes(),
+            pos: 0,
+        }
     }
 
     fn parse(mut self) -> Result<Json, String> {
@@ -154,19 +157,27 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Ok(Json::Num(String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned()))
+        Ok(Json::Num(
+            String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned(),
+        ))
     }
 
     fn string(&mut self) -> Result<String, String> {
         self.pos += 1; // opening quote
         let mut out = String::new();
         loop {
-            let byte = *self.bytes.get(self.pos).ok_or_else(|| "unterminated JSON string".to_owned())?;
+            let byte = *self
+                .bytes
+                .get(self.pos)
+                .ok_or_else(|| "unterminated JSON string".to_owned())?;
             self.pos += 1;
             match byte {
                 b'"' => return Ok(out),
                 b'\\' => {
-                    let escaped = *self.bytes.get(self.pos).ok_or_else(|| "unterminated JSON escape".to_owned())?;
+                    let escaped = *self
+                        .bytes
+                        .get(self.pos)
+                        .ok_or_else(|| "unterminated JSON escape".to_owned())?;
                     self.pos += 1;
                     match escaped {
                         b'"' => out.push('"'),
@@ -182,9 +193,12 @@ impl<'a> Parser<'a> {
                             if end > self.bytes.len() {
                                 return Err("truncated unicode escape".to_owned());
                             }
-                            let digits = std::str::from_utf8(&self.bytes[self.pos..end]).map_err(|_| "bad unicode escape".to_owned())?;
-                            let code = u32::from_str_radix(digits, 16).map_err(|_| "bad unicode escape".to_owned())?;
-                            let ch = char::from_u32(code).ok_or_else(|| "bad unicode escape".to_owned())?;
+                            let digits = std::str::from_utf8(&self.bytes[self.pos..end])
+                                .map_err(|_| "bad unicode escape".to_owned())?;
+                            let code = u32::from_str_radix(digits, 16)
+                                .map_err(|_| "bad unicode escape".to_owned())?;
+                            let ch = char::from_u32(code)
+                                .ok_or_else(|| "bad unicode escape".to_owned())?;
                             out.push(ch);
                             self.pos = end;
                         }
@@ -193,13 +207,15 @@ impl<'a> Parser<'a> {
                 }
                 b if b < 0x80 => out.push(b as char),
                 byte => {
-                    let width = utf8_width(byte).ok_or_else(|| "invalid UTF-8 in JSON string".to_owned())?;
+                    let width = utf8_width(byte)
+                        .ok_or_else(|| "invalid UTF-8 in JSON string".to_owned())?;
                     let start = self.pos - 1;
                     let end = start + width;
                     if end > self.bytes.len() {
                         return Err("invalid UTF-8 in JSON string".to_owned());
                     }
-                    let piece = std::str::from_utf8(&self.bytes[start..end]).map_err(|_| "invalid UTF-8 in JSON string".to_owned())?;
+                    let piece = std::str::from_utf8(&self.bytes[start..end])
+                        .map_err(|_| "invalid UTF-8 in JSON string".to_owned())?;
                     out.push_str(piece);
                     self.pos = end;
                 }
@@ -255,7 +271,10 @@ impl<'a> Parser<'a> {
 }
 
 fn text<'a>(value: &'a Json, key: &str, place: &str) -> Result<&'a str, String> {
-    value.get(key).and_then(Json::as_str).ok_or_else(|| format!("missing '{key}' in {place}"))
+    value
+        .get(key)
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("missing '{key}' in {place}"))
 }
 
 fn render_value(value: &Json) -> String {
@@ -282,7 +301,10 @@ fn render_value(value: &Json) -> String {
 fn render(doc: &Json) -> Result<String, String> {
     let mut out = String::new();
 
-    let nodes = doc.get("nodes").and_then(Json::as_arr).ok_or("fixture is missing a 'nodes' array")?;
+    let nodes = doc
+        .get("nodes")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing a 'nodes' array")?;
     out.push_str("Nodes:\n");
     for node in nodes {
         let id = text(node, "id", "node")?;
@@ -299,7 +321,10 @@ fn render(doc: &Json) -> Result<String, String> {
         }
     }
 
-    let edges = doc.get("edges").and_then(Json::as_arr).ok_or("fixture is missing an 'edges' array")?;
+    let edges = doc
+        .get("edges")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing an 'edges' array")?;
     out.push_str("Edges:\n");
     for edge in edges {
         let from = text(edge, "from", "edge")?;
@@ -317,7 +342,10 @@ fn render(doc: &Json) -> Result<String, String> {
 // The conflicts block, printed verbatim by both `list` and `traverse`, so a
 // walk answer never differs from a listing in how unresolved conflicts read.
 fn render_conflicts(doc: &Json) -> Result<String, String> {
-    let conflicts = doc.get("conflicts").and_then(Json::as_arr).ok_or("fixture is missing a 'conflicts' array")?;
+    let conflicts = doc
+        .get("conflicts")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing a 'conflicts' array")?;
     let mut out = String::new();
     out.push_str("Conflicts:\n");
     for conflict in conflicts {
@@ -326,7 +354,10 @@ fn render_conflicts(doc: &Json) -> Result<String, String> {
         let status = text(conflict, "status", "conflict")?;
         out.push_str(&format!("  [{id}] {subject}\n"));
         out.push_str(&format!("    status: {status}\n"));
-        let claims = conflict.get("claims").and_then(Json::as_arr).ok_or("conflict is missing a 'claims' array")?;
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .ok_or("conflict is missing a 'claims' array")?;
         for claim in claims {
             let value = text(claim, "value", "claim")?;
             let source = text(claim, "source_url", "claim")?;
@@ -355,7 +386,9 @@ fn json_string(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            control if (control as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", control as u32)),
+            control if (control as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", control as u32))
+            }
             ch => out.push(ch),
         }
     }
@@ -417,8 +450,11 @@ fn serialize_snapshot(doc: &Json) -> String {
 }
 
 fn list_snapshot(path: &str) -> Result<String, String> {
-    let raw = fs::read_to_string(path).map_err(|error| format!("error: cannot read fixture '{path}': {error}"))?;
-    let doc = Parser::new(&raw).parse().map_err(|error| format!("error: invalid fixture '{path}': {error}"))?;
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("error: cannot read fixture '{path}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid fixture '{path}': {error}"))?;
     render(&doc)
 }
 
@@ -451,7 +487,8 @@ fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> 
 
 // Does any Robot node carry the argument as its snapshot id? `count` answers
 // 0 in one row when none does, so the anchor check is one query.
-const ANCHOR_QUERY: &str = "MATCH (robot:Robot {snapshot_id: $robot}) RETURN count(robot) AS robots";
+const ANCHOR_QUERY: &str =
+    "MATCH (robot:Robot {snapshot_id: $robot}) RETURN count(robot) AS robots";
 
 // The walk: anchor on the Robot, then follow the ontology's direction only,
 // out to 3 hops. Both relationships point toward the robot — `uses` is
@@ -584,9 +621,8 @@ fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, String> {
                 ("to".to_owned(), Value::String(to.into())),
                 ("src".to_owned(), Value::String(source.into())),
             ]);
-            conn.query_with_params(&query, params).map_err(|error| {
-                format!("error: cannot load {name} into the graph: {error}")
-            })?;
+            conn.query_with_params(&query, params)
+                .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
         }
     }
 
@@ -679,7 +715,10 @@ fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
         .and_then(Json::as_obj)
         .ok_or("error: schema is missing a 'labels' object")?;
 
-    let mut schema = LineageSchema { labels: Vec::new(), relationships: Vec::new() };
+    let mut schema = LineageSchema {
+        labels: Vec::new(),
+        relationships: Vec::new(),
+    };
     for (name, body) in labels {
         let mut properties = Vec::new();
         if let Some(entries) = body.get("properties").and_then(Json::as_obj) {
@@ -689,7 +728,9 @@ fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
                 }
             }
         }
-        schema.labels.push((name.clone(), ClassSchema { properties }));
+        schema
+            .labels
+            .push((name.clone(), ClassSchema { properties }));
     }
 
     let relationships = doc
@@ -697,8 +738,14 @@ fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
         .and_then(Json::as_obj)
         .ok_or("error: schema is missing a 'relationship_types' object")?;
     for (name, body) in relationships {
-        let from = body.get("from_class").and_then(Json::as_str).map(str::to_owned);
-        let to = body.get("to_class").and_then(Json::as_str).map(str::to_owned);
+        let from = body
+            .get("from_class")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
+        let to = body
+            .get("to_class")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
         schema.relationships.push((name.clone(), from, to));
     }
 
@@ -724,7 +771,11 @@ fn datatype_violation(value: &Json, datatype: &str) -> Option<&'static str> {
             _ => Some("must be a datetime string like YYYY-MM-DDTHH:MM:SSZ"),
         },
         "integer" => match value {
-            Json::Num(number) if !number.contains('.') && !number.contains('e') && !number.contains('E') => None,
+            Json::Num(number)
+                if !number.contains('.') && !number.contains('e') && !number.contains('E') =>
+            {
+                None
+            }
             _ => Some("must be an integer"),
         },
         "float" => match value {
@@ -956,8 +1007,16 @@ fn check_texts(snapshot: &str, schema: &str) -> Result<String, String> {
     let lineage = read_schema(&schema_doc)?;
     let violations = conformance_violations(&doc, &lineage);
     if violations.is_empty() {
-        let nodes = doc.get("nodes").and_then(Json::as_arr).map(|nodes| nodes.len()).unwrap_or(0);
-        let edges = doc.get("edges").and_then(Json::as_arr).map(|edges| edges.len()).unwrap_or(0);
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .map(|nodes| nodes.len())
+            .unwrap_or(0);
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .map(|edges| edges.len())
+            .unwrap_or(0);
         return Ok(format!(
             "OK: snapshot conforms to schema (nodes: {nodes}, edges: {edges})\n"
         ));
@@ -990,7 +1049,9 @@ fn run(args: &[String]) -> Result<String, String> {
         None => Ok(USAGE.to_owned()),
         Some("list") => {
             if args.len() != 2 {
-                return Err(format!("error: 'list' needs exactly one local fixture path\n\n{USAGE}"));
+                return Err(format!(
+                    "error: 'list' needs exactly one local fixture path\n\n{USAGE}"
+                ));
             }
             list_snapshot(&args[1])
         }
@@ -1041,6 +1102,19 @@ mod tests {
     const INFO_URL: &str = "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json";
     const RETRIEVED: &str = "2026-12-01T10:38:30Z";
 
+    // The pinned public values issue #19 commits: the SO-ARM100 repository
+    // Robot whose LICENSE states Apache-2.0, and the arash2060 pretrain
+    // dataset whose info.json declares robot_type so101_follower and so
+    // asserts the single `uses` edge. Both were retrieved together, so one
+    // retrieval time covers both new nodes.
+    const ROBOT_URL: &str =
+        "https://github.com/TheRobotStudio/SO-ARM100/tree/141aea7bcac2744d92998e30268c413202a56f96";
+    const ROBOT_LABEL: &str = "SO-101 follower arm (SO-ARM100 open hardware repository)";
+    const DATASET2_URL: &str =
+        "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1";
+    const DATASET2_INFO_URL: &str = "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json";
+    const PINNED_RETRIEVED: &str = "2026-12-02T02:28:25Z";
+
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
@@ -1057,14 +1131,19 @@ mod tests {
     // `cargo test` run, and concurrent `cargo test` runs, from colliding in the
     // shared temp directory.
     fn temp_path(tag: &str) -> String {
-        format!("{}/priora-emit-{}-{tag}.json", std::env::temp_dir().display(), std::process::id())
+        format!(
+            "{}/priora-emit-{}-{tag}.json",
+            std::env::temp_dir().display(),
+            std::process::id()
+        )
     }
 
     // Emit the committed fixture once and return the path of the emitted file.
     fn emitted_fixture(tag: &str) -> String {
         let fixture = fixture_path();
         let out = temp_path(tag);
-        run(&args(&["emit", fixture.as_str(), out.as_str()])).expect("emit of the committed fixture should succeed");
+        run(&args(&["emit", fixture.as_str(), out.as_str()]))
+            .expect("emit of the committed fixture should succeed");
         out
     }
 
@@ -1079,15 +1158,27 @@ mod tests {
         let mut text =
             fs::read_to_string(fixture_path()).expect("committed fixture should be readable");
         for (from, to) in replacements {
-            assert!(text.contains(from), "committed fixture must contain '{from}'");
+            assert!(
+                text.contains(from),
+                "committed fixture must contain '{from}'"
+            );
             text = text.replace(from, to);
         }
         text
     }
 
     fn check_snapshot_texts(snapshot: &str) -> Result<String, String> {
-        let schema = fs::read_to_string(schema_path()).expect("committed schema should be readable");
+        let schema =
+            fs::read_to_string(schema_path()).expect("committed schema should be readable");
         check_texts(snapshot, &schema)
+    }
+
+    // The committed fixture, parsed once for a test that pins its facts.
+    fn committed_doc() -> Json {
+        let raw = fs::read_to_string(fixture_path()).expect("committed fixture should be readable");
+        Parser::new(&raw)
+            .parse()
+            .expect("committed fixture should be valid JSON")
     }
 
     #[test]
@@ -1124,23 +1215,39 @@ mod tests {
     }
 
     #[test]
-    fn listing_shows_the_dataset_node_block() {
+    fn listing_shows_the_committed_nodes_and_edge() {
         let output = listing();
         let expected = format!(
             "Nodes:\n  [1] lerobot/svla_so101_pickplace dataset\n    kind: Dataset\n    \
              source_url: {REPO_URL}\n    retrieved_at: {RETRIEVED}\n    license: apache-2.0\n    \
-             info_json_url: {INFO_URL}\n    codebase_version: v3.0\nEdges:\nConflicts:\n"
+             info_json_url: {INFO_URL}\n    codebase_version: v3.0\n  [SO-101] {ROBOT_LABEL}\n    \
+             kind: Robot\n    source_url: {ROBOT_URL}\n    retrieved_at: {PINNED_RETRIEVED}\n    \
+             license: Apache-2.0\n  [2] arash2060/so101-generalist-pretrain-v1 dataset\n    \
+             kind: Dataset\n    source_url: {DATASET2_URL}\n    retrieved_at: {PINNED_RETRIEVED}\n    \
+             license: apache-2.0\n    info_json_url: {DATASET2_INFO_URL}\n    \
+             codebase_version: v3.0\nEdges:\n  [2] --uses--> [SO-101]\n    \
+             asserting_source: {DATASET2_INFO_URL}\n{}",
+            committed_conflicts_block()
         );
-        assert!(output.contains(&expected), "{output}");
+        assert_eq!(output, expected);
     }
 
     #[test]
     fn listing_shows_conflict_and_both_source_urls() {
         let output = listing();
         assert!(output.contains("Conflicts:"), "{output}");
-        assert!(output.contains("robot type of lerobot/svla_so101_pickplace"), "{output}");
-        assert!(output.contains("SO-101 (repository name implies SO-101)"), "{output}");
-        assert!(output.contains("so100_follower (meta/info.json declares robot_type so100_follower)"), "{output}");
+        assert!(
+            output.contains("robot type of lerobot/svla_so101_pickplace"),
+            "{output}"
+        );
+        assert!(
+            output.contains("SO-101 (repository name implies SO-101)"),
+            "{output}"
+        );
+        assert!(
+            output.contains("so100_follower (meta/info.json declares robot_type so100_follower)"),
+            "{output}"
+        );
         assert!(output.contains(REPO_URL), "{output}");
         assert!(output.contains(INFO_URL), "{output}");
     }
@@ -1155,40 +1262,270 @@ mod tests {
     #[test]
     fn license_is_listed_only_when_the_source_states_one() {
         let output = listing();
+        // Three licenses, each stated by its recorded source: the two dataset
+        // cards say apache-2.0 and the SO-ARM100 repository's LICENSE file at
+        // the pinned commit is the Apache License 2.0.
         assert!(output.contains("license: apache-2.0"), "{output}");
-        assert_eq!(output.matches("license:").count(), 1, "{output}");
-        assert!(!output.to_ascii_lowercase().contains("unspecified"), "{output}");
+        assert!(output.contains("license: Apache-2.0"), "{output}");
+        assert_eq!(output.matches("license:").count(), 3, "{output}");
+        assert!(
+            !output.to_ascii_lowercase().contains("unspecified"),
+            "{output}"
+        );
     }
 
     #[test]
-    fn committed_fixture_has_one_dataset_node_and_no_edges() {
-        let raw = fs::read_to_string(fixture_path()).expect("fixture should be readable");
-        let doc = Parser::new(&raw).parse().expect("fixture should be valid JSON");
-        assert_eq!(doc.get("nodes").and_then(Json::as_arr).map(|nodes| nodes.len()), Some(1));
-        assert_eq!(doc.get("edges").and_then(Json::as_arr).map(|edges| edges.len()), Some(0));
-        let node = &doc.get("nodes").and_then(Json::as_arr).expect("nodes array")[0];
-        assert_eq!(text(node, "kind", "node").expect("kind"), "Dataset");
-        assert_eq!(text(node, "source_url", "node").expect("source_url"), REPO_URL);
-        assert_eq!(text(node, "retrieved_at", "node").expect("retrieved_at"), RETRIEVED);
-        assert_eq!(text(node, "info_json_url", "node").expect("info_json_url"), INFO_URL);
-        assert_eq!(text(node, "codebase_version", "node").expect("codebase_version"), "v3.0");
-        assert!(node.get("robot_type").is_none(), "the robot-type conflict must not be resolved by a property");
+    fn committed_fixture_pins_the_robot_the_dataset_and_the_single_edge() {
+        // The committed facts issue #19 pins: node order 1, SO-101, 2; the
+        // SO-ARM100 Robot whose source states its license; the arash2060
+        // dataset that `uses` it; exactly one edge, asserted by that
+        // dataset's own info.json; and no other node or edge.
+        let doc = committed_doc();
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array");
+        let ids: Vec<&str> = nodes
+            .iter()
+            .map(|node| text(node, "id", "node").expect("node id"))
+            .collect();
+        assert_eq!(
+            ids,
+            ["1", "SO-101", "2"],
+            "node order is part of the committed bytes"
+        );
+
+        let first = &nodes[0];
+        assert_eq!(text(first, "kind", "node").expect("kind"), "Dataset");
+        assert_eq!(
+            text(first, "source_url", "node").expect("source_url"),
+            REPO_URL
+        );
+        assert_eq!(
+            text(first, "retrieved_at", "node").expect("retrieved_at"),
+            RETRIEVED
+        );
+        assert_eq!(
+            text(first, "info_json_url", "node").expect("info_json_url"),
+            INFO_URL
+        );
+        assert_eq!(
+            text(first, "codebase_version", "node").expect("codebase_version"),
+            "v3.0"
+        );
+
+        let robot = &nodes[1];
+        assert_eq!(text(robot, "kind", "node").expect("kind"), "Robot");
+        assert_eq!(text(robot, "label", "node").expect("label"), ROBOT_LABEL);
+        assert_eq!(
+            text(robot, "source_url", "node").expect("source_url"),
+            ROBOT_URL
+        );
+        assert_eq!(
+            text(robot, "retrieved_at", "node").expect("retrieved_at"),
+            PINNED_RETRIEVED
+        );
+        // The license is recorded because the source states one; nothing is
+        // invented for nodes whose source states none.
+        assert_eq!(
+            text(robot, "license", "node").expect("license"),
+            "Apache-2.0"
+        );
+
+        let second = &nodes[2];
+        assert_eq!(text(second, "kind", "node").expect("kind"), "Dataset");
+        assert_eq!(
+            text(second, "label", "node").expect("label"),
+            "arash2060/so101-generalist-pretrain-v1 dataset"
+        );
+        assert_eq!(
+            text(second, "source_url", "node").expect("source_url"),
+            DATASET2_URL
+        );
+        assert_eq!(
+            text(second, "retrieved_at", "node").expect("retrieved_at"),
+            PINNED_RETRIEVED
+        );
+        assert_eq!(
+            text(second, "license", "node").expect("license"),
+            "apache-2.0"
+        );
+        assert_eq!(
+            text(second, "info_json_url", "node").expect("info_json_url"),
+            DATASET2_INFO_URL
+        );
+        assert_eq!(
+            text(second, "codebase_version", "node").expect("codebase_version"),
+            "v3.0"
+        );
+
+        // No node resolves the robot-type conflict by carrying a robot_type.
+        for node in nodes {
+            assert!(
+                node.get("robot_type").is_none(),
+                "the robot-type conflict must not be resolved by a property"
+            );
+        }
+
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array");
+        assert_eq!(edges.len(), 1, "exactly one edge may be committed");
+        let edge = &edges[0];
+        assert_eq!(text(edge, "from", "edge").expect("from"), "2");
+        assert_eq!(text(edge, "to", "edge").expect("to"), "SO-101");
+        assert_eq!(text(edge, "relation", "edge").expect("relation"), "uses");
+        assert_eq!(
+            text(edge, "asserting_source", "edge").expect("asserting_source"),
+            DATASET2_INFO_URL
+        );
+    }
+
+    #[test]
+    fn every_committed_edge_source_is_recorded_on_an_endpoint_node() {
+        // An edge may assert only what one of its endpoint nodes records:
+        // every asserting_source must be the source_url or info_json_url of
+        // the edge's `from` or `to` node, so no committed edge can cite a URL
+        // the snapshot does not carry.
+        let doc = committed_doc();
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array");
+
+        fn recorded_urls<'a>(nodes: &'a [Json], id: &str) -> Vec<&'a str> {
+            let node = nodes
+                .iter()
+                .find(|node| {
+                    text(node, "id", "node")
+                        .map(|found| found == id)
+                        .unwrap_or(false)
+                })
+                .unwrap_or_else(|| panic!("edge endpoint '{id}' must be a committed node"));
+            ["source_url", "info_json_url"]
+                .iter()
+                .filter_map(|key| node.get(key).and_then(Json::as_str))
+                .collect()
+        }
+
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array");
+        assert!(
+            !edges.is_empty(),
+            "the committed fixture must assert at least one edge"
+        );
+        for edge in edges {
+            let from = text(edge, "from", "edge").expect("from");
+            let to = text(edge, "to", "edge").expect("to");
+            let source = text(edge, "asserting_source", "edge").expect("asserting_source");
+            let mut endpoints = recorded_urls(nodes, from);
+            endpoints.extend(recorded_urls(nodes, to));
+            assert!(
+                endpoints.contains(&source),
+                "edge '{from}'->'{to}' asserts '{source}', which no endpoint node records"
+            );
+        }
+    }
+
+    #[test]
+    fn no_committed_edge_touches_the_dataset_named_in_a_conflict_claim() {
+        // A conflict claim is not an assertion: the dataset the committed
+        // conflict names (node "1", by either claim URL) must carry no edge,
+        // even though the conflict mentions SO-101. That a committed edge's
+        // endpoints are Robot/Dataset/Model/SimulationAsset of the ontology
+        // is `check`'s job, covered by the conformance test below.
+        let doc = committed_doc();
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array");
+        let conflicts = doc
+            .get("conflicts")
+            .and_then(Json::as_arr)
+            .expect("conflicts array");
+
+        let mut named: Vec<&str> = Vec::new();
+        for conflict in conflicts {
+            let claims = conflict
+                .get("claims")
+                .and_then(Json::as_arr)
+                .expect("claims array");
+            for claim in claims {
+                let claim_url = text(claim, "source_url", "claim").expect("claim source_url");
+                for node in nodes {
+                    let id = text(node, "id", "node").expect("node id");
+                    let mut recorded = ["source_url", "info_json_url"]
+                        .iter()
+                        .filter_map(|key| node.get(key).and_then(Json::as_str));
+                    if recorded.any(|url| url == claim_url) && !named.contains(&id) {
+                        named.push(id);
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            named,
+            ["1"],
+            "only dataset '1' is named by a conflict claim"
+        );
+
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array");
+        for edge in edges {
+            let from = text(edge, "from", "edge").expect("from");
+            let to = text(edge, "to", "edge").expect("to");
+            assert!(
+                !named.contains(&from),
+                "a conflict claim names '{from}'; a name is not an assertion, so no edge may touch it"
+            );
+            assert!(
+                !named.contains(&to),
+                "a conflict claim names '{to}'; a name is not an assertion, so no edge may touch it"
+            );
+        }
     }
 
     #[test]
     fn committed_conflict_stays_unresolved_with_both_claims() {
-        let raw = fs::read_to_string(fixture_path()).expect("fixture should be readable");
-        let doc = Parser::new(&raw).parse().expect("fixture should be valid JSON");
-        let conflicts = doc.get("conflicts").and_then(Json::as_arr).expect("conflicts array");
+        let doc = committed_doc();
+        let conflicts = doc
+            .get("conflicts")
+            .and_then(Json::as_arr)
+            .expect("conflicts array");
         assert_eq!(conflicts.len(), 1);
         let conflict = &conflicts[0];
-        assert_eq!(text(conflict, "status", "conflict").expect("status"), "unresolved");
+        assert_eq!(
+            text(conflict, "status", "conflict").expect("status"),
+            "unresolved"
+        );
         assert!(conflict.get("winner").is_none());
-        let claims = conflict.get("claims").and_then(Json::as_arr).expect("claims array");
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .expect("claims array");
         assert_eq!(claims.len(), 2);
+        let claim_urls: Vec<&str> = claims
+            .iter()
+            .map(|claim| text(claim, "source_url", "claim").expect("claim source_url"))
+            .collect();
+        assert!(
+            claim_urls.contains(&REPO_URL),
+            "the repository claim URL must stay: {claim_urls:?}"
+        );
+        assert!(
+            claim_urls.contains(&INFO_URL),
+            "the info.json claim URL must stay: {claim_urls:?}"
+        );
         for claim in claims {
-            assert!(claim.get("winner").is_none(), "no claim may be marked as the winner");
-            assert!(text(claim, "source_url", "claim").is_ok());
+            assert!(
+                claim.get("winner").is_none(),
+                "no claim may be marked as the winner"
+            );
         }
     }
 
@@ -1219,7 +1556,8 @@ mod tests {
     #[test]
     fn unknown_kind_fails_the_check() {
         let snapshot = mutated_fixture(&[("\"kind\": \"Dataset\"", "\"kind\": \"Foo\"")]);
-        let error = check_snapshot_texts(&snapshot).expect_err("an unknown kind must fail the check");
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("an unknown kind must fail the check");
         assert!(error.contains("unknown kind 'Foo'"), "{error}");
     }
 
@@ -1236,33 +1574,23 @@ mod tests {
 
     #[test]
     fn unknown_relationship_fails_the_check() {
-        let snapshot = mutated_fixture(&[(
-            "\"edges\": []",
-            "\"edges\": [{\"from\": \"1\", \"to\": \"1\", \"relation\": \"contains\"}]",
-        )]);
-        let error =
-            check_snapshot_texts(&snapshot).expect_err("an unknown relationship must fail the check");
+        let snapshot = mutated_fixture(&[("\"relation\": \"uses\"", "\"relation\": \"contains\"")]);
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("an unknown relationship must fail the check");
         assert!(error.contains("unknown relation 'contains'"), "{error}");
     }
 
     #[test]
     fn domain_and_range_mismatch_fails_the_check() {
-        let snapshot = mutated_fixture(&[
-            (
-                "\"codebase_version\": \"v3.0\"\n    }",
-                "\"codebase_version\": \"v3.0\"\n    },\n    {\n      \"id\": \"2\",\n      \
-                 \"label\": \"SO-101 follower arm (synthetic)\",\n      \"kind\": \"Robot\",\n      \
-                 \"source_url\": \"https://example.com/robots/so101\",\n      \"retrieved_at\": \
-                 \"2026-12-01T10:38:30Z\"\n    }",
-            ),
-            (
-                "\"edges\": []",
-                "\"edges\": [{\"from\": \"2\", \"to\": \"1\", \"relation\": \"uses\"}]",
-            ),
-        ]);
-        let error =
-            check_snapshot_texts(&snapshot).expect_err("a domain/range mismatch must fail the check");
-        assert!(error.contains("'from' endpoint '2' has kind 'Robot', expected 'Dataset'"), "{error}");
+        // The committed `uses` edge with its `from` end pointing at the Robot
+        // instead of a Dataset: the relation's domain no longer holds.
+        let snapshot = mutated_fixture(&[("\"from\": \"2\"", "\"from\": \"SO-101\"")]);
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("a domain/range mismatch must fail the check");
+        assert!(
+            error.contains("'from' endpoint 'SO-101' has kind 'Robot', expected 'Dataset'"),
+            "{error}"
+        );
     }
 
     // ---- `describes`: a SimulationAsset can be linked (issue #18) ----
@@ -1359,22 +1687,26 @@ mod tests {
         )]);
         let error =
             check_snapshot_texts(&snapshot).expect_err("a malformed datetime must fail the check");
-        assert!(error.contains("property 'retrieved_at' must be a datetime"), "{error}");
+        assert!(
+            error.contains("property 'retrieved_at' must be a datetime"),
+            "{error}"
+        );
 
         let snapshot = mutated_fixture(&[(
             "\"source_url\": \"https://huggingface.co/datasets/lerobot/svla_so101_pickplace\",",
             "\"source_url\": \"ftp://huggingface.co/datasets/lerobot/svla_so101_pickplace\",",
         )]);
-        let error = check_snapshot_texts(&snapshot).expect_err("a non-http source_url must fail the check");
-        assert!(error.contains("property 'source_url' must be an iri"), "{error}");
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("a non-http source_url must fail the check");
+        assert!(
+            error.contains("property 'source_url' must be an iri"),
+            "{error}"
+        );
     }
 
     #[test]
     fn dangling_edge_endpoint_fails_the_check() {
-        let snapshot = mutated_fixture(&[(
-            "\"edges\": []",
-            "\"edges\": [{\"from\": \"1\", \"to\": \"9\", \"relation\": \"uses\"}]",
-        )]);
+        let snapshot = mutated_fixture(&[("\"to\": \"SO-101\"", "\"to\": \"9\"")]);
         let error =
             check_snapshot_texts(&snapshot).expect_err("a dangling endpoint must fail the check");
         assert!(error.contains("'to' endpoint '9' not found"), "{error}");
@@ -1382,23 +1714,29 @@ mod tests {
 
     #[test]
     fn unknown_top_level_key_fails_the_check() {
-        let snapshot = mutated_fixture(&[("\"edges\": [],", "\"edges\": [],\n  \"extra\": true,")]);
-        let error =
-            check_snapshot_texts(&snapshot).expect_err("an unknown top-level key must fail the check");
+        let snapshot =
+            mutated_fixture(&[("\"conflicts\": [", "\"extra\": true,\n  \"conflicts\": [")]);
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("an unknown top-level key must fail the check");
         assert!(error.contains("unknown top-level key 'extra'"), "{error}");
     }
 
     #[test]
     fn missing_schema_file_is_an_error() {
         let fixture = fixture_path();
-        let error = run(&args(&["check", fixture.as_str(), "schema/does-not-exist.json"]))
-            .expect_err("a missing schema file must fail");
+        let error = run(&args(&[
+            "check",
+            fixture.as_str(),
+            "schema/does-not-exist.json",
+        ]))
+        .expect_err("a missing schema file must fail");
         assert!(error.contains("cannot read schema"), "{error}");
     }
 
     #[test]
     fn missing_fixture_is_an_error() {
-        let error = run(&args(&["list", "fixtures/does-not-exist.json"])).expect_err("missing fixture should fail");
+        let error = run(&args(&["list", "fixtures/does-not-exist.json"]))
+            .expect_err("missing fixture should fail");
         assert!(error.contains("cannot read fixture"), "{error}");
     }
 
@@ -1414,17 +1752,27 @@ mod tests {
         let first = temp_path("twice-first");
         let second = temp_path("twice-second");
 
-        run(&args(&["emit", fixture.as_str(), first.as_str()])).expect("the first emit should succeed");
-        run(&args(&["emit", fixture.as_str(), second.as_str()])).expect("the second emit should succeed");
+        run(&args(&["emit", fixture.as_str(), first.as_str()]))
+            .expect("the first emit should succeed");
+        run(&args(&["emit", fixture.as_str(), second.as_str()]))
+            .expect("the second emit should succeed");
         let first_bytes = fs::read(&first).expect("the first emitted file should be readable");
         let second_bytes = fs::read(&second).expect("the second emitted file should be readable");
-        assert!(!first_bytes.is_empty(), "emit must write the snapshot out, not an empty file");
-        assert_eq!(first_bytes, second_bytes, "two emits of the same input must be byte-identical");
+        assert!(
+            !first_bytes.is_empty(),
+            "emit must write the snapshot out, not an empty file"
+        );
+        assert_eq!(
+            first_bytes, second_bytes,
+            "two emits of the same input must be byte-identical"
+        );
 
         // The bytes on disk must come from the serializer, so a fresh
         // serialization of the same parse is compared against them directly.
         let raw = fs::read_to_string(&fixture).expect("committed fixture should be readable");
-        let doc = Parser::new(&raw).parse().expect("committed fixture should be valid JSON");
+        let doc = Parser::new(&raw)
+            .parse()
+            .expect("committed fixture should be valid JSON");
         assert_eq!(
             first_bytes.as_slice(),
             serialize_snapshot(&doc).as_bytes(),
@@ -1463,15 +1811,27 @@ mod tests {
         let output = run(&args(&["list", emitted.as_str()]))
             .expect("the emitted snapshot should list like the committed fixture");
 
-        assert_eq!(output, listing(), "the emitted snapshot must list exactly like the committed fixture");
+        assert_eq!(
+            output,
+            listing(),
+            "the emitted snapshot must list exactly like the committed fixture"
+        );
         assert!(output.contains("kind: Dataset"), "{output}");
-        assert!(output.contains("Edges:\nConflicts:\n"), "edges must stay empty: {output}");
+        assert!(output.contains("kind: Robot"), "{output}");
+        assert!(output.contains("  [2] --uses--> [SO-101]"), "{output}");
+        assert!(
+            output.contains(&format!("    asserting_source: {DATASET2_INFO_URL}\n")),
+            "{output}"
+        );
         assert!(output.contains("status: unresolved"), "{output}");
         assert!(output.contains(REPO_URL), "{output}");
         assert!(output.contains(INFO_URL), "{output}");
-        assert_eq!(output.matches("license:").count(), 1, "{output}");
+        assert_eq!(output.matches("license:").count(), 3, "{output}");
         assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
-        assert!(!output.to_ascii_lowercase().contains("unspecified"), "{output}");
+        assert!(
+            !output.to_ascii_lowercase().contains("unspecified"),
+            "{output}"
+        );
         let _ = fs::remove_file(&emitted);
     }
 
@@ -1481,7 +1841,8 @@ mod tests {
         assert!(error.contains("needs exactly two local paths"), "{error}");
         assert!(error.contains("Usage:"), "{error}");
 
-        let error = run(&args(&["emit", "snapshot.json"])).expect_err("emit with one path should fail");
+        let error =
+            run(&args(&["emit", "snapshot.json"])).expect_err("emit with one path should fail");
         assert!(error.contains("needs exactly two local paths"), "{error}");
 
         let error = run(&args(&["emit", "a.json", "b.json", "c.json"]))
@@ -1492,8 +1853,12 @@ mod tests {
     #[test]
     fn emit_with_a_missing_input_is_an_error() {
         let out = temp_path("missing-input");
-        let error = run(&args(&["emit", "fixtures/does-not-exist.json", out.as_str()]))
-            .expect_err("emit with a missing input should fail");
+        let error = run(&args(&[
+            "emit",
+            "fixtures/does-not-exist.json",
+            out.as_str(),
+        ]))
+        .expect_err("emit with a missing input should fail");
         assert!(error.contains("cannot read snapshot"), "{error}");
         assert!(
             !std::path::Path::new(&out).exists(),
@@ -1541,22 +1906,46 @@ mod tests {
             "    claim: SO-101 (repository name implies SO-101)".to_owned(),
         ];
         lines.push(format!("      source_url: {REPO_URL}"));
-        lines.push("    claim: so100_follower (meta/info.json declares robot_type so100_follower)".to_owned());
+        lines.push(
+            "    claim: so100_follower (meta/info.json declares robot_type so100_follower)"
+                .to_owned(),
+        );
         lines.push(format!("      source_url: {INFO_URL}"));
         lines.join("\n") + "\n"
     }
 
     #[test]
-    fn traverse_of_the_committed_fixture_links_nothing_and_keeps_the_conflict() {
-        // The committed fixture has no Robot node and no edges, so nothing
-        // is linked to SO-101: the walk answer is none, the SO-101 conflict
-        // claim never becomes a Robot, and the conflict stays unresolved.
+    fn traverse_of_the_committed_fixture_lists_dataset_2_with_its_info_json_source() {
+        // The walk over the committed facts: the arash2060 dataset `uses` the
+        // SO-101 Robot, asserted by that dataset's own info.json — and nothing
+        // else. Dataset "1" is only named by a conflict claim, which asserts
+        // no edge, so the walk must not mention it.
         let path = fixture_path();
         let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
             .expect("traverse of the committed fixture should succeed");
 
         let expected = format!(
-            "Linked from SO-101: none (no Robot node with id 'SO-101')\n{}",
+            "Linked from SO-101:\n  [2] arash2060/so101-generalist-pretrain-v1 dataset\n    \
+             kind: Dataset\n    relation: uses\n    asserting_source: {DATASET2_INFO_URL}\n{}",
+            committed_conflicts_block()
+        );
+        assert_eq!(output, expected);
+        assert!(
+            !output.contains("[1]"),
+            "a conflict claim must not turn into a link: {output}"
+        );
+    }
+
+    #[test]
+    fn traverse_from_an_id_no_robot_carries_answers_none() {
+        // The committed fixture has a Robot now, so the no-anchor branch is
+        // pinned with an id no Robot carries: the answer is none, and no
+        // Robot is invented from the conflict claim that mentions SO-101.
+        let path = fixture_path();
+        let output = run(&args(&["traverse", path.as_str(), "SO-100"]))
+            .expect("traverse from an unknown robot id should succeed");
+        let expected = format!(
+            "Linked from SO-100: none (no Robot node with id 'SO-100')\n{}",
             committed_conflicts_block()
         );
         assert_eq!(output, expected);
@@ -1677,7 +2066,10 @@ mod tests {
             linked + &committed_conflicts_block(),
             "the walk must list the Dataset and the Model, each with its connecting edge's asserting_source"
         );
-        assert!(!output.contains("[s1]"), "an unlinked SimulationAsset must not be listed: {output}");
+        assert!(
+            !output.contains("[s1]"),
+            "an unlinked SimulationAsset must not be listed: {output}"
+        );
         assert!(
             !output.contains("kind: SimulationAsset"),
             "no SimulationAsset link may be invented: {output}"
@@ -1883,7 +2275,10 @@ mod tests {
             !output.contains("kind: Dataset\n    relation: derived_from"),
             "a Dataset must never be listed through the Model's edge: {output}"
         );
-        assert!(!output.contains("[s1]"), "an unlinked SimulationAsset must not be listed: {output}");
+        assert!(
+            !output.contains("[s1]"),
+            "an unlinked SimulationAsset must not be listed: {output}"
+        );
         assert!(
             !output.contains("kind: SimulationAsset"),
             "no SimulationAsset link may be invented: {output}"
@@ -1894,16 +2289,15 @@ mod tests {
     }
 
     #[test]
-    fn traverse_of_a_linked_robot_with_no_edges_answers_none() {
-        // A Robot node exists but nothing links to it: the answer is none,
-        // without the no-robot note, and the conflict still prints.
-        let snapshot = mutated_fixture(&[(
-            "\"codebase_version\": \"v3.0\"\n    }",
-            "\"codebase_version\": \"v3.0\"\n    },\n    {\n      \"id\": \"SO-101\",\n      \
-             \"label\": \"SO-101 follower arm (synthetic)\",\n      \"kind\": \"Robot\",\n      \
-             \"source_url\": \"https://example.com/robots/so101\",\n      \"retrieved_at\": \
-             \"2026-12-01T10:38:30Z\"\n    }",
-        )]);
+    fn traverse_of_the_robot_without_asserted_edges_answers_none() {
+        // The committed Robot with its one asserting edge removed: nothing
+        // links to it, so the answer is none — without the no-robot note —
+        // and the conflict still prints.
+        let committed_edges = format!(
+            "\"edges\": [\n    {{\n      \"from\": \"2\",\n      \"to\": \"SO-101\",\n      \
+             \"relation\": \"uses\",\n      \"asserting_source\": \"{DATASET2_INFO_URL}\"\n    }}\n  ],"
+        );
+        let snapshot = mutated_fixture(&[(committed_edges.as_str(), "\"edges\": [],")]);
         let path = temp_path("walk-no-edges");
         fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
         let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
@@ -1930,8 +2324,12 @@ mod tests {
 
     #[test]
     fn traverse_with_a_missing_fixture_is_an_error() {
-        let error = run(&args(&["traverse", "fixtures/does-not-exist.json", "SO-101"]))
-            .expect_err("traverse with a missing fixture should fail");
+        let error = run(&args(&[
+            "traverse",
+            "fixtures/does-not-exist.json",
+            "SO-101",
+        ]))
+        .expect_err("traverse with a missing fixture should fail");
         assert!(error.contains("cannot read fixture"), "{error}");
     }
 
@@ -1944,17 +2342,28 @@ mod tests {
         // so a JSON property of that name used to be silently replaced. The
         // load must refuse it instead, naming the node.
         let raw = r#"{"id": "1", "kind": "Dataset", "snapshot_id": "preexisting"}"#;
-        let node = Parser::new(raw).parse().expect("the node JSON should parse");
+        let node = Parser::new(raw)
+            .parse()
+            .expect("the node JSON should parse");
         let error = node_params(&node, "node '1'")
             .expect_err("a JSON 'snapshot_id' property must not be silently overwritten");
-        assert!(error.contains("node '1'"), "the error must name the node: {error}");
+        assert!(
+            error.contains("node '1'"),
+            "the error must name the node: {error}"
+        );
         assert!(error.contains("snapshot_id"), "{error}");
 
         // Without the property, `snapshot_id` still carries the node id.
         let raw = r#"{"id": "1", "kind": "Dataset", "label": "a dataset"}"#;
-        let node = Parser::new(raw).parse().expect("the node JSON should parse");
-        let props = node_params(&node, "node '1'").expect("a node without the property should load");
-        assert_eq!(props.get("snapshot_id").and_then(Value::as_string), Some("1"));
+        let node = Parser::new(raw)
+            .parse()
+            .expect("the node JSON should parse");
+        let props =
+            node_params(&node, "node '1'").expect("a node without the property should load");
+        assert_eq!(
+            props.get("snapshot_id").and_then(Value::as_string),
+            Some("1")
+        );
     }
 
     #[test]
@@ -1970,7 +2379,10 @@ mod tests {
         fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
         let error = run(&args(&["traverse", path.as_str(), "SO-101"]))
             .expect_err("traverse must refuse to overwrite a JSON 'snapshot_id'");
-        assert!(error.contains("node '1'"), "the error must name the node: {error}");
+        assert!(
+            error.contains("node '1'"),
+            "the error must name the node: {error}"
+        );
         assert!(error.contains("snapshot_id"), "{error}");
         let _ = fs::remove_file(&path);
     }
