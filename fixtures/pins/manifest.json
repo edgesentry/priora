@@ -1,0 +1,42 @@
+{
+  "nodes": [
+    {
+      "id": "1",
+      "kind": "Dataset",
+      "label": "lerobot/svla_so101_pickplace dataset",
+      "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
+      "card": "svla_so101_pickplace/README.md",
+      "info_json": "svla_so101_pickplace/info.json"
+    },
+    {
+      "id": "SO-101",
+      "kind": "Robot",
+      "label": "SO-101 follower arm (SO-ARM100 open hardware repository)",
+      "source_url": "https://github.com/TheRobotStudio/SO-ARM100/tree/141aea7bcac2744d92998e30268c413202a56f96",
+      "retrieved_at": "2026-12-02T02:28:25Z",
+      "license_file": "so-arm100/LICENSE"
+    },
+    {
+      "id": "2",
+      "kind": "Dataset",
+      "label": "arash2060/so101-generalist-pretrain-v1 dataset",
+      "source_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1",
+      "retrieved_at": "2026-12-02T02:28:25Z",
+      "info_json_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json",
+      "card": "so101-generalist-pretrain-v1/README.md",
+      "info_json": "so101-generalist-pretrain-v1/info.json"
+    },
+    {
+      "id": "robotstudio_so101",
+      "kind": "SimulationAsset",
+      "label": "The Robot Studio SO101 Description (MJCF)",
+      "source_url": "https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101",
+      "retrieved_at": "2026-12-02T10:02:43Z",
+      "readme": "robotstudio_so101/README.md",
+      "license_file": "robotstudio_so101/LICENSE",
+      "readme_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+    }
+  ]
+}

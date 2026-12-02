@@ -1,6 +1,7 @@
 //! Minimal local CLI: `list` renders a snapshot, `check` validates one against a schema,
-//! `emit` writes one back out with deterministic bytes, and `traverse` walks the lineage
-//! graph of a robot id on the in-memory Relate engine.
+//! `emit` writes one back out with deterministic bytes, `rebuild` reconstructs one from
+//! local pins with no network, and `traverse` walks the lineage graph of a robot id on
+//! the in-memory Relate engine.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 use std::collections::BTreeMap;
@@ -15,12 +16,15 @@ Usage: priora [OPTIONS]
        priora list <SNAPSHOT.json>
        priora check <SNAPSHOT.json> <SCHEMA.json>
        priora emit <IN.json> <OUT.json>
+       priora rebuild <PINS_DIR> <OUT.json>
        priora traverse <SNAPSHOT.json> <ROBOT_ID>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
   check <SNAPSHOT.json> <SCHEMA.json>   Fail unless the snapshot conforms to the schema (exit 2)
   emit <IN.json> <OUT.json>              Write the snapshot JSON back out, byte-identical on every run
+  rebuild <PINS_DIR> <OUT.json>          Rebuild the snapshot from a local pins directory,
+                                        with no network, byte-identical on every run
   traverse <SNAPSHOT.json> <ROBOT_ID>   List the SimulationAsset/Dataset/Model nodes linked to a
                                         robot id, each connecting edge's asserting_source, and the
                                         unresolved conflicts, on the in-memory Relate engine
@@ -466,6 +470,461 @@ fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> 
     let doc = Parser::new(&raw)
         .parse()
         .map_err(|error| format!("error: invalid snapshot '{input_path}': {error}"))?;
+    let out = serialize_snapshot(&doc);
+    fs::write(output_path, out)
+        .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
+    Ok(String::new())
+}
+
+// ---- rebuild: the snapshot reconstructed from pinned public metadata ----
+//
+// `rebuild` reads only the local files a pins directory lists and writes the
+// snapshot back out with `serialize_snapshot`, the same canonical bytes `emit`
+// writes: no clock, no randomness, no network, and the pins are never written.
+// The manifest lists each node's identity fields (id, kind, label, source_url,
+// retrieved_at, and the info.json or README URL a node records) in snapshot
+// order and names the local card, info.json, README, and LICENSE files the
+// recorded properties were read from. Every license, codebase_version,
+// robot_type, format, and upstream SHA in the output is extracted from those
+// pinned bytes, so a changed pin changes the rebuild and a missing one fails
+// it.
+
+// The robot the pinned assertions attach their edges to. Both edge rules
+// below say which robot that is; the manifest must list it as a Robot node,
+// because the rebuild never invents one.
+const SO101_ROBOT_ID: &str = "SO-101";
+
+// The Robot the manifest lists, with the GitHub repository its source_url
+// points at — what a SimulationAsset README links when it describes the
+// robot (TheRobotStudio/SO-ARM100 for the committed pins).
+struct PinnedRobot<'a> {
+    id: &'a str,
+    repo: &'a str,
+}
+
+fn manifest_robot(entries: &[Json]) -> Result<PinnedRobot<'_>, String> {
+    for entry in entries {
+        let Some(id) = entry.get("id").and_then(Json::as_str) else {
+            continue;
+        };
+        if id != SO101_ROBOT_ID || entry.get("kind").and_then(Json::as_str) != Some("Robot") {
+            continue;
+        }
+        let source_url = text(entry, "source_url", &format!("Robot '{id}'"))?;
+        return Ok(PinnedRobot {
+            id,
+            repo: github_repo(source_url),
+        });
+    }
+    Err(format!(
+        "error: the manifest lists no Robot '{SO101_ROBOT_ID}' for the pinned assertions to attach to"
+    ))
+}
+
+// The repository a GitHub tree URL points at, the `owner/name` a README link
+// names when it cites that repository.
+fn github_repo(source_url: &str) -> &str {
+    let rest = source_url
+        .strip_prefix("https://github.com/")
+        .unwrap_or(source_url);
+    rest.split("/tree/").next().unwrap_or(rest)
+}
+
+// The bare repository name of a GitHub tree URL: `mujoco_menagerie` for the
+// Menagerie asset pin.
+fn github_repo_name(source_url: &str) -> &str {
+    github_repo(source_url)
+        .rsplit('/')
+        .next()
+        .unwrap_or(source_url)
+}
+
+// The `owner/name` a Hugging Face dataset URL points at, as the repository
+// name a robot-type conflict's subject carries: `lerobot/svla_so101_pickplace`
+// for the dataset 1 pin.
+fn dataset_repo_name(source_url: &str) -> &str {
+    match source_url.rsplit_once("/datasets/") {
+        Some((_, name)) => name.trim_end_matches('/'),
+        None => source_url,
+    }
+}
+
+// Does the dataset's own name — repository URL or label — say so101?
+fn names_so101(source_url: &str, label: &str) -> bool {
+    source_url.to_lowercase().contains("so101") || label.to_lowercase().contains("so101")
+}
+
+// The license a dataset card states: the value on the `license:` line of its
+// YAML front-matter block, exactly as written (the pinned cards say
+// `apache-2.0`, which is not rewritten). No front-matter block, or no license
+// line inside it, states no license.
+fn card_license(card: &str) -> Option<&str> {
+    let body = card.strip_prefix("---")?;
+    let end = body.find("\n---")?;
+    for line in body[..end].lines() {
+        if let Some(value) = line.trim_start().strip_prefix("license:") {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value);
+            }
+        }
+    }
+    None
+}
+
+// The license a pinned LICENSE file (or, when no license file is listed, a
+// README's license statement) states: Apache-2.0 when the text carries the
+// Apache License, Version 2.0 header. No other id is guessed.
+const APACHE_2_0: &str = "Apache-2.0";
+
+fn apache_license(text: &str) -> Option<&'static str> {
+    if text.contains("Apache License") && text.contains("Version 2.0") {
+        Some(APACHE_2_0)
+    } else {
+        None
+    }
+}
+
+// The upstream commit a README's Overview link names for a file: the 40-hex
+// SHA in the `/blob/<sha>/` URL whose path ends at that file. The value is
+// read out of the README, never assumed, so a changed pin changes the
+// rebuild and a missing link fails it.
+fn overview_commit<'a>(readme: &'a str, file: &str) -> Option<&'a str> {
+    let bytes = readme.as_bytes();
+    let mut from = 0;
+    while let Some(found) = readme[from..].find("/blob/") {
+        let sha_at = from + found + "/blob/".len();
+        let sha_end = sha_at + 40;
+        if sha_end > bytes.len() {
+            return None;
+        }
+        let sha = &bytes[sha_at..sha_end];
+        if !sha.iter().all(u8::is_ascii_hexdigit) {
+            from = sha_at;
+            continue;
+        }
+        // The URL runs on to the next whitespace; its path must name the
+        // file for this to be that file's Overview link.
+        let rest = &readme[sha_end..];
+        let url_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        if rest[..url_end].contains(file) {
+            return std::str::from_utf8(sha).ok();
+        }
+        from = sha_end;
+    }
+    None
+}
+
+// The upstream commit a README's MJCF derivation names at its first step:
+// the 40-hex SHA after the literal `commit SHA` marker, read out of the
+// README like the Overview commit.
+fn step_one_commit(readme: &str) -> Option<&str> {
+    let bytes = readme.as_bytes();
+    let mut from = 0;
+    while let Some(found) = readme[from..].find("commit SHA") {
+        let mut at = from + found + "commit SHA".len();
+        while bytes.get(at) == Some(&b' ') {
+            at += 1;
+        }
+        let sha_end = at + 40;
+        if sha_end > bytes.len() {
+            return None;
+        }
+        let sha = &bytes[at..sha_end];
+        if sha.iter().all(u8::is_ascii_hexdigit) {
+            return std::str::from_utf8(sha).ok();
+        }
+        from = at;
+    }
+    None
+}
+
+// Object and string builders so the reconstructed nodes, edges, and
+// conflicts read in snapshot key order.
+fn obj(entries: Vec<(&str, Json)>) -> Json {
+    Json::Obj(
+        entries
+            .into_iter()
+            .map(|(key, value)| (key.to_owned(), value))
+            .collect(),
+    )
+}
+
+fn string_value(value: &str) -> Json {
+    Json::Str(value.to_owned())
+}
+
+// One pinned file, read out of the pins directory exactly as committed.
+fn read_pin(pins_dir: &str, relative: &str) -> Result<String, String> {
+    let path = format!("{pins_dir}/{relative}");
+    fs::read_to_string(&path)
+        .map_err(|error| format!("error: cannot read pinned file '{path}': {error}"))
+}
+
+// A Dataset node from its manifest entry plus the pinned card and info.json.
+// The license is the card's front-matter value exactly as written and the
+// codebase_version the info.json's own string; a robot_type of
+// so101_follower asserts a `uses` edge to the Robot, a robot_type of
+// so100_follower asserts nothing, and a so100_follower on a dataset whose own
+// name says so101 is the recorded disagreement, not an assertion.
+fn rebuild_dataset(
+    pins_dir: &str,
+    entry: &Json,
+    name: &str,
+    robot: &PinnedRobot<'_>,
+    edges: &mut Vec<Json>,
+    conflicts: &mut Vec<Json>,
+) -> Result<Json, String> {
+    let id = text(entry, "id", name)?;
+    let label = text(entry, "label", name)?;
+    let source_url = text(entry, "source_url", name)?;
+    let retrieved_at = text(entry, "retrieved_at", name)?;
+    let info_json_url = text(entry, "info_json_url", name)?;
+    let card = read_pin(pins_dir, text(entry, "card", name)?)?;
+    let info_path = text(entry, "info_json", name)?;
+    let info_raw = read_pin(pins_dir, info_path)?;
+    let info = Parser::new(&info_raw).parse().map_err(|error| {
+        format!("error: invalid pinned info.json '{pins_dir}/{info_path}': {error}")
+    })?;
+
+    let mut fields = vec![
+        ("id", string_value(id)),
+        ("label", string_value(label)),
+        ("kind", string_value("Dataset")),
+        ("source_url", string_value(source_url)),
+        ("retrieved_at", string_value(retrieved_at)),
+    ];
+    if let Some(license) = card_license(&card) {
+        fields.push(("license", string_value(license)));
+    }
+    fields.push(("info_json_url", string_value(info_json_url)));
+    if let Some(version) = info.get("codebase_version").and_then(Json::as_str) {
+        fields.push(("codebase_version", string_value(version)));
+    }
+
+    if let Some(robot_type) = info.get("robot_type").and_then(Json::as_str) {
+        if robot_type == "so101_follower" {
+            edges.push(obj(vec![
+                ("from", string_value(id)),
+                ("to", string_value(robot.id)),
+                ("relation", string_value("uses")),
+                ("asserting_source", string_value(info_json_url)),
+            ]));
+        }
+        if robot_type == "so100_follower" && names_so101(source_url, label) {
+            conflicts.push(obj(vec![
+                ("id", string_value("dataset-robot-type")),
+                (
+                    "subject",
+                    string_value(&format!("robot type of {}", dataset_repo_name(source_url))),
+                ),
+                ("status", string_value("unresolved")),
+                (
+                    "claims",
+                    Json::Arr(vec![
+                        obj(vec![
+                            (
+                                "value",
+                                string_value("SO-101 (repository name implies SO-101)"),
+                            ),
+                            ("source_url", string_value(source_url)),
+                        ]),
+                        obj(vec![
+                            (
+                                "value",
+                                string_value(&format!(
+                                    "{robot_type} (meta/info.json declares robot_type {robot_type})"
+                                )),
+                            ),
+                            ("source_url", string_value(info_json_url)),
+                        ]),
+                    ]),
+                ),
+            ]));
+        }
+    }
+    Ok(obj(fields))
+}
+
+// A Robot node from its manifest entry plus the pinned LICENSE file: the
+// license is recorded only when the pinned text states one.
+fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, String> {
+    let id = text(entry, "id", name)?;
+    let label = text(entry, "label", name)?;
+    let source_url = text(entry, "source_url", name)?;
+    let retrieved_at = text(entry, "retrieved_at", name)?;
+    let license_text = read_pin(pins_dir, text(entry, "license_file", name)?)?;
+
+    let mut fields = vec![
+        ("id", string_value(id)),
+        ("label", string_value(label)),
+        ("kind", string_value("Robot")),
+        ("source_url", string_value(source_url)),
+        ("retrieved_at", string_value(retrieved_at)),
+    ];
+    if let Some(license) = apache_license(&license_text) {
+        fields.push(("license", string_value(license)));
+    }
+    Ok(obj(fields))
+}
+
+// A SimulationAsset node from its manifest entry plus the pinned README and
+// LICENSE file. The README states the format (MJCF) and the license; its
+// Overview link and MJCF derivation step 1 must each name the upstream
+// commit the description derives from — one README citing two different
+// commits is the recorded disagreement, neither picked as a winner, and a
+// missing citation fails the rebuild. When the README names the Robot and
+// links the Robot's own repository, it `describes` that Robot, asserted by
+// the tree URL the manifest records.
+fn rebuild_simulation_asset(
+    pins_dir: &str,
+    entry: &Json,
+    name: &str,
+    robot: &PinnedRobot<'_>,
+    edges: &mut Vec<Json>,
+    conflicts: &mut Vec<Json>,
+) -> Result<Json, String> {
+    let id = text(entry, "id", name)?;
+    let label = text(entry, "label", name)?;
+    let source_url = text(entry, "source_url", name)?;
+    let retrieved_at = text(entry, "retrieved_at", name)?;
+    let readme = read_pin(pins_dir, text(entry, "readme", name)?)?;
+
+    let mut license = None;
+    if let Some(license_path) = entry.get("license_file").and_then(Json::as_str) {
+        license = apache_license(&read_pin(pins_dir, license_path)?);
+    }
+    if license.is_none() {
+        license = apache_license(&readme);
+    }
+    let stated_format = readme.contains("MJCF").then_some("MJCF");
+
+    let mut fields = vec![
+        ("id", string_value(id)),
+        ("label", string_value(label)),
+        ("kind", string_value("SimulationAsset")),
+        ("source_url", string_value(source_url)),
+        ("retrieved_at", string_value(retrieved_at)),
+    ];
+    if let Some(license) = license {
+        fields.push(("license", string_value(license)));
+    }
+    if let Some(asset_format) = stated_format {
+        fields.push(("format", string_value(asset_format)));
+    }
+
+    if readme.contains("The Robot Studio SO101 robot") && readme.contains(robot.repo) {
+        edges.push(obj(vec![
+            ("from", string_value(id)),
+            ("to", string_value(robot.id)),
+            ("relation", string_value("describes")),
+            ("asserting_source", string_value(source_url)),
+        ]));
+    }
+
+    let overview = overview_commit(&readme, "so101_new_calib.xml").ok_or_else(|| {
+        format!("error: {name}'s pinned README does not link 'so101_new_calib.xml' at an upstream commit")
+    })?;
+    let step_one = step_one_commit(&readme).ok_or_else(|| {
+        format!(
+            "error: {name}'s pinned README does not name a commit SHA at MJCF derivation step 1"
+        )
+    })?;
+    if overview != step_one {
+        let readme_url = text(entry, "readme_url", name)?;
+        let subject = match stated_format {
+            Some(asset_format) => format!(
+                "upstream commit of {} {id} {asset_format}",
+                github_repo_name(source_url)
+            ),
+            None => format!("upstream commit of {} {id}", github_repo_name(source_url)),
+        };
+        conflicts.push(obj(vec![
+            ("id", string_value("menagerie-upstream-commit")),
+            ("subject", string_value(&subject)),
+            ("status", string_value("unresolved")),
+            (
+                "claims",
+                Json::Arr(vec![
+                    obj(vec![
+                        (
+                            "value",
+                            string_value(&format!(
+                                "{overview} (Overview link to so101_new_calib.xml)"
+                            )),
+                        ),
+                        ("source_url", string_value(readme_url)),
+                    ]),
+                    obj(vec![
+                        (
+                            "value",
+                            string_value(&format!("{step_one} (MJCF derivation step 1)")),
+                        ),
+                        ("source_url", string_value(readme_url)),
+                    ]),
+                ]),
+            ),
+        ]));
+    }
+    Ok(obj(fields))
+}
+
+// `rebuild` reads the manifest, walks its nodes in order, and writes the
+// reconstructed snapshot with `serialize_snapshot`. It reads only files the
+// manifest lists under the pins directory, adds no clock or randomness, and
+// writes only the output path, so two runs on the same pins are
+// byte-identical. Like `emit`, success prints nothing and every error leaves
+// no output file behind.
+fn rebuild_snapshot(pins_dir: &str, output_path: &str) -> Result<String, String> {
+    let manifest_path = format!("{pins_dir}/manifest.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|error| format!("error: cannot read pins manifest '{manifest_path}': {error}"))?;
+    let manifest = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid pins manifest '{manifest_path}': {error}"))?;
+    let entries = manifest
+        .get("nodes")
+        .and_then(Json::as_arr)
+        .ok_or_else(|| {
+            format!("error: pins manifest '{manifest_path}' is missing a 'nodes' array")
+        })?;
+    let robot = manifest_robot(entries)?;
+
+    let mut nodes: Vec<Json> = Vec::new();
+    let mut edges: Vec<Json> = Vec::new();
+    let mut conflicts: Vec<Json> = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        let name = match entry.get("id").and_then(Json::as_str) {
+            Some(id) => format!("node '{id}'"),
+            None => format!("manifest node #{}", index + 1),
+        };
+        let node = match text(entry, "kind", &name)? {
+            "Dataset" => {
+                rebuild_dataset(pins_dir, entry, &name, &robot, &mut edges, &mut conflicts)?
+            }
+            "Robot" => rebuild_robot(pins_dir, entry, &name)?,
+            "SimulationAsset" => rebuild_simulation_asset(
+                pins_dir,
+                entry,
+                &name,
+                &robot,
+                &mut edges,
+                &mut conflicts,
+            )?,
+            other => {
+                return Err(format!(
+                    "error: {name} has kind '{other}', which the rebuild rules do not cover"
+                ))
+            }
+        };
+        nodes.push(node);
+    }
+
+    let doc = obj(vec![
+        ("nodes", Json::Arr(nodes)),
+        ("edges", Json::Arr(edges)),
+        ("conflicts", Json::Arr(conflicts)),
+    ]);
     let out = serialize_snapshot(&doc);
     fs::write(output_path, out)
         .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
@@ -1071,6 +1530,14 @@ fn run(args: &[String]) -> Result<String, String> {
             }
             emit_snapshot(&args[1], &args[2])
         }
+        Some("rebuild") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'rebuild' needs exactly two arguments: a local pins directory and an output snapshot JSON\n\n{USAGE}"
+                ));
+            }
+            rebuild_snapshot(&args[1], &args[2])
+        }
         Some("traverse") => {
             if args.len() != 3 {
                 return Err(format!(
@@ -1217,7 +1684,13 @@ mod tests {
         assert!(output.contains("Usage: priora"), "{output}");
         assert!(output.contains("priora list"), "{output}");
         assert!(output.contains("priora check"), "{output}");
+        assert!(output.contains("priora emit"), "{output}");
+        assert!(output.contains("priora rebuild"), "{output}");
         assert!(output.contains("priora traverse"), "{output}");
+        // Help wins over the rebuild arity check too.
+        let output = run(&args(&["rebuild", "--help"]))
+            .expect("rebuild --help should print usage and succeed");
+        assert_eq!(output, USAGE);
     }
 
     #[test]
@@ -2096,6 +2569,437 @@ mod tests {
         let error = run(&args(&["emit", fixture.as_str(), out.as_str()]))
             .expect_err("emit into a missing directory should fail");
         assert!(error.contains("cannot write snapshot"), "{error}");
+    }
+
+    // ---- rebuild: the snapshot from pinned metadata (issue #21) ----
+
+    // The two upstream commits the pinned Menagerie README cites; the
+    // rebuild must read them out of that README's text, never assume them.
+    const OVERVIEW_SHA: &str = "608122e9ac330a753735f2e18aee73338e9ac407";
+    const DERIVATION_SHA: &str = "aec17bbc256d1a7342d53aaa4950595d4c30b40d";
+
+    // The committed pins: the manifest plus the pinned card, info.json,
+    // README, and LICENSE files the snapshot's recorded values came from.
+    fn pins_dir() -> String {
+        format!("{}/fixtures/pins", env!("CARGO_MANIFEST_DIR"))
+    }
+
+    // Every file under a directory, relative path to bytes, for before and
+    // after equality checks that a rebuild never writes its own inputs.
+    fn dir_bytes(dir: &str) -> Vec<(String, Vec<u8>)> {
+        fn walk(dir: &std::path::Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) {
+            for entry in fs::read_dir(dir).expect("the directory should be readable") {
+                let entry = entry.expect("a directory entry should be readable");
+                let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, &name, files);
+                } else {
+                    files.push((
+                        name.clone(),
+                        fs::read(&path).expect("a file should be readable"),
+                    ));
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(std::path::Path::new(dir), "", &mut files);
+        files.sort();
+        files
+    }
+
+    // The committed pins copied into a fresh temp directory, so a test can
+    // mutate one pinned file and prove the rebuild reads its inputs. The
+    // committed pin under fixtures/pins/ is never written, so it stays
+    // byte-for-byte identical throughout — which is also why the tests can
+    // run in parallel threads.
+    fn copied_pins(tag: &str) -> String {
+        let to = format!(
+            "{}/priora-pins-{}-{tag}",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+            fs::create_dir_all(to).expect("the temp pins directory should be creatable");
+            for entry in fs::read_dir(from).expect("the pins directory should be readable") {
+                let entry = entry.expect("a pins entry should be readable");
+                let target = to.join(entry.file_name());
+                let is_dir = entry
+                    .file_type()
+                    .expect("a pins entry type should be readable")
+                    .is_dir();
+                if is_dir {
+                    copy_dir(&entry.path(), &target);
+                } else {
+                    fs::copy(entry.path(), &target).expect("a pinned file should be copyable");
+                }
+            }
+        }
+        copy_dir(std::path::Path::new(&pins_dir()), std::path::Path::new(&to));
+        to
+    }
+
+    // Rebuild the committed pins to a fresh temp file and return its path.
+    fn rebuilt_snapshot(tag: &str) -> String {
+        let pins = pins_dir();
+        let out = temp_path(tag);
+        run(&args(&["rebuild", pins.as_str(), out.as_str()]))
+            .expect("rebuild of the committed pins should succeed");
+        out
+    }
+
+    // A JSON file on disk, parsed once, so tests pin facts by id instead of
+    // string-matching the file's shape.
+    fn parsed_file(path: &str) -> Json {
+        let raw = fs::read_to_string(path).expect("the file should be readable");
+        Parser::new(&raw)
+            .parse()
+            .expect("the file should be valid JSON")
+    }
+
+    // The node carrying this id in a parsed snapshot document.
+    fn node_with_id<'a>(doc: &'a Json, id: &str) -> &'a Json {
+        doc.get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array")
+            .iter()
+            .find(|node| node.get("id").and_then(Json::as_str) == Some(id))
+            .unwrap_or_else(|| panic!("node '{id}' must be in the snapshot"))
+    }
+
+    // The conflict carrying this id in a parsed snapshot document.
+    fn doc_with_conflict_id<'a>(doc: &'a Json, id: &str) -> &'a Json {
+        doc.get("conflicts")
+            .and_then(Json::as_arr)
+            .expect("conflicts array")
+            .iter()
+            .find(|conflict| conflict.get("id").and_then(Json::as_str) == Some(id))
+            .unwrap_or_else(|| panic!("conflict '{id}' must be in the snapshot"))
+    }
+
+    #[test]
+    fn two_rebuilds_from_the_committed_pins_are_byte_identical() {
+        let pins = pins_dir();
+        let first = temp_path("rebuild-twice-first");
+        let second = temp_path("rebuild-twice-second");
+
+        run(&args(&["rebuild", pins.as_str(), first.as_str()]))
+            .expect("the first rebuild should succeed");
+        run(&args(&["rebuild", pins.as_str(), second.as_str()]))
+            .expect("the second rebuild should succeed");
+        let first_bytes = fs::read(&first).expect("the first rebuild should be readable");
+        let second_bytes = fs::read(&second).expect("the second rebuild should be readable");
+        assert!(
+            !first_bytes.is_empty(),
+            "rebuild must write the snapshot out, not an empty file"
+        );
+        assert_eq!(
+            first_bytes, second_bytes,
+            "two rebuilds from the same pins must be byte-identical"
+        );
+
+        let _ = fs::remove_file(&first);
+        let _ = fs::remove_file(&second);
+    }
+
+    #[test]
+    fn rebuild_from_the_committed_pins_is_byte_identical_to_the_committed_snapshot() {
+        // The committed snapshot stops being only hand-maintained the
+        // moment the pinned public metadata it claims to represent rebuilds
+        // it exactly, trailing newline included — and a rebuild never
+        // writes the pins it read.
+        let pins_before = dir_bytes(&pins_dir());
+        let out = rebuilt_snapshot("committed");
+        let rebuilt = fs::read(&out).expect("the rebuilt snapshot should be readable");
+        let committed = fs::read(fixture_path()).expect("committed fixture should be readable");
+        assert_eq!(
+            rebuilt, committed,
+            "rebuild from the committed pins must reproduce the committed bytes exactly"
+        );
+        assert_eq!(
+            dir_bytes(&pins_dir()),
+            pins_before,
+            "rebuild must not overwrite the pins it reads"
+        );
+        let _ = fs::remove_file(&out);
+    }
+
+    #[test]
+    fn the_rebuilt_snapshot_passes_check_against_the_committed_schema() {
+        let out = rebuilt_snapshot("check");
+        let schema = schema_path();
+        let output = run(&args(&["check", out.as_str(), schema.as_str()]))
+            .expect("the rebuilt snapshot should conform to the committed schema");
+        assert!(output.contains("OK"), "{output}");
+        // The counts come from the parsed committed snapshot, not from here.
+        let doc = committed_doc();
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array")
+            .len();
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array")
+            .len();
+        assert!(
+            output.contains(&format!("nodes: {nodes}, edges: {edges}")),
+            "{output}"
+        );
+        let _ = fs::remove_file(&out);
+    }
+
+    #[test]
+    fn list_emit_and_traverse_on_the_rebuilt_snapshot_succeed() {
+        let out = rebuilt_snapshot("reads");
+        let listed = run(&args(&["list", out.as_str()]))
+            .expect("list on the rebuilt snapshot should succeed");
+        assert_eq!(
+            listed,
+            listing(),
+            "the rebuilt snapshot must list exactly like the committed fixture"
+        );
+
+        let emitted = temp_path("rebuild-reads-emit");
+        run(&args(&["emit", out.as_str(), emitted.as_str()]))
+            .expect("emit on the rebuilt snapshot should succeed");
+        assert_eq!(
+            fs::read(&emitted).expect("the emitted file should be readable"),
+            fs::read(&out).expect("the rebuilt snapshot should be readable"),
+            "emit of the rebuilt snapshot must reproduce its bytes"
+        );
+
+        let walked = run(&args(&["traverse", out.as_str(), "SO-101"]))
+            .expect("traverse from SO-101 on the rebuilt snapshot should succeed");
+        let committed_walk = run(&args(&["traverse", fixture_path().as_str(), "SO-101"]))
+            .expect("traverse from SO-101 on the committed fixture should succeed");
+        assert_eq!(
+            walked, committed_walk,
+            "the rebuilt snapshot must walk exactly like the committed fixture"
+        );
+
+        let _ = fs::remove_file(&out);
+        let _ = fs::remove_file(&emitted);
+    }
+
+    #[test]
+    fn rebuild_without_two_arguments_is_an_error() {
+        let error = run(&args(&["rebuild"])).expect_err("rebuild with no arguments should fail");
+        assert!(error.contains("needs exactly two arguments"), "{error}");
+        assert!(error.contains("Usage:"), "{error}");
+
+        let error = run(&args(&["rebuild", "fixtures/pins"]))
+            .expect_err("rebuild with one argument should fail");
+        assert!(error.contains("needs exactly two arguments"), "{error}");
+
+        let error = run(&args(&["rebuild", "a", "b.json", "c.json"]))
+            .expect_err("rebuild with three arguments should fail");
+        assert!(error.contains("needs exactly two arguments"), "{error}");
+    }
+
+    #[test]
+    fn a_failed_rebuild_is_an_error_that_creates_no_output_file() {
+        // Every failure mode — a missing pins directory, a pins directory
+        // with no manifest, a manifest listing a file the directory does not
+        // carry, and invalid JSON in the manifest or a pinned info.json —
+        // must be an error, and none may leave an output file behind.
+        let out = temp_path("rebuild-missing-dir");
+        let error = run(&args(&["rebuild", "fixtures/does-not-exist", out.as_str()]))
+            .expect_err("a missing pins directory must fail the rebuild");
+        assert!(error.contains("cannot read pins manifest"), "{error}");
+        assert!(
+            !std::path::Path::new(&out).exists(),
+            "a failed rebuild must not create the output file"
+        );
+
+        let empty = format!(
+            "{}/priora-pins-{}-empty",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        fs::create_dir_all(&empty).expect("the empty pins directory should be creatable");
+        let out = temp_path("rebuild-no-manifest");
+        let error = run(&args(&["rebuild", empty.as_str(), out.as_str()]))
+            .expect_err("a pins directory with no manifest must fail the rebuild");
+        assert!(error.contains("cannot read pins manifest"), "{error}");
+        assert!(
+            !std::path::Path::new(&out).exists(),
+            "a failed rebuild must not create the output file"
+        );
+        let _ = fs::remove_dir_all(&empty);
+
+        let pins = copied_pins("missing-pin");
+        fs::remove_file(format!("{pins}/so101-generalist-pretrain-v1/info.json"))
+            .expect("the copied pin should be removable");
+        let out = temp_path("rebuild-missing-pin");
+        let error = run(&args(&["rebuild", pins.as_str(), out.as_str()]))
+            .expect_err("a manifest listing a missing file must fail the rebuild");
+        assert!(error.contains("cannot read pinned file"), "{error}");
+        assert!(
+            !std::path::Path::new(&out).exists(),
+            "a failed rebuild must not create the output file"
+        );
+        let _ = fs::remove_dir_all(&pins);
+
+        let pins = copied_pins("invalid-manifest");
+        fs::write(format!("{pins}/manifest.json"), "{\"nodes\": [")
+            .expect("the copied manifest should be writable");
+        let out = temp_path("rebuild-invalid-manifest");
+        let error = run(&args(&["rebuild", pins.as_str(), out.as_str()]))
+            .expect_err("invalid manifest JSON must fail the rebuild");
+        assert!(error.contains("invalid pins manifest"), "{error}");
+        assert!(
+            !std::path::Path::new(&out).exists(),
+            "a failed rebuild must not create the output file"
+        );
+        let _ = fs::remove_dir_all(&pins);
+
+        let pins = copied_pins("invalid-info");
+        fs::write(
+            format!("{pins}/so101-generalist-pretrain-v1/info.json"),
+            "{\"codebase_version\": ",
+        )
+        .expect("the copied info.json should be writable");
+        let out = temp_path("rebuild-invalid-info");
+        let error = run(&args(&["rebuild", pins.as_str(), out.as_str()]))
+            .expect_err("invalid pinned info.json must fail the rebuild");
+        assert!(error.contains("invalid pinned info.json"), "{error}");
+        assert!(
+            !std::path::Path::new(&out).exists(),
+            "a failed rebuild must not create the output file"
+        );
+        let _ = fs::remove_dir_all(&pins);
+    }
+
+    #[test]
+    fn a_mutated_codebase_version_changes_the_rebuild() {
+        // The recorded codebase_version must be the pinned info.json's own
+        // value: changing it in a copy of the pins must change the rebuild,
+        // and the rebuilt node must carry the mutated value.
+        let pins = copied_pins("mutant-codebase");
+        let info = format!("{pins}/so101-generalist-pretrain-v1/info.json");
+        let raw = fs::read_to_string(&info).expect("the pinned info.json copy should be readable");
+        assert!(
+            raw.contains("\"codebase_version\": \"v3.0\""),
+            "the pinned info.json must state the committed codebase_version"
+        );
+        fs::write(
+            &info,
+            raw.replace(
+                "\"codebase_version\": \"v3.0\"",
+                "\"codebase_version\": \"v2.1.0\"",
+            ),
+        )
+        .expect("the mutated info.json copy should be writable");
+
+        let out = temp_path("rebuild-mutant-codebase");
+        run(&args(&["rebuild", pins.as_str(), out.as_str()]))
+            .expect("the mutated rebuild should still succeed");
+        let rebuilt = fs::read(&out).expect("the mutated rebuild should be readable");
+        let committed = fs::read(fixture_path()).expect("committed fixture should be readable");
+        assert_ne!(
+            rebuilt, committed,
+            "a changed pinned codebase_version must change the rebuild; equal bytes would mean the value was hardcoded"
+        );
+        let doc = parsed_file(&out);
+        assert_eq!(
+            text(node_with_id(&doc, "2"), "codebase_version", "node").expect("codebase_version"),
+            "v2.1.0"
+        );
+        let _ = fs::remove_dir_all(&pins);
+        let _ = fs::remove_file(&out);
+    }
+
+    #[test]
+    fn a_mutated_robot_type_loses_the_uses_edge() {
+        // The `uses` edge is the pinned info.json's own assertion: changing
+        // dataset 2's robot_type to so100_follower must lose that edge, and
+        // no replacement edge may appear for the dataset.
+        let pins = copied_pins("mutant-robot-type");
+        let info = format!("{pins}/so101-generalist-pretrain-v1/info.json");
+        let raw = fs::read_to_string(&info).expect("the pinned info.json copy should be readable");
+        assert!(
+            raw.contains("\"robot_type\": \"so101_follower\""),
+            "the pinned info.json must declare the committed robot_type"
+        );
+        fs::write(
+            &info,
+            raw.replace(
+                "\"robot_type\": \"so101_follower\"",
+                "\"robot_type\": \"so100_follower\"",
+            ),
+        )
+        .expect("the mutated info.json copy should be writable");
+
+        let out = temp_path("rebuild-mutant-robot-type");
+        run(&args(&["rebuild", pins.as_str(), out.as_str()]))
+            .expect("the mutated rebuild should still succeed");
+        let rebuilt = fs::read(&out).expect("the mutated rebuild should be readable");
+        let committed = fs::read(fixture_path()).expect("committed fixture should be readable");
+        assert_ne!(
+            rebuilt, committed,
+            "a changed pinned robot_type must change the rebuild; equal bytes would mean the edge was hardcoded"
+        );
+        let doc = parsed_file(&out);
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array");
+        for edge in edges {
+            let from = text(edge, "from", "edge").expect("from");
+            let to = text(edge, "to", "edge").expect("to");
+            assert!(
+                from != "2" && to != "2",
+                "the uses edge from dataset '2' must disappear, and no replacement edge may touch it"
+            );
+        }
+        let _ = fs::remove_dir_all(&pins);
+        let _ = fs::remove_file(&out);
+    }
+
+    #[test]
+    fn a_mutated_upstream_sha_changes_the_rebuild() {
+        // Both upstream commits must be read out of the pinned README:
+        // changing the Overview link's SHA in a copy must change the
+        // rebuilt claim, with the derivation step's SHA untouched.
+        let pins = copied_pins("mutant-sha");
+        let readme = format!("{pins}/robotstudio_so101/README.md");
+        let raw = fs::read_to_string(&readme).expect("the pinned README copy should be readable");
+        assert!(
+            raw.contains(OVERVIEW_SHA),
+            "the pinned README must cite the committed Overview commit"
+        );
+        let mutated = "0123456789abcdef0123456789abcdef01234567";
+        fs::write(&readme, raw.replace(OVERVIEW_SHA, mutated))
+            .expect("the mutated README copy should be writable");
+
+        let out = temp_path("rebuild-mutant-sha");
+        run(&args(&["rebuild", pins.as_str(), out.as_str()]))
+            .expect("the mutated rebuild should still succeed");
+        let rebuilt = fs::read(&out).expect("the mutated rebuild should be readable");
+        let committed = fs::read(fixture_path()).expect("committed fixture should be readable");
+        assert_ne!(
+            rebuilt, committed,
+            "a changed pinned upstream SHA must change the rebuild; equal bytes would mean the SHA was hardcoded"
+        );
+        let doc = parsed_file(&out);
+        let conflict = doc_with_conflict_id(&doc, "menagerie-upstream-commit");
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .expect("claims array");
+        assert_eq!(claims.len(), 2, "both cited commits must stay claimed");
+        assert_eq!(
+            text(&claims[0], "value", "claim").expect("claim value"),
+            format!("{mutated} (Overview link to so101_new_calib.xml)")
+        );
+        assert_eq!(
+            text(&claims[1], "value", "claim").expect("claim value"),
+            format!("{DERIVATION_SHA} (MJCF derivation step 1)")
+        );
+        let _ = fs::remove_dir_all(&pins);
+        let _ = fs::remove_file(&out);
     }
 
     // ---- traverse: the Relate walk (issue #8) ----
