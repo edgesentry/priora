@@ -1,0 +1,61 @@
+# Narrow ignores for OSV-Scanner. Do not disable the scanner.
+# https://google.github.io/osv-scanner/configuration/
+#
+# Every advisory below is transitive through the relate 1.5.0 dependency,
+# which pins the version ranges, so no fixed version is reachable from
+# priora. Revisit when a relate release changes the pinned ranges.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+ignoreUntil = 2027-01-15
+reason = "Unmaintained-only advisory (not a vulnerability); chrono 0.4.45 is transitive via relate 1.5.0, which pins the range, so no fixed version is reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0555"
+ignoreUntil = 2027-01-15
+reason = "Unmaintained-only advisory (not a vulnerability); chrono-tz 0.10.4 is transitive via relate 1.5.0, which pins the range, so no fixed version is reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0574"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: FindMutView::pop after mutating the value, use after free; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0575"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: Spsc::peek used Relaxed ordering; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0576"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: IndexMap::truncate inconsistent state; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0577"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: panicking Drop implementation could lead to UB; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0578"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: SortedLinkedList::zeroize inconsistent state; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0579"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: Deque built from TryFrom wrong when full; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0580"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: treiber stack race condition; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0581"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: Deque::make_contiguous broken invariants; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0582"
+ignoreUntil = 2027-01-15
+reason = "Unsound-API advisory: IndexMap::insert at u16::MAX elements broken invariant; heapless 0.8.0 is reached via rstar 0.13.1 and relate-executor, and relate 1.5.0 pins the range, so the fixed heapless 0.9.4 is not reachable."
