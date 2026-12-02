@@ -1989,8 +1989,21 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
 
 // `live`: fetch into a temp pins directory, rebuild through the existing
 // rebuild rules, write the three Parquet tables into OUT_DIR, then answer on
-// OUT_DIR exactly the way `ask` does. A failed fetch leaves no output
-// directory behind.
+// OUT_DIR exactly the way `ask` does. A failed fetch or rebuild leaves no
+// output directory behind, and the temp pins directory is removed on every
+// exit — a `?` error return included — by the guard bound below.
+
+// The temp directory a step owns and must not leak: removed, with everything
+// under it, when the guard drops. Binding one before the first fallible step
+// makes every later `?` return clean the directory up on the way out.
+struct TempDirGuard(String);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 fn live_fetch_and_answer(out_dir: &str) -> Result<String, String> {
     let temp = format!(
         "{}/priora-live-{}",
@@ -1999,6 +2012,7 @@ fn live_fetch_and_answer(out_dir: &str) -> Result<String, String> {
     );
     let _ = fs::remove_dir_all(&temp);
     let pins_dir = format!("{temp}/pins");
+    let _temp_dir = TempDirGuard(temp);
     fs::create_dir_all(&pins_dir).map_err(|error| {
         format!("error: cannot create the temp pins directory '{pins_dir}': {error}")
     })?;
@@ -2015,7 +2029,6 @@ fn live_fetch_and_answer(out_dir: &str) -> Result<String, String> {
         &format!("{out_dir}/conflicts.parquet"),
         &conflicts_table(&doc)?,
     )?;
-    let _ = fs::remove_dir_all(&temp);
     ask_parquet_dir(out_dir)
 }
 
@@ -4650,5 +4663,34 @@ mod tests {
         let error = run(&args(&["ask", "fixtures/does-not-exist"]))
             .expect_err("ask on a missing directory should fail");
         assert!(error.contains("cannot read parquet"), "{error}");
+    }
+
+    #[test]
+    fn a_failing_live_step_removes_the_temp_pins_directory() {
+        // The guard `live_fetch_and_answer` binds before its first fallible
+        // step must remove the temp pins directory even when a later step
+        // returns an error through `?`. The failure is the real one the
+        // rebuild half of `live` reports — a pins directory with no manifest —
+        // so no network is needed to exercise the cleanup.
+        let dir = format!(
+            "{}/priora-live-fail-{}",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(format!("{dir}/pins"))
+            .expect("the temp pins directory should be creatable");
+        fn guarded_rebuild(dir: &str) -> Result<Json, String> {
+            let _temp_dir = TempDirGuard(dir.to_owned());
+            rebuild_document(&format!("{dir}/pins"))
+        }
+        let error = guarded_rebuild(&dir)
+            .err()
+            .unwrap_or_else(|| panic!("a rebuild with no manifest must fail"));
+        assert!(error.contains("cannot read pins manifest"), "{error}");
+        assert!(
+            !std::path::Path::new(&dir).exists(),
+            "a failing step must not leave the temp pins directory behind"
+        );
     }
 }
