@@ -1,0 +1,51 @@
+# Dependency vulnerability scanning via Google's OSV-Scanner.
+# Uses official reusable workflows from google/osv-scanner-action (pinned).
+#
+# Default-branch Code Scanning alerts close only when a later analysis of that
+# branch no longer reports them. Pull request scans do not close those alerts,
+# so pushes to main upload SARIF in addition to the weekly schedule.
+#
+# Note: If the org Actions allowlist does not include google/osv-scanner-action,
+# this workflow may fail with startup_failure until that action is permitted.
+name: OSV-Scanner
+
+on:
+  schedule:
+    # Wednesday 00:00 UTC == Wednesday 08:00 SGT
+    - cron: "0 0 * * 3"
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # Job id stays scan-scheduled so existing check names do not change.
+  # push is limited to main above; that event uploads the default-branch SARIF.
+  scan-scheduled:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      upload-sarif: true
+      scan-args: |-
+        -r
+        ./
+
+  scan-pr:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      upload-sarif: true
+      scan-args: |-
+        -r
+        ./
