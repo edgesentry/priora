@@ -22,3 +22,4 @@ jobs:
       - run: cargo test
       - run: cargo run -- --help
       - run: cargo run -- list fixtures/snapshot.json
+      - run: cargo run -- check fixtures/snapshot.json schema.json
