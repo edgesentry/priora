@@ -1595,25 +1595,37 @@ mod tests {
 
     // ---- `describes`: a SimulationAsset can be linked (issue #18) ----
 
-    // The committed fixture mutated in memory into a `describes` snapshot: the
-    // committed Dataset, a synthetic Robot SO-101, a synthetic SimulationAsset
-    // s1, and `edge` as the only edge. Like every mutated_fixture build this
-    // notices fixture drift and writes no new data file.
+    // The committed fixture grown in memory into a `describes` snapshot: the
+    // committed nodes — the committed Robot SO-101 stays the describes
+    // endpoint — plus a synthetic SimulationAsset s1, and the committed
+    // edges plus the caller-supplied `edge`. Appending through a JSON parse
+    // rather than a string replace keeps the helper working now that the
+    // committed edges array is not empty. Like every mutated_fixture build
+    // this notices fixture drift and writes no new data file.
     fn describes_snapshot(edge: &str) -> String {
-        let edges = format!("\"edges\": [{edge}]");
-        mutated_fixture(&[
-            (
-                "\"codebase_version\": \"v3.0\"\n    }",
-                "\"codebase_version\": \"v3.0\"\n    },\n    {\n      \"id\": \"SO-101\",\n      \
-                 \"label\": \"SO-101 follower arm (synthetic)\",\n      \"kind\": \"Robot\",\n      \
-                 \"source_url\": \"https://example.com/robots/so101\",\n      \"retrieved_at\": \
-                 \"2026-12-01T10:38:30Z\"\n    },\n    {\n      \"id\": \"s1\",\n      \"label\": \
-                 \"so101 pick-place scene (synthetic)\",\n      \"kind\": \"SimulationAsset\",\n      \
-                 \"source_url\": \"https://example.com/assets/so101-scene\",\n      \"retrieved_at\": \
-                 \"2026-12-01T10:38:30Z\",\n      \"format\": \"urdf\"\n    }",
-            ),
-            ("\"edges\": []", edges.as_str()),
-        ])
+        let raw = fs::read_to_string(fixture_path()).expect("committed fixture should be readable");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&raw).expect("committed fixture should be valid JSON");
+        let nodes = doc
+            .get_mut("nodes")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("committed fixture should have a nodes array");
+        nodes.push(serde_json::json!({
+            "id": "s1",
+            "label": "so101 pick-place scene (synthetic)",
+            "kind": "SimulationAsset",
+            "source_url": "https://example.com/assets/so101-scene",
+            "retrieved_at": RETRIEVED,
+            "format": "urdf",
+        }));
+        let edge: serde_json::Value =
+            serde_json::from_str(edge).expect("the supplied edge should be valid JSON");
+        let edges = doc
+            .get_mut("edges")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("committed fixture should have an edges array");
+        edges.push(edge);
+        serde_json::to_string_pretty(&doc).expect("the grown snapshot should serialize")
     }
 
     #[test]
@@ -1627,7 +1639,7 @@ mod tests {
         let output = check_snapshot_texts(&snapshot)
             .expect("a SimulationAsset linked to a Robot with `describes` should conform");
         assert!(output.contains("OK"), "{output}");
-        assert!(output.contains("nodes: 3, edges: 1"), "{output}");
+        assert!(output.contains("nodes: 4, edges: 2"), "{output}");
     }
 
     #[test]
@@ -2085,7 +2097,8 @@ mod tests {
     fn traverse_lists_a_simulation_asset_that_describes_the_robot() {
         // `describes` points toward the Robot like `uses`, so the directed
         // walk reaches the asset along the incoming edge with no query
-        // change and lists it with that edge's relation and source.
+        // change and lists it with that edge's relation and source. The
+        // committed `uses` edge still lists Dataset "2", ordered first.
         let snapshot = describes_snapshot(
             "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
              \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
@@ -2098,6 +2111,10 @@ mod tests {
             .expect("traverse of a describes snapshot should succeed");
         let linked = [
             "Linked from SO-101:",
+            "  [2] arash2060/so101-generalist-pretrain-v1 dataset",
+            "    kind: Dataset",
+            "    relation: uses",
+            &format!("    asserting_source: {DATASET2_INFO_URL}"),
             "  [s1] so101 pick-place scene (synthetic)",
             "    kind: SimulationAsset",
             "    relation: describes",
@@ -2108,7 +2125,8 @@ mod tests {
         assert_eq!(
             output,
             linked + &committed_conflicts_block(),
-            "the walk must list the SimulationAsset with relation `describes` and its asserting_source"
+            "the walk must list the committed Dataset and the SimulationAsset, each with its \
+             connecting edge's relation and asserting_source"
         );
         let _ = fs::remove_file(&path);
     }
