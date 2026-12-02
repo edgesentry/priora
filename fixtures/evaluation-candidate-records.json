@@ -1,0 +1,264 @@
+{
+  "comment": "Records from opening each URL in fixtures/evaluation-candidate-sources.json. Each record states what that page contained when it was opened, its license, and whether these provenance fields were present or absent on that page: model version, environment or asset version, seed, and license. Nothing is recorded as contents or as a field value that was not on the opened page. Public pages only. This file does not judge linkability and does not ingest evaluation results.",
+  "records": [
+    {
+      "id": "so101-bench-project",
+      "url": "https://so101-bench.github.io/",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://so101-bench.github.io/",
+      "pinned_revision": null,
+      "contains": "Public project page titled \"SO-101 Bench\". It describes a real2sim2real benchmark built on a digital twin of a real SO-101 setup, with four tasks, 138 objects in three generalization splits, and 916 evaluation episodes. The page includes policy-comparison figures and videos, names learned policies (including NVIDIA GR00T N1.6-3B, NVIDIA GR00T N1.7-3B, Physical Intelligence π0.5, Galaxea 0.5, MolmoAct2-SO101, and others), and links to a paper, code, a live leaderboard, data, digital-twin assets, and fine-tuned policy checkpoints. It also includes a BibTeX citation for Hickok, 2026. The page has no license statement.",
+      "license": {
+        "present": false
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": true,
+          "as_on_page": "The page names evaluated policies including NVIDIA GR00T N1.6-3B, NVIDIA GR00T N1.7-3B, Physical Intelligence π0.5, Galaxea 0.5, and MolmoAct2-SO101."
+        },
+        "environment_or_asset_version": {
+          "present": false
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": false
+        }
+      }
+    },
+    {
+      "id": "so101-bench-leaderboard",
+      "url": "https://so101-bench.github.io/leaderboard/",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://so101-bench.github.io/leaderboard/",
+      "pinned_revision": null,
+      "contains": "Page titled \"SO-101 Bench\" with the heading \"Live leaderboard\". It describes a live leaderboard covering 916 episodes, five task families, and three object splits, with columns for policy, fine-tuning hours, fine-tuning compute, score with a 95% CI, and subset rates (ROBUST, PLAN, MEM). The fetched HTML shows the placeholders \"Loading latest published results…\" and \"Loading paper results…\" and does not include the published policy names or scores. It explains the scoring rule (equal-weight mean over 15 task-family × object-split cells with a 95% within-cell bootstrap CI) and links to a results CSV, the project overview, and a paper. The page has no license statement.",
+      "license": {
+        "present": false
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": false
+        },
+        "environment_or_asset_version": {
+          "present": false
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": false
+        }
+      }
+    },
+    {
+      "id": "so101-bench-arxiv",
+      "url": "https://arxiv.org/abs/2610.36420",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://arxiv.org/abs/2610.36420",
+      "pinned_revision": {
+        "value": "2610.36420v1",
+        "kind": "arxiv_version",
+        "source_url": "https://arxiv.org/abs/2610.36420",
+        "source_retrieved_at": "2026-12-02T09:50:16Z"
+      },
+      "contains": "arXiv abstract page for 2610.36420, titled \"SO-101 Bench: Accessible Spatial Manipulation\", author Truman Hickok, submitted 27 Oct 2026 (cs.CV). The abstract describes a simulated language-conditioned spatial-manipulation benchmark built on an Isaac Lab digital twin of a real SO-101 setup, including four tasks scored as five families, 138 objects, 916 evaluation episodes, and 3,629 simulated demonstrations, and it reports policy-ranking and success figures. The page says: Cite as arXiv:2610.36420 [cs.CV] (or arXiv:2610.36420v1 [cs.CV] for this version), with DOI https://doi.org/10.48550/arXiv.2610.36420, and a submission-history line \"[v1] Tue, 27 Oct 2026 00:02:28 UTC (11,959 KB)\".",
+      "license": {
+        "present": true,
+        "as_on_page": "The page includes a \"view license\" link with href http://creativecommons.org/licenses/by/4.0/ and a license icon at https://arxiv.org/icons/licenses/by-4.0.png."
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": false
+        },
+        "environment_or_asset_version": {
+          "present": false
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": true,
+          "as_on_page": "The page includes a \"view license\" link with href http://creativecommons.org/licenses/by/4.0/ and a license icon at https://arxiv.org/icons/licenses/by-4.0.png."
+        }
+      }
+    },
+    {
+      "id": "so101-bench-github",
+      "url": "https://github.com/5hadytru/so101_bench",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://github.com/5hadytru/so101_bench",
+      "pinned_revision": {
+        "value": "470e09e2b66658049e1248378f20ce39bd134ad6",
+        "kind": "git_commit",
+        "source_url": "https://api.github.com/repos/5hadytru/so101_bench/commits/main",
+        "source_retrieved_at": "2026-12-02T09:53:54Z"
+      },
+      "contains": "GitHub repository page for 5hadytru/so101_bench, described as the official repository for \"SO-101 Bench: Accessible Spatial Manipulation\". The README describes a simulated language-conditioned spatial-manipulation benchmark on an Isaac Lab digital twin of a real SO-101 setup, install instructions, evaluation scripts, and a table of policy servers that names baselines including Galaxea 0.5, GR00T N1.7, π0.5, and MolmoAct2. The About sidebar and the file list show a LICENSE file and the text \"Apache-2.0 license\". The README license section states that the code is released under the Apache License 2.0, that files derived from the Isaac Lab extension template keep their BSD-3-Clause headers, that patches under scripts/*/patches/ follow those repositories' licenses, and that datasets, assets, and checkpoints on Hugging Face carry the terms on their cards.",
+      "license": {
+        "present": true,
+        "as_on_page": "About sidebar and file list: \"Apache-2.0 license\". README: \"The code is released under the Apache License 2.0 : use, modify and redistribute it however you like, commercially or not. Files derived from the Isaac Lab extension template keep their BSD-3-Clause headers, patches under scripts/*/patches/ apply to third-party repositories under those repositories' licenses, and the datasets, assets and checkpoints on Hugging Face carry the terms on their cards (fine-tuned checkpoints inherit their base model's license).\""
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": true,
+          "as_on_page": "The README's policy-server table names baselines including Galaxea 0.5, GR00T N1.7, π0.5, and MolmoAct2."
+        },
+        "environment_or_asset_version": {
+          "present": true,
+          "as_on_page": "Requires Isaac Sim 5.1 and Isaac Lab (tested with Isaac Lab 0.54, Python 3.11, one RTX GPU)."
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": true,
+          "as_on_page": "About sidebar and file list: \"Apache-2.0 license\". README: \"The code is released under the Apache License 2.0 : use, modify and redistribute it however you like, commercially or not. Files derived from the Isaac Lab extension template keep their BSD-3-Clause headers, patches under scripts/*/patches/ apply to third-party repositories under those repositories' licenses, and the datasets, assets and checkpoints on Hugging Face carry the terms on their cards (fine-tuned checkpoints inherit their base model's license).\""
+        }
+      }
+    },
+    {
+      "id": "nvidia-so101-sim-evaluation",
+      "url": "https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/11-sim-evaluation.html",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/11-sim-evaluation.html",
+      "pinned_revision": null,
+      "contains": "NVIDIA documentation page titled \"Sim Evaluation — Train an SO-101 Robot From Sim-to-Real With NVIDIA Isaac\". It is a course session on running policy evaluation in Isaac Lab simulation with a GR00T server and client (Docker) setup, including commands to start a policy server and an evaluation rollout. It names GR00T N1.5 and GR00T N1.6 and gives an example model path. The footer includes \"Copyright © 2026 NVIDIA Corporation\" and a Terms of Service link; the page does not state a license for its contents.",
+      "license": {
+        "present": false
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": true,
+          "as_on_page": "GR00T N1.5 models are natively supported and can be evaluated directly within the LeRobot framework. For GR00T N1.6, integration into LeRobot is still in progress. Example: export MODEL = aravindhs-NV/grootn16-finetune_sreetz-so101_teleop_vials_rack_left/checkpoint-10000"
+        },
+        "environment_or_asset_version": {
+          "present": false
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": false
+        }
+      }
+    },
+    {
+      "id": "lerobot-so101-tabletop-mujoco",
+      "url": "https://huggingface.co/lerobot/so101-tabletop-mujoco",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://huggingface.co/lerobot/so101-tabletop-mujoco",
+      "pinned_revision": {
+        "value": "e68145d8bd793c27fa2c13e31369a616895c5acb",
+        "kind": "huggingface_sha",
+        "source_url": "https://huggingface.co/api/models/lerobot/so101-tabletop-mujoco",
+        "source_retrieved_at": "2026-12-02T09:50:59Z"
+      },
+      "contains": "Hugging Face model card for lerobot/so101-tabletop-mujoco, headed \"SO-101 tabletop (MuJoCo)\". It describes a public LeRobot EnvHub environment: an SO-101 arm, four painted wooden cubes, and a green open box in MuJoCo, with observations, actions, reward, and episode-end rules, and usage commands for lerobot-env-server, lerobot-rollout, and lerobot-eval. The card states \"License: apache-2.0\". The Licenses section says the environment is Apache-2.0, including textures/wood.png, and that robotstudio_so101/ is MuJoCo Menagerie's SO-101 model at a stated commit, derived from TheRobotStudio's SO-ARM100, under the Apache-2.0 license in that folder. Usage examples pin the hub path at commit 4684f500b94d07194f2c860314c4e27cb9349e8c. The text mentions \"seeded offsets\" and \"Reset seeded cube and box poses\" but does not give a seed value.",
+      "license": {
+        "present": true,
+        "as_on_page": "License: apache-2.0. Licenses section: \"This environment is Apache-2.0, including textures/wood.png (generated procedurally for it). robotstudio_so101/ is MuJoCo Menagerie's SO-101 model (commit 0059d4335f8156206f63a35662313385f7ad6d74 ), derived from TheRobotStudio's SO-ARM100, under the Apache-2.0 license in that folder.\""
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": false
+        },
+        "environment_or_asset_version": {
+          "present": true,
+          "as_on_page": "Usage commands pin lerobot/so101-tabletop-mujoco@4684f500b94d07194f2c860314c4e27cb9349e8c. The Licenses section states robotstudio_so101/ is MuJoCo Menagerie's SO-101 model (commit 0059d4335f8156206f63a35662313385f7ad6d74 )."
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": true,
+          "as_on_page": "License: apache-2.0. Licenses section: \"This environment is Apache-2.0, including textures/wood.png (generated procedurally for it). robotstudio_so101/ is MuJoCo Menagerie's SO-101 model (commit 0059d4335f8156206f63a35662313385f7ad6d74 ), derived from TheRobotStudio's SO-ARM100, under the Apache-2.0 license in that folder.\""
+        }
+      }
+    },
+    {
+      "id": "davidlinjiahao-so101-mujoco-pickplace",
+      "url": "https://huggingface.co/davidlinjiahao/lerobot_so101_base_sim_pickplace",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://huggingface.co/davidlinjiahao/lerobot_so101_base_sim_pickplace",
+      "pinned_revision": {
+        "value": "6ad4dcb49d9350ca0da352ab044c26f264bf13a7",
+        "kind": "huggingface_sha",
+        "source_url": "https://huggingface.co/api/models/davidlinjiahao/lerobot_so101_base_sim_pickplace",
+        "source_retrieved_at": "2026-12-02T09:50:59Z"
+      },
+      "contains": "Hugging Face model card for davidlinjiahao/lerobot_so101_base_sim_pickplace, headed \"SO-101 Pick & Place - 50K Checkpoint\". It describes a 50,000-step checkpoint of an ACT (Action Chunking Transformer) policy trained for pick-and-place with the SO-101 arm in MuJoCo, and it includes training details, a short evaluation write-up, architecture notes, usage commands, and a citation. The card states \"License: apache-2.0\" and, in the License section, \"Apache 2.0\". It names the simulator as MuJoCo and the framework as LeRobot, without versions. It does not state a seed.",
+      "license": {
+        "present": true,
+        "as_on_page": "License: apache-2.0. License section: \"Apache 2.0\"."
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": true,
+          "as_on_page": "SO-101 Pick & Place - 50K Checkpoint. \"This is a 50,000-step checkpoint of an ACT (Action Chunking Transformer) policy trained for pick-and-place tasks using the SO-101 robot arm in MuJoCo simulation.\""
+        },
+        "environment_or_asset_version": {
+          "present": false
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": true,
+          "as_on_page": "License: apache-2.0. License section: \"Apache 2.0\"."
+        }
+      }
+    },
+    {
+      "id": "latchbench-github",
+      "url": "https://github.com/UD-Y/latchbench",
+      "opened": true,
+      "http_status": 200,
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://github.com/UD-Y/latchbench",
+      "pinned_revision": {
+        "value": "2bcf73de934389b70f99f9b3f36f77a6e87aff90",
+        "kind": "git_commit",
+        "source_url": "https://api.github.com/repos/UD-Y/latchbench/commits/main",
+        "source_retrieved_at": "2026-12-02T09:53:54Z"
+      },
+      "contains": "GitHub repository page for UD-Y/latchbench. The About text describes an Isaac Lab-Arena benchmark: SO-101 RJ45 insertion with clearance tiers, staged success predicates, and a telemetry-vs-oracle gap-closure metric. The README explains the task, reproduction commands, pinned dependency versions, a Newton cross-check, GR00T N1.7 fine-tunes, and \"Status v0.1 (21 Oct 2026)\". It ends with the sentence \"License Apache-2.0.\" The About sidebar lists Readme but does not show a license label, and the file list on the page has no LICENSE file. The README mentions seeds in a check_contact.py command and in reproduction wording, but it does not record a seed for the published evaluation sweep.",
+      "license": {
+        "present": true,
+        "as_on_page": "License Apache-2.0."
+      },
+      "provenance_fields": {
+        "model_version": {
+          "present": true,
+          "as_on_page": "GR00T N1.7: \"We also fine-tuned NVIDIA's GR00T N1.7-3B on demonstrations from this environment\". Status text also refers to \"GR00T N1.7 v0 and v1 fine-tunes\"."
+        },
+        "environment_or_asset_version": {
+          "present": true,
+          "as_on_page": "Pinned versions: IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc. The README also mentions Newton 1.5 and \"Status v0.1 (21 Oct 2026)\"."
+        },
+        "seed": {
+          "present": false
+        },
+        "license": {
+          "present": true,
+          "as_on_page": "License Apache-2.0."
+        }
+      }
+    }
+  ]
+}
