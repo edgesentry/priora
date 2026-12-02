@@ -94,7 +94,10 @@ struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     fn new(text: &'a str) -> Self {
-        Self { bytes: text.as_bytes(), pos: 0 }
+        Self {
+            bytes: text.as_bytes(),
+            pos: 0,
+        }
     }
 
     fn parse(mut self) -> Result<Json, String> {
@@ -154,19 +157,27 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Ok(Json::Num(String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned()))
+        Ok(Json::Num(
+            String::from_utf8_lossy(&self.bytes[start..self.pos]).into_owned(),
+        ))
     }
 
     fn string(&mut self) -> Result<String, String> {
         self.pos += 1; // opening quote
         let mut out = String::new();
         loop {
-            let byte = *self.bytes.get(self.pos).ok_or_else(|| "unterminated JSON string".to_owned())?;
+            let byte = *self
+                .bytes
+                .get(self.pos)
+                .ok_or_else(|| "unterminated JSON string".to_owned())?;
             self.pos += 1;
             match byte {
                 b'"' => return Ok(out),
                 b'\\' => {
-                    let escaped = *self.bytes.get(self.pos).ok_or_else(|| "unterminated JSON escape".to_owned())?;
+                    let escaped = *self
+                        .bytes
+                        .get(self.pos)
+                        .ok_or_else(|| "unterminated JSON escape".to_owned())?;
                     self.pos += 1;
                     match escaped {
                         b'"' => out.push('"'),
@@ -182,9 +193,12 @@ impl<'a> Parser<'a> {
                             if end > self.bytes.len() {
                                 return Err("truncated unicode escape".to_owned());
                             }
-                            let digits = std::str::from_utf8(&self.bytes[self.pos..end]).map_err(|_| "bad unicode escape".to_owned())?;
-                            let code = u32::from_str_radix(digits, 16).map_err(|_| "bad unicode escape".to_owned())?;
-                            let ch = char::from_u32(code).ok_or_else(|| "bad unicode escape".to_owned())?;
+                            let digits = std::str::from_utf8(&self.bytes[self.pos..end])
+                                .map_err(|_| "bad unicode escape".to_owned())?;
+                            let code = u32::from_str_radix(digits, 16)
+                                .map_err(|_| "bad unicode escape".to_owned())?;
+                            let ch = char::from_u32(code)
+                                .ok_or_else(|| "bad unicode escape".to_owned())?;
                             out.push(ch);
                             self.pos = end;
                         }
@@ -193,13 +207,15 @@ impl<'a> Parser<'a> {
                 }
                 b if b < 0x80 => out.push(b as char),
                 byte => {
-                    let width = utf8_width(byte).ok_or_else(|| "invalid UTF-8 in JSON string".to_owned())?;
+                    let width = utf8_width(byte)
+                        .ok_or_else(|| "invalid UTF-8 in JSON string".to_owned())?;
                     let start = self.pos - 1;
                     let end = start + width;
                     if end > self.bytes.len() {
                         return Err("invalid UTF-8 in JSON string".to_owned());
                     }
-                    let piece = std::str::from_utf8(&self.bytes[start..end]).map_err(|_| "invalid UTF-8 in JSON string".to_owned())?;
+                    let piece = std::str::from_utf8(&self.bytes[start..end])
+                        .map_err(|_| "invalid UTF-8 in JSON string".to_owned())?;
                     out.push_str(piece);
                     self.pos = end;
                 }
@@ -255,7 +271,10 @@ impl<'a> Parser<'a> {
 }
 
 fn text<'a>(value: &'a Json, key: &str, place: &str) -> Result<&'a str, String> {
-    value.get(key).and_then(Json::as_str).ok_or_else(|| format!("missing '{key}' in {place}"))
+    value
+        .get(key)
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("missing '{key}' in {place}"))
 }
 
 fn render_value(value: &Json) -> String {
@@ -282,7 +301,10 @@ fn render_value(value: &Json) -> String {
 fn render(doc: &Json) -> Result<String, String> {
     let mut out = String::new();
 
-    let nodes = doc.get("nodes").and_then(Json::as_arr).ok_or("fixture is missing a 'nodes' array")?;
+    let nodes = doc
+        .get("nodes")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing a 'nodes' array")?;
     out.push_str("Nodes:\n");
     for node in nodes {
         let id = text(node, "id", "node")?;
@@ -299,7 +321,10 @@ fn render(doc: &Json) -> Result<String, String> {
         }
     }
 
-    let edges = doc.get("edges").and_then(Json::as_arr).ok_or("fixture is missing an 'edges' array")?;
+    let edges = doc
+        .get("edges")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing an 'edges' array")?;
     out.push_str("Edges:\n");
     for edge in edges {
         let from = text(edge, "from", "edge")?;
@@ -317,7 +342,10 @@ fn render(doc: &Json) -> Result<String, String> {
 // The conflicts block, printed verbatim by both `list` and `traverse`, so a
 // walk answer never differs from a listing in how unresolved conflicts read.
 fn render_conflicts(doc: &Json) -> Result<String, String> {
-    let conflicts = doc.get("conflicts").and_then(Json::as_arr).ok_or("fixture is missing a 'conflicts' array")?;
+    let conflicts = doc
+        .get("conflicts")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing a 'conflicts' array")?;
     let mut out = String::new();
     out.push_str("Conflicts:\n");
     for conflict in conflicts {
@@ -326,7 +354,10 @@ fn render_conflicts(doc: &Json) -> Result<String, String> {
         let status = text(conflict, "status", "conflict")?;
         out.push_str(&format!("  [{id}] {subject}\n"));
         out.push_str(&format!("    status: {status}\n"));
-        let claims = conflict.get("claims").and_then(Json::as_arr).ok_or("conflict is missing a 'claims' array")?;
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .ok_or("conflict is missing a 'claims' array")?;
         for claim in claims {
             let value = text(claim, "value", "claim")?;
             let source = text(claim, "source_url", "claim")?;
@@ -355,7 +386,9 @@ fn json_string(text: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            control if (control as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", control as u32)),
+            control if (control as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", control as u32))
+            }
             ch => out.push(ch),
         }
     }
@@ -417,8 +450,11 @@ fn serialize_snapshot(doc: &Json) -> String {
 }
 
 fn list_snapshot(path: &str) -> Result<String, String> {
-    let raw = fs::read_to_string(path).map_err(|error| format!("error: cannot read fixture '{path}': {error}"))?;
-    let doc = Parser::new(&raw).parse().map_err(|error| format!("error: invalid fixture '{path}': {error}"))?;
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("error: cannot read fixture '{path}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid fixture '{path}': {error}"))?;
     render(&doc)
 }
 
@@ -451,7 +487,8 @@ fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> 
 
 // Does any Robot node carry the argument as its snapshot id? `count` answers
 // 0 in one row when none does, so the anchor check is one query.
-const ANCHOR_QUERY: &str = "MATCH (robot:Robot {snapshot_id: $robot}) RETURN count(robot) AS robots";
+const ANCHOR_QUERY: &str =
+    "MATCH (robot:Robot {snapshot_id: $robot}) RETURN count(robot) AS robots";
 
 // The walk: anchor on the Robot, then follow the ontology's direction only,
 // out to 3 hops. Both relationships point toward the robot — `uses` is
@@ -584,9 +621,8 @@ fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, String> {
                 ("to".to_owned(), Value::String(to.into())),
                 ("src".to_owned(), Value::String(source.into())),
             ]);
-            conn.query_with_params(&query, params).map_err(|error| {
-                format!("error: cannot load {name} into the graph: {error}")
-            })?;
+            conn.query_with_params(&query, params)
+                .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
         }
     }
 
@@ -679,7 +715,10 @@ fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
         .and_then(Json::as_obj)
         .ok_or("error: schema is missing a 'labels' object")?;
 
-    let mut schema = LineageSchema { labels: Vec::new(), relationships: Vec::new() };
+    let mut schema = LineageSchema {
+        labels: Vec::new(),
+        relationships: Vec::new(),
+    };
     for (name, body) in labels {
         let mut properties = Vec::new();
         if let Some(entries) = body.get("properties").and_then(Json::as_obj) {
@@ -689,7 +728,9 @@ fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
                 }
             }
         }
-        schema.labels.push((name.clone(), ClassSchema { properties }));
+        schema
+            .labels
+            .push((name.clone(), ClassSchema { properties }));
     }
 
     let relationships = doc
@@ -697,8 +738,14 @@ fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
         .and_then(Json::as_obj)
         .ok_or("error: schema is missing a 'relationship_types' object")?;
     for (name, body) in relationships {
-        let from = body.get("from_class").and_then(Json::as_str).map(str::to_owned);
-        let to = body.get("to_class").and_then(Json::as_str).map(str::to_owned);
+        let from = body
+            .get("from_class")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
+        let to = body
+            .get("to_class")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
         schema.relationships.push((name.clone(), from, to));
     }
 
@@ -724,7 +771,11 @@ fn datatype_violation(value: &Json, datatype: &str) -> Option<&'static str> {
             _ => Some("must be a datetime string like YYYY-MM-DDTHH:MM:SSZ"),
         },
         "integer" => match value {
-            Json::Num(number) if !number.contains('.') && !number.contains('e') && !number.contains('E') => None,
+            Json::Num(number)
+                if !number.contains('.') && !number.contains('e') && !number.contains('E') =>
+            {
+                None
+            }
             _ => Some("must be an integer"),
         },
         "float" => match value {
@@ -956,8 +1007,16 @@ fn check_texts(snapshot: &str, schema: &str) -> Result<String, String> {
     let lineage = read_schema(&schema_doc)?;
     let violations = conformance_violations(&doc, &lineage);
     if violations.is_empty() {
-        let nodes = doc.get("nodes").and_then(Json::as_arr).map(|nodes| nodes.len()).unwrap_or(0);
-        let edges = doc.get("edges").and_then(Json::as_arr).map(|edges| edges.len()).unwrap_or(0);
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .map(|nodes| nodes.len())
+            .unwrap_or(0);
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .map(|edges| edges.len())
+            .unwrap_or(0);
         return Ok(format!(
             "OK: snapshot conforms to schema (nodes: {nodes}, edges: {edges})\n"
         ));
@@ -990,7 +1049,9 @@ fn run(args: &[String]) -> Result<String, String> {
         None => Ok(USAGE.to_owned()),
         Some("list") => {
             if args.len() != 2 {
-                return Err(format!("error: 'list' needs exactly one local fixture path\n\n{USAGE}"));
+                return Err(format!(
+                    "error: 'list' needs exactly one local fixture path\n\n{USAGE}"
+                ));
             }
             list_snapshot(&args[1])
         }
@@ -1057,14 +1118,19 @@ mod tests {
     // `cargo test` run, and concurrent `cargo test` runs, from colliding in the
     // shared temp directory.
     fn temp_path(tag: &str) -> String {
-        format!("{}/priora-emit-{}-{tag}.json", std::env::temp_dir().display(), std::process::id())
+        format!(
+            "{}/priora-emit-{}-{tag}.json",
+            std::env::temp_dir().display(),
+            std::process::id()
+        )
     }
 
     // Emit the committed fixture once and return the path of the emitted file.
     fn emitted_fixture(tag: &str) -> String {
         let fixture = fixture_path();
         let out = temp_path(tag);
-        run(&args(&["emit", fixture.as_str(), out.as_str()])).expect("emit of the committed fixture should succeed");
+        run(&args(&["emit", fixture.as_str(), out.as_str()]))
+            .expect("emit of the committed fixture should succeed");
         out
     }
 
@@ -1079,14 +1145,18 @@ mod tests {
         let mut text =
             fs::read_to_string(fixture_path()).expect("committed fixture should be readable");
         for (from, to) in replacements {
-            assert!(text.contains(from), "committed fixture must contain '{from}'");
+            assert!(
+                text.contains(from),
+                "committed fixture must contain '{from}'"
+            );
             text = text.replace(from, to);
         }
         text
     }
 
     fn check_snapshot_texts(snapshot: &str) -> Result<String, String> {
-        let schema = fs::read_to_string(schema_path()).expect("committed schema should be readable");
+        let schema =
+            fs::read_to_string(schema_path()).expect("committed schema should be readable");
         check_texts(snapshot, &schema)
     }
 
@@ -1138,9 +1208,18 @@ mod tests {
     fn listing_shows_conflict_and_both_source_urls() {
         let output = listing();
         assert!(output.contains("Conflicts:"), "{output}");
-        assert!(output.contains("robot type of lerobot/svla_so101_pickplace"), "{output}");
-        assert!(output.contains("SO-101 (repository name implies SO-101)"), "{output}");
-        assert!(output.contains("so100_follower (meta/info.json declares robot_type so100_follower)"), "{output}");
+        assert!(
+            output.contains("robot type of lerobot/svla_so101_pickplace"),
+            "{output}"
+        );
+        assert!(
+            output.contains("SO-101 (repository name implies SO-101)"),
+            "{output}"
+        );
+        assert!(
+            output.contains("so100_follower (meta/info.json declares robot_type so100_follower)"),
+            "{output}"
+        );
         assert!(output.contains(REPO_URL), "{output}");
         assert!(output.contains(INFO_URL), "{output}");
     }
@@ -1157,37 +1236,84 @@ mod tests {
         let output = listing();
         assert!(output.contains("license: apache-2.0"), "{output}");
         assert_eq!(output.matches("license:").count(), 1, "{output}");
-        assert!(!output.to_ascii_lowercase().contains("unspecified"), "{output}");
+        assert!(
+            !output.to_ascii_lowercase().contains("unspecified"),
+            "{output}"
+        );
     }
 
     #[test]
     fn committed_fixture_has_one_dataset_node_and_no_edges() {
         let raw = fs::read_to_string(fixture_path()).expect("fixture should be readable");
-        let doc = Parser::new(&raw).parse().expect("fixture should be valid JSON");
-        assert_eq!(doc.get("nodes").and_then(Json::as_arr).map(|nodes| nodes.len()), Some(1));
-        assert_eq!(doc.get("edges").and_then(Json::as_arr).map(|edges| edges.len()), Some(0));
-        let node = &doc.get("nodes").and_then(Json::as_arr).expect("nodes array")[0];
+        let doc = Parser::new(&raw)
+            .parse()
+            .expect("fixture should be valid JSON");
+        assert_eq!(
+            doc.get("nodes")
+                .and_then(Json::as_arr)
+                .map(|nodes| nodes.len()),
+            Some(1)
+        );
+        assert_eq!(
+            doc.get("edges")
+                .and_then(Json::as_arr)
+                .map(|edges| edges.len()),
+            Some(0)
+        );
+        let node = &doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array")[0];
         assert_eq!(text(node, "kind", "node").expect("kind"), "Dataset");
-        assert_eq!(text(node, "source_url", "node").expect("source_url"), REPO_URL);
-        assert_eq!(text(node, "retrieved_at", "node").expect("retrieved_at"), RETRIEVED);
-        assert_eq!(text(node, "info_json_url", "node").expect("info_json_url"), INFO_URL);
-        assert_eq!(text(node, "codebase_version", "node").expect("codebase_version"), "v3.0");
-        assert!(node.get("robot_type").is_none(), "the robot-type conflict must not be resolved by a property");
+        assert_eq!(
+            text(node, "source_url", "node").expect("source_url"),
+            REPO_URL
+        );
+        assert_eq!(
+            text(node, "retrieved_at", "node").expect("retrieved_at"),
+            RETRIEVED
+        );
+        assert_eq!(
+            text(node, "info_json_url", "node").expect("info_json_url"),
+            INFO_URL
+        );
+        assert_eq!(
+            text(node, "codebase_version", "node").expect("codebase_version"),
+            "v3.0"
+        );
+        assert!(
+            node.get("robot_type").is_none(),
+            "the robot-type conflict must not be resolved by a property"
+        );
     }
 
     #[test]
     fn committed_conflict_stays_unresolved_with_both_claims() {
         let raw = fs::read_to_string(fixture_path()).expect("fixture should be readable");
-        let doc = Parser::new(&raw).parse().expect("fixture should be valid JSON");
-        let conflicts = doc.get("conflicts").and_then(Json::as_arr).expect("conflicts array");
+        let doc = Parser::new(&raw)
+            .parse()
+            .expect("fixture should be valid JSON");
+        let conflicts = doc
+            .get("conflicts")
+            .and_then(Json::as_arr)
+            .expect("conflicts array");
         assert_eq!(conflicts.len(), 1);
         let conflict = &conflicts[0];
-        assert_eq!(text(conflict, "status", "conflict").expect("status"), "unresolved");
+        assert_eq!(
+            text(conflict, "status", "conflict").expect("status"),
+            "unresolved"
+        );
         assert!(conflict.get("winner").is_none());
-        let claims = conflict.get("claims").and_then(Json::as_arr).expect("claims array");
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .expect("claims array");
         assert_eq!(claims.len(), 2);
         for claim in claims {
-            assert!(claim.get("winner").is_none(), "no claim may be marked as the winner");
+            assert!(
+                claim.get("winner").is_none(),
+                "no claim may be marked as the winner"
+            );
             assert!(text(claim, "source_url", "claim").is_ok());
         }
     }
@@ -1219,7 +1345,8 @@ mod tests {
     #[test]
     fn unknown_kind_fails_the_check() {
         let snapshot = mutated_fixture(&[("\"kind\": \"Dataset\"", "\"kind\": \"Foo\"")]);
-        let error = check_snapshot_texts(&snapshot).expect_err("an unknown kind must fail the check");
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("an unknown kind must fail the check");
         assert!(error.contains("unknown kind 'Foo'"), "{error}");
     }
 
@@ -1240,8 +1367,8 @@ mod tests {
             "\"edges\": []",
             "\"edges\": [{\"from\": \"1\", \"to\": \"1\", \"relation\": \"contains\"}]",
         )]);
-        let error =
-            check_snapshot_texts(&snapshot).expect_err("an unknown relationship must fail the check");
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("an unknown relationship must fail the check");
         assert!(error.contains("unknown relation 'contains'"), "{error}");
     }
 
@@ -1260,9 +1387,12 @@ mod tests {
                 "\"edges\": [{\"from\": \"2\", \"to\": \"1\", \"relation\": \"uses\"}]",
             ),
         ]);
-        let error =
-            check_snapshot_texts(&snapshot).expect_err("a domain/range mismatch must fail the check");
-        assert!(error.contains("'from' endpoint '2' has kind 'Robot', expected 'Dataset'"), "{error}");
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("a domain/range mismatch must fail the check");
+        assert!(
+            error.contains("'from' endpoint '2' has kind 'Robot', expected 'Dataset'"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1273,14 +1403,21 @@ mod tests {
         )]);
         let error =
             check_snapshot_texts(&snapshot).expect_err("a malformed datetime must fail the check");
-        assert!(error.contains("property 'retrieved_at' must be a datetime"), "{error}");
+        assert!(
+            error.contains("property 'retrieved_at' must be a datetime"),
+            "{error}"
+        );
 
         let snapshot = mutated_fixture(&[(
             "\"source_url\": \"https://huggingface.co/datasets/lerobot/svla_so101_pickplace\",",
             "\"source_url\": \"ftp://huggingface.co/datasets/lerobot/svla_so101_pickplace\",",
         )]);
-        let error = check_snapshot_texts(&snapshot).expect_err("a non-http source_url must fail the check");
-        assert!(error.contains("property 'source_url' must be an iri"), "{error}");
+        let error =
+            check_snapshot_texts(&snapshot).expect_err("a non-http source_url must fail the check");
+        assert!(
+            error.contains("property 'source_url' must be an iri"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1297,22 +1434,27 @@ mod tests {
     #[test]
     fn unknown_top_level_key_fails_the_check() {
         let snapshot = mutated_fixture(&[("\"edges\": [],", "\"edges\": [],\n  \"extra\": true,")]);
-        let error =
-            check_snapshot_texts(&snapshot).expect_err("an unknown top-level key must fail the check");
+        let error = check_snapshot_texts(&snapshot)
+            .expect_err("an unknown top-level key must fail the check");
         assert!(error.contains("unknown top-level key 'extra'"), "{error}");
     }
 
     #[test]
     fn missing_schema_file_is_an_error() {
         let fixture = fixture_path();
-        let error = run(&args(&["check", fixture.as_str(), "schema/does-not-exist.json"]))
-            .expect_err("a missing schema file must fail");
+        let error = run(&args(&[
+            "check",
+            fixture.as_str(),
+            "schema/does-not-exist.json",
+        ]))
+        .expect_err("a missing schema file must fail");
         assert!(error.contains("cannot read schema"), "{error}");
     }
 
     #[test]
     fn missing_fixture_is_an_error() {
-        let error = run(&args(&["list", "fixtures/does-not-exist.json"])).expect_err("missing fixture should fail");
+        let error = run(&args(&["list", "fixtures/does-not-exist.json"]))
+            .expect_err("missing fixture should fail");
         assert!(error.contains("cannot read fixture"), "{error}");
     }
 
@@ -1328,17 +1470,27 @@ mod tests {
         let first = temp_path("twice-first");
         let second = temp_path("twice-second");
 
-        run(&args(&["emit", fixture.as_str(), first.as_str()])).expect("the first emit should succeed");
-        run(&args(&["emit", fixture.as_str(), second.as_str()])).expect("the second emit should succeed");
+        run(&args(&["emit", fixture.as_str(), first.as_str()]))
+            .expect("the first emit should succeed");
+        run(&args(&["emit", fixture.as_str(), second.as_str()]))
+            .expect("the second emit should succeed");
         let first_bytes = fs::read(&first).expect("the first emitted file should be readable");
         let second_bytes = fs::read(&second).expect("the second emitted file should be readable");
-        assert!(!first_bytes.is_empty(), "emit must write the snapshot out, not an empty file");
-        assert_eq!(first_bytes, second_bytes, "two emits of the same input must be byte-identical");
+        assert!(
+            !first_bytes.is_empty(),
+            "emit must write the snapshot out, not an empty file"
+        );
+        assert_eq!(
+            first_bytes, second_bytes,
+            "two emits of the same input must be byte-identical"
+        );
 
         // The bytes on disk must come from the serializer, so a fresh
         // serialization of the same parse is compared against them directly.
         let raw = fs::read_to_string(&fixture).expect("committed fixture should be readable");
-        let doc = Parser::new(&raw).parse().expect("committed fixture should be valid JSON");
+        let doc = Parser::new(&raw)
+            .parse()
+            .expect("committed fixture should be valid JSON");
         assert_eq!(
             first_bytes.as_slice(),
             serialize_snapshot(&doc).as_bytes(),
@@ -1377,15 +1529,25 @@ mod tests {
         let output = run(&args(&["list", emitted.as_str()]))
             .expect("the emitted snapshot should list like the committed fixture");
 
-        assert_eq!(output, listing(), "the emitted snapshot must list exactly like the committed fixture");
+        assert_eq!(
+            output,
+            listing(),
+            "the emitted snapshot must list exactly like the committed fixture"
+        );
         assert!(output.contains("kind: Dataset"), "{output}");
-        assert!(output.contains("Edges:\nConflicts:\n"), "edges must stay empty: {output}");
+        assert!(
+            output.contains("Edges:\nConflicts:\n"),
+            "edges must stay empty: {output}"
+        );
         assert!(output.contains("status: unresolved"), "{output}");
         assert!(output.contains(REPO_URL), "{output}");
         assert!(output.contains(INFO_URL), "{output}");
         assert_eq!(output.matches("license:").count(), 1, "{output}");
         assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
-        assert!(!output.to_ascii_lowercase().contains("unspecified"), "{output}");
+        assert!(
+            !output.to_ascii_lowercase().contains("unspecified"),
+            "{output}"
+        );
         let _ = fs::remove_file(&emitted);
     }
 
@@ -1395,7 +1557,8 @@ mod tests {
         assert!(error.contains("needs exactly two local paths"), "{error}");
         assert!(error.contains("Usage:"), "{error}");
 
-        let error = run(&args(&["emit", "snapshot.json"])).expect_err("emit with one path should fail");
+        let error =
+            run(&args(&["emit", "snapshot.json"])).expect_err("emit with one path should fail");
         assert!(error.contains("needs exactly two local paths"), "{error}");
 
         let error = run(&args(&["emit", "a.json", "b.json", "c.json"]))
@@ -1406,8 +1569,12 @@ mod tests {
     #[test]
     fn emit_with_a_missing_input_is_an_error() {
         let out = temp_path("missing-input");
-        let error = run(&args(&["emit", "fixtures/does-not-exist.json", out.as_str()]))
-            .expect_err("emit with a missing input should fail");
+        let error = run(&args(&[
+            "emit",
+            "fixtures/does-not-exist.json",
+            out.as_str(),
+        ]))
+        .expect_err("emit with a missing input should fail");
         assert!(error.contains("cannot read snapshot"), "{error}");
         assert!(
             !std::path::Path::new(&out).exists(),
@@ -1455,7 +1622,10 @@ mod tests {
             "    claim: SO-101 (repository name implies SO-101)".to_owned(),
         ];
         lines.push(format!("      source_url: {REPO_URL}"));
-        lines.push("    claim: so100_follower (meta/info.json declares robot_type so100_follower)".to_owned());
+        lines.push(
+            "    claim: so100_follower (meta/info.json declares robot_type so100_follower)"
+                .to_owned(),
+        );
         lines.push(format!("      source_url: {INFO_URL}"));
         lines.join("\n") + "\n"
     }
@@ -1591,7 +1761,10 @@ mod tests {
             linked + &committed_conflicts_block(),
             "the walk must list the Dataset and the Model, each with its connecting edge's asserting_source"
         );
-        assert!(!output.contains("[s1]"), "an unlinked SimulationAsset must not be listed: {output}");
+        assert!(
+            !output.contains("[s1]"),
+            "an unlinked SimulationAsset must not be listed: {output}"
+        );
         assert!(
             !output.contains("kind: SimulationAsset"),
             "no SimulationAsset link may be invented: {output}"
@@ -1765,7 +1938,10 @@ mod tests {
             !output.contains("kind: Dataset\n    relation: derived_from"),
             "a Dataset must never be listed through the Model's edge: {output}"
         );
-        assert!(!output.contains("[s1]"), "an unlinked SimulationAsset must not be listed: {output}");
+        assert!(
+            !output.contains("[s1]"),
+            "an unlinked SimulationAsset must not be listed: {output}"
+        );
         assert!(
             !output.contains("kind: SimulationAsset"),
             "no SimulationAsset link may be invented: {output}"
@@ -1812,8 +1988,12 @@ mod tests {
 
     #[test]
     fn traverse_with_a_missing_fixture_is_an_error() {
-        let error = run(&args(&["traverse", "fixtures/does-not-exist.json", "SO-101"]))
-            .expect_err("traverse with a missing fixture should fail");
+        let error = run(&args(&[
+            "traverse",
+            "fixtures/does-not-exist.json",
+            "SO-101",
+        ]))
+        .expect_err("traverse with a missing fixture should fail");
         assert!(error.contains("cannot read fixture"), "{error}");
     }
 
@@ -1826,17 +2006,28 @@ mod tests {
         // so a JSON property of that name used to be silently replaced. The
         // load must refuse it instead, naming the node.
         let raw = r#"{"id": "1", "kind": "Dataset", "snapshot_id": "preexisting"}"#;
-        let node = Parser::new(raw).parse().expect("the node JSON should parse");
+        let node = Parser::new(raw)
+            .parse()
+            .expect("the node JSON should parse");
         let error = node_params(&node, "node '1'")
             .expect_err("a JSON 'snapshot_id' property must not be silently overwritten");
-        assert!(error.contains("node '1'"), "the error must name the node: {error}");
+        assert!(
+            error.contains("node '1'"),
+            "the error must name the node: {error}"
+        );
         assert!(error.contains("snapshot_id"), "{error}");
 
         // Without the property, `snapshot_id` still carries the node id.
         let raw = r#"{"id": "1", "kind": "Dataset", "label": "a dataset"}"#;
-        let node = Parser::new(raw).parse().expect("the node JSON should parse");
-        let props = node_params(&node, "node '1'").expect("a node without the property should load");
-        assert_eq!(props.get("snapshot_id").and_then(Value::as_string), Some("1"));
+        let node = Parser::new(raw)
+            .parse()
+            .expect("the node JSON should parse");
+        let props =
+            node_params(&node, "node '1'").expect("a node without the property should load");
+        assert_eq!(
+            props.get("snapshot_id").and_then(Value::as_string),
+            Some("1")
+        );
     }
 
     #[test]
@@ -1852,7 +2043,10 @@ mod tests {
         fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
         let error = run(&args(&["traverse", path.as_str(), "SO-101"]))
             .expect_err("traverse must refuse to overwrite a JSON 'snapshot_id'");
-        assert!(error.contains("node '1'"), "the error must name the node: {error}");
+        assert!(
+            error.contains("node '1'"),
+            "the error must name the node: {error}"
+        );
         assert!(error.contains("snapshot_id"), "{error}");
         let _ = fs::remove_file(&path);
     }
