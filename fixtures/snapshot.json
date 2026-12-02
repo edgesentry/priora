@@ -9,9 +9,34 @@
       "license": "apache-2.0",
       "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
       "codebase_version": "v3.0"
+    },
+    {
+      "id": "SO-101",
+      "label": "SO-101 follower arm (SO-ARM100 open hardware repository)",
+      "kind": "Robot",
+      "source_url": "https://github.com/TheRobotStudio/SO-ARM100/tree/141aea7bcac2744d92998e30268c413202a56f96",
+      "retrieved_at": "2026-12-02T02:28:25Z",
+      "license": "Apache-2.0"
+    },
+    {
+      "id": "2",
+      "label": "arash2060/so101-generalist-pretrain-v1 dataset",
+      "kind": "Dataset",
+      "source_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1",
+      "retrieved_at": "2026-12-02T02:28:25Z",
+      "license": "apache-2.0",
+      "info_json_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json",
+      "codebase_version": "v3.0"
     }
   ],
-  "edges": [],
+  "edges": [
+    {
+      "from": "2",
+      "to": "SO-101",
+      "relation": "uses",
+      "asserting_source": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json"
+    }
+  ],
   "conflicts": [
     {
       "id": "dataset-robot-type",
