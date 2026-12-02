@@ -425,6 +425,7 @@ name = "priora"
 version = "0.1.0"
 dependencies = [
  "relate",
+ "serde_json",
 ]
 
 [[package]]
