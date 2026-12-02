@@ -20,6 +20,10 @@ relationships:
     from_class: Dataset
     to_class: Robot
     direction: out
+  - name: describes
+    from_class: SimulationAsset
+    to_class: Robot
+    direction: out
 
 properties:
   # Provenance properties on every class.
