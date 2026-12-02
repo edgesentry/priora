@@ -1115,6 +1115,22 @@ mod tests {
     const DATASET2_INFO_URL: &str = "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json";
     const PINNED_RETRIEVED: &str = "2026-12-02T02:28:25Z";
 
+    // The pinned public values issue #20 commits: the Menagerie
+    // robotstudio_so101 SimulationAsset — a robot description (MJCF) whose
+    // README and directory LICENSE state Apache License 2.0 — describing the
+    // SO-ARM100 Robot already committed, plus the upstream-commit
+    // disagreement that same README writes: two different SHAs for the MJCF
+    // it derives from, on one page, with no winner.
+    const ASSET_ID: &str = "robotstudio_so101";
+    const ASSET_LABEL: &str = "The Robot Studio SO101 Description (MJCF)";
+    const ASSET_RETRIEVED: &str = "2026-12-02T10:02:43Z";
+    const MENAGERIE_TREE_URL: &str = "https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101";
+    const MENAGERIE_README_URL: &str = "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md";
+    const OVERVIEW_CLAIM: &str =
+        "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)";
+    const DERIVATION_CLAIM: &str =
+        "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)";
+
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
     }
@@ -1181,6 +1197,18 @@ mod tests {
             .expect("committed fixture should be valid JSON")
     }
 
+    // How many committed nodes record a license; the listing must print
+    // exactly that many `license:` lines, neither more nor fewer.
+    fn committed_license_count() -> usize {
+        committed_doc()
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array")
+            .iter()
+            .filter(|node| node.get("license").is_some())
+            .count()
+    }
+
     #[test]
     fn help_prints_usage() {
         let output = run(&args(&["--help"])).expect("--help should succeed");
@@ -1215,7 +1243,7 @@ mod tests {
     }
 
     #[test]
-    fn listing_shows_the_committed_nodes_and_edge() {
+    fn listing_shows_the_committed_nodes_and_edges() {
         let output = listing();
         let expected = format!(
             "Nodes:\n  [1] lerobot/svla_so101_pickplace dataset\n    kind: Dataset\n    \
@@ -1225,8 +1253,11 @@ mod tests {
              license: Apache-2.0\n  [2] arash2060/so101-generalist-pretrain-v1 dataset\n    \
              kind: Dataset\n    source_url: {DATASET2_URL}\n    retrieved_at: {PINNED_RETRIEVED}\n    \
              license: apache-2.0\n    info_json_url: {DATASET2_INFO_URL}\n    \
-             codebase_version: v3.0\nEdges:\n  [2] --uses--> [SO-101]\n    \
-             asserting_source: {DATASET2_INFO_URL}\n{}",
+             codebase_version: v3.0\n  [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    \
+             source_url: {MENAGERIE_TREE_URL}\n    retrieved_at: {ASSET_RETRIEVED}\n    \
+             license: Apache-2.0\n    format: MJCF\nEdges:\n  [2] --uses--> [SO-101]\n    \
+             asserting_source: {DATASET2_INFO_URL}\n  [{ASSET_ID}] --describes--> [SO-101]\n    \
+             asserting_source: {MENAGERIE_TREE_URL}\n{}",
             committed_conflicts_block()
         );
         assert_eq!(output, expected);
@@ -1262,12 +1293,19 @@ mod tests {
     #[test]
     fn license_is_listed_only_when_the_source_states_one() {
         let output = listing();
-        // Three licenses, each stated by its recorded source: the two dataset
-        // cards say apache-2.0 and the SO-ARM100 repository's LICENSE file at
-        // the pinned commit is the Apache License 2.0.
+        // Licenses, each stated by its recorded source: the two dataset
+        // cards say apache-2.0, the SO-ARM100 repository's LICENSE file at
+        // the pinned commit is the Apache License 2.0, and the Menagerie
+        // model README states Apache License 2.0 for its MJCF description.
+        // The count comes from the parsed snapshot, so a node whose source
+        // states no license never breaks the listing contract.
         assert!(output.contains("license: apache-2.0"), "{output}");
         assert!(output.contains("license: Apache-2.0"), "{output}");
-        assert_eq!(output.matches("license:").count(), 3, "{output}");
+        assert_eq!(
+            output.matches("license:").count(),
+            committed_license_count(),
+            "{output}"
+        );
         assert!(
             !output.to_ascii_lowercase().contains("unspecified"),
             "{output}"
@@ -1275,11 +1313,14 @@ mod tests {
     }
 
     #[test]
-    fn committed_fixture_pins_the_robot_the_dataset_and_the_single_edge() {
-        // The committed facts issue #19 pins: node order 1, SO-101, 2; the
-        // SO-ARM100 Robot whose source states its license; the arash2060
-        // dataset that `uses` it; exactly one edge, asserted by that
-        // dataset's own info.json; and no other node or edge.
+    fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
+        // The committed facts issues #19 and #20 pin: node order 1, SO-101,
+        // 2, robotstudio_so101; the SO-ARM100 Robot whose source states its
+        // license; the arash2060 dataset that `uses` it; the Menagerie
+        // SimulationAsset whose README asserts it `describes` the same
+        // Robot; edge order `uses` then `describes`; conflict order
+        // dataset-robot-type then menagerie-upstream-commit; and no other
+        // node, edge, or conflict.
         let doc = committed_doc();
         let nodes = doc
             .get("nodes")
@@ -1291,7 +1332,7 @@ mod tests {
             .collect();
         assert_eq!(
             ids,
-            ["1", "SO-101", "2"],
+            ["1", "SO-101", "2", ASSET_ID],
             "node order is part of the committed bytes"
         );
 
@@ -1359,6 +1400,29 @@ mod tests {
             "v3.0"
         );
 
+        // The SimulationAsset the Menagerie tree page asserts: source URL,
+        // retrieval time, the license its README states, and the MJCF
+        // format. Only these properties; no videos, weights, or meshes.
+        let asset = &nodes[3];
+        assert_eq!(
+            text(asset, "kind", "node").expect("kind"),
+            "SimulationAsset"
+        );
+        assert_eq!(text(asset, "label", "node").expect("label"), ASSET_LABEL);
+        assert_eq!(
+            text(asset, "source_url", "node").expect("source_url"),
+            MENAGERIE_TREE_URL
+        );
+        assert_eq!(
+            text(asset, "retrieved_at", "node").expect("retrieved_at"),
+            ASSET_RETRIEVED
+        );
+        assert_eq!(
+            text(asset, "license", "node").expect("license"),
+            "Apache-2.0"
+        );
+        assert_eq!(text(asset, "format", "node").expect("format"), "MJCF");
+
         // No node resolves the robot-type conflict by carrying a robot_type.
         for node in nodes {
             assert!(
@@ -1367,18 +1431,48 @@ mod tests {
             );
         }
 
+        // The committed edges, in order and exactly these: the arash2060
+        // dataset's `uses` edge and the Menagerie asset's `describes` edge.
+        // An edge that picked one of the two cited upstream commits, or
+        // touched dataset "1", would fail this pin.
         let edges = doc
             .get("edges")
             .and_then(Json::as_arr)
             .expect("edges array");
-        assert_eq!(edges.len(), 1, "exactly one edge may be committed");
-        let edge = &edges[0];
-        assert_eq!(text(edge, "from", "edge").expect("from"), "2");
-        assert_eq!(text(edge, "to", "edge").expect("to"), "SO-101");
-        assert_eq!(text(edge, "relation", "edge").expect("relation"), "uses");
+        let edge_facts: Vec<(&str, &str, &str, &str)> = edges
+            .iter()
+            .map(|edge| {
+                (
+                    text(edge, "from", "edge").expect("from"),
+                    text(edge, "to", "edge").expect("to"),
+                    text(edge, "relation", "edge").expect("relation"),
+                    text(edge, "asserting_source", "edge").expect("asserting_source"),
+                )
+            })
+            .collect();
         assert_eq!(
-            text(edge, "asserting_source", "edge").expect("asserting_source"),
-            DATASET2_INFO_URL
+            edge_facts,
+            vec![
+                ("2", "SO-101", "uses", DATASET2_INFO_URL),
+                (ASSET_ID, "SO-101", "describes", MENAGERIE_TREE_URL),
+            ],
+            "edge order and facts are part of the committed bytes"
+        );
+
+        // The committed conflicts, in order: the dataset's robot type, then
+        // the Menagerie upstream commit; neither resolves anything.
+        let conflicts = doc
+            .get("conflicts")
+            .and_then(Json::as_arr)
+            .expect("conflicts array");
+        let conflict_ids: Vec<&str> = conflicts
+            .iter()
+            .map(|conflict| text(conflict, "id", "conflict").expect("conflict id"))
+            .collect();
+        assert_eq!(
+            conflict_ids,
+            ["dataset-robot-type", "menagerie-upstream-commit"],
+            "conflict order is part of the committed bytes"
         );
     }
 
@@ -1497,8 +1591,14 @@ mod tests {
             .get("conflicts")
             .and_then(Json::as_arr)
             .expect("conflicts array");
-        assert_eq!(conflicts.len(), 1);
-        let conflict = &conflicts[0];
+        let conflict = conflicts
+            .iter()
+            .find(|conflict| {
+                text(conflict, "id", "conflict")
+                    .map(|id| id == "dataset-robot-type")
+                    .unwrap_or(false)
+            })
+            .expect("the dataset-robot-type conflict must stay committed");
         assert_eq!(
             text(conflict, "status", "conflict").expect("status"),
             "unresolved"
@@ -1520,6 +1620,69 @@ mod tests {
         assert!(
             claim_urls.contains(&INFO_URL),
             "the info.json claim URL must stay: {claim_urls:?}"
+        );
+        for claim in claims {
+            assert!(
+                claim.get("winner").is_none(),
+                "no claim may be marked as the winner"
+            );
+        }
+    }
+
+    #[test]
+    fn menagerie_upstream_commit_conflict_stays_unresolved_with_both_cited_commits() {
+        // Issue #20: the Menagerie robotstudio_so101 README cites two
+        // different upstream commits for the MJCF it derives from, on one
+        // page with no winner, so the disagreement is committed as a second
+        // unresolved conflict whose two claims share that README's URL.
+        let doc = committed_doc();
+        let conflicts = doc
+            .get("conflicts")
+            .and_then(Json::as_arr)
+            .expect("conflicts array");
+        let conflict = conflicts
+            .iter()
+            .find(|conflict| {
+                text(conflict, "id", "conflict")
+                    .map(|id| id == "menagerie-upstream-commit")
+                    .unwrap_or(false)
+            })
+            .expect("the menagerie-upstream-commit conflict must be committed");
+        assert_eq!(
+            text(conflict, "subject", "conflict").expect("subject"),
+            "upstream commit of mujoco_menagerie robotstudio_so101 MJCF"
+        );
+        assert_eq!(
+            text(conflict, "status", "conflict").expect("status"),
+            "unresolved"
+        );
+        assert!(
+            conflict.get("winner").is_none(),
+            "neither cited commit may be marked as the winner"
+        );
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .expect("claims array");
+        assert_eq!(claims.len(), 2, "both cited commits must be claimed");
+        // In README order: the Overview link first, then derivation step 1.
+        let overview = &claims[0];
+        assert_eq!(
+            text(overview, "value", "claim").expect("claim value"),
+            OVERVIEW_CLAIM
+        );
+        assert_eq!(
+            text(overview, "source_url", "claim").expect("claim source_url"),
+            MENAGERIE_README_URL
+        );
+        let derivation = &claims[1];
+        assert_eq!(
+            text(derivation, "value", "claim").expect("claim value"),
+            DERIVATION_CLAIM
+        );
+        assert_eq!(
+            text(derivation, "source_url", "claim").expect("claim source_url"),
+            MENAGERIE_README_URL
         );
         for claim in claims {
             assert!(
@@ -1630,7 +1793,7 @@ mod tests {
 
     #[test]
     fn simulation_asset_describing_a_robot_conforms() {
-        // The relationship this issue adds: a SimulationAsset linked to a
+        // The relationship issue #18 adds: a SimulationAsset linked to a
         // Robot by `describes` is schema-conformant end to end.
         let snapshot = describes_snapshot(
             "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
@@ -1639,7 +1802,21 @@ mod tests {
         let output = check_snapshot_texts(&snapshot)
             .expect("a SimulationAsset linked to a Robot with `describes` should conform");
         assert!(output.contains("OK"), "{output}");
-        assert!(output.contains("nodes: 4, edges: 2"), "{output}");
+        // The grown snapshot is the committed fixture plus one synthetic node
+        // and one supplied edge, so the check counts follow from it.
+        let doc = committed_doc();
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes array")
+            .len();
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array")
+            .len();
+        let expected_counts = format!("nodes: {}, edges: {}", nodes + 1, edges + 1);
+        assert!(output.contains(&expected_counts), "{output}");
     }
 
     #[test]
@@ -1830,15 +2007,28 @@ mod tests {
         );
         assert!(output.contains("kind: Dataset"), "{output}");
         assert!(output.contains("kind: Robot"), "{output}");
+        assert!(output.contains("kind: SimulationAsset"), "{output}");
         assert!(output.contains("  [2] --uses--> [SO-101]"), "{output}");
         assert!(
             output.contains(&format!("    asserting_source: {DATASET2_INFO_URL}\n")),
             "{output}"
         );
+        assert!(
+            output.contains(&format!("  [{ASSET_ID}] --describes--> [SO-101]")),
+            "{output}"
+        );
+        assert!(
+            output.contains(&format!("    asserting_source: {MENAGERIE_TREE_URL}\n")),
+            "{output}"
+        );
         assert!(output.contains("status: unresolved"), "{output}");
         assert!(output.contains(REPO_URL), "{output}");
         assert!(output.contains(INFO_URL), "{output}");
-        assert_eq!(output.matches("license:").count(), 3, "{output}");
+        assert_eq!(
+            output.matches("license:").count(),
+            committed_license_count(),
+            "{output}"
+        );
         assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
         assert!(
             !output.to_ascii_lowercase().contains("unspecified"),
@@ -1923,22 +2113,38 @@ mod tests {
                 .to_owned(),
         );
         lines.push(format!("      source_url: {INFO_URL}"));
+        // The second committed conflict (issue #20): the two upstream
+        // commits the Menagerie README cites for its MJCF, both written on
+        // that one README, with no winner.
+        lines.push(
+            "  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF"
+                .to_owned(),
+        );
+        lines.push("    status: unresolved".to_owned());
+        lines.push(format!("    claim: {OVERVIEW_CLAIM}"));
+        lines.push(format!("      source_url: {MENAGERIE_README_URL}"));
+        lines.push(format!("    claim: {DERIVATION_CLAIM}"));
+        lines.push(format!("      source_url: {MENAGERIE_README_URL}"));
         lines.join("\n") + "\n"
     }
 
     #[test]
-    fn traverse_of_the_committed_fixture_lists_dataset_2_with_its_info_json_source() {
-        // The walk over the committed facts: the arash2060 dataset `uses` the
-        // SO-101 Robot, asserted by that dataset's own info.json — and nothing
-        // else. Dataset "1" is only named by a conflict claim, which asserts
-        // no edge, so the walk must not mention it.
+    fn traverse_of_the_committed_fixture_lists_both_linked_assets() {
+        // The walk over the committed facts: the arash2060 dataset `uses`
+        // the SO-101 Robot, asserted by that dataset's own info.json, and
+        // the Menagerie SimulationAsset `describes` it, asserted by the tree
+        // page that carries the README — in walk order, and nothing else.
+        // Dataset "1" is only named by a conflict claim, which asserts no
+        // edge, so the walk must not mention it.
         let path = fixture_path();
         let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
             .expect("traverse of the committed fixture should succeed");
 
         let expected = format!(
             "Linked from SO-101:\n  [2] arash2060/so101-generalist-pretrain-v1 dataset\n    \
-             kind: Dataset\n    relation: uses\n    asserting_source: {DATASET2_INFO_URL}\n{}",
+             kind: Dataset\n    relation: uses\n    asserting_source: {DATASET2_INFO_URL}\n  \
+             [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    relation: describes\n    \
+             asserting_source: {MENAGERIE_TREE_URL}\n{}",
             committed_conflicts_block()
         );
         assert_eq!(output, expected);
@@ -1966,7 +2172,7 @@ mod tests {
     // A check-conformant, test-only snapshot: a Robot SO-101, a Dataset that
     // `uses` it, a Model `derived_from` that Dataset (each edge with its own
     // asserting_source URL), one unlinked SimulationAsset, and the committed
-    // fixture's unresolved conflict. Never committed as the fixture.
+    // fixture's unresolved conflicts. Never committed as the fixture.
     const WALK_SNAPSHOT: &str = r#"{
   "nodes": [
     {
@@ -2029,6 +2235,21 @@ mod tests {
         {
           "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
           "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
+        }
+      ]
+    },
+    {
+      "id": "menagerie-upstream-commit",
+      "subject": "upstream commit of mujoco_menagerie robotstudio_so101 MJCF",
+      "status": "unresolved",
+      "claims": [
+        {
+          "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+        },
+        {
+          "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
         }
       ]
     }
@@ -2098,7 +2319,9 @@ mod tests {
         // `describes` points toward the Robot like `uses`, so the directed
         // walk reaches the asset along the incoming edge with no query
         // change and lists it with that edge's relation and source. The
-        // committed `uses` edge still lists Dataset "2", ordered first.
+        // committed `uses` edge still lists Dataset "2", ordered first, and
+        // the committed `describes` edge lists the Menagerie asset before
+        // the synthetic s1 (walk order is id, relation, source).
         let snapshot = describes_snapshot(
             "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
              \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
@@ -2115,6 +2338,10 @@ mod tests {
             "    kind: Dataset",
             "    relation: uses",
             &format!("    asserting_source: {DATASET2_INFO_URL}"),
+            &format!("  [{ASSET_ID}] {ASSET_LABEL}"),
+            "    kind: SimulationAsset",
+            "    relation: describes",
+            &format!("    asserting_source: {MENAGERIE_TREE_URL}"),
             "  [s1] so101 pick-place scene (synthetic)",
             "    kind: SimulationAsset",
             "    relation: describes",
@@ -2134,7 +2361,7 @@ mod tests {
     // A check-conformant, test-only diamond: two Datasets `uses` the Robot
     // SO-101 and one Model is `derived_from` both, so the Robot sits under
     // two 2-hop paths that meet at the Model, plus one unlinked
-    // SimulationAsset and the committed fixture's unresolved conflict. This
+    // SimulationAsset and the committed fixture's unresolved conflicts. This
     // shape is the directed-walk proof: an undirected walk also reaches d1
     // through d1 <- m1 <- d2 <- robot (and d2 the mirror way), which lists
     // each Dataset a second time with `derived_from` and the Model's
@@ -2225,6 +2452,21 @@ mod tests {
           "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
         }
       ]
+    },
+    {
+      "id": "menagerie-upstream-commit",
+      "subject": "upstream commit of mujoco_menagerie robotstudio_so101 MJCF",
+      "status": "unresolved",
+      "claims": [
+        {
+          "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+        },
+        {
+          "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+        }
+      ]
     }
   ]
 }"#;
@@ -2308,16 +2550,19 @@ mod tests {
 
     #[test]
     fn traverse_of_the_robot_without_asserted_edges_answers_none() {
-        // The committed Robot with its one asserting edge removed: nothing
+        // The committed Robot with its asserting edges removed: nothing
         // links to it, so the answer is none — without the no-robot note —
-        // and the conflict still prints.
-        let committed_edges = format!(
-            "\"edges\": [\n    {{\n      \"from\": \"2\",\n      \"to\": \"SO-101\",\n      \
-             \"relation\": \"uses\",\n      \"asserting_source\": \"{DATASET2_INFO_URL}\"\n    }}\n  ],"
-        );
-        let snapshot = mutated_fixture(&[(committed_edges.as_str(), "\"edges\": [],")]);
+        // and the conflicts still print. The edges are dropped through a
+        // JSON parse of the committed fixture, so the test notices fixture
+        // drift without string-matching the committed edges' shape.
+        let raw = fs::read_to_string(fixture_path()).expect("committed fixture should be readable");
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&raw).expect("committed fixture should be valid JSON");
+        doc["edges"] = serde_json::json!([]);
+        let snapshot =
+            serde_json::to_string_pretty(&doc).expect("the pruned snapshot should serialize");
         let path = temp_path("walk-no-edges");
-        fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
+        fs::write(&path, snapshot).expect("the pruned snapshot should be writable");
         let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
             .expect("traverse with an unlinked robot should succeed");
         let expected = format!("Linked from SO-101: none\n{}", committed_conflicts_block());
