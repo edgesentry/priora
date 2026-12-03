@@ -16,14 +16,26 @@ relationships:
     from_class: Model
     to_class: Dataset
     direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
   - name: uses
     from_class: Dataset
     to_class: Robot
     direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
   - name: describes
     from_class: SimulationAsset
     to_class: Robot
     direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
 
 properties:
   # The node identity and provenance properties on every class.

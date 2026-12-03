@@ -7,6 +7,7 @@
     {
       "relationship": "derived_from",
       "direction": "out",
+      "alias": "link",
       "to": {
         "class": "Dataset",
         "alias": "dataset"
@@ -44,6 +45,11 @@
       "alias": "dataset",
       "property": "id",
       "as_name": "dataset"
+    },
+    {
+      "alias": "link",
+      "property": "asserting_source",
+      "as_name": "source"
     }
   ],
   "order_by": {

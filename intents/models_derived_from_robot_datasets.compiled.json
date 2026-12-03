@@ -2,5 +2,5 @@
   "params": {
     "param_0": "SO-101"
   },
-  "query": "CYPHER 25\nMATCH (model:Model)-[:derived_from]->(dataset:Dataset)-[:uses]->(robot:Robot)\nFILTER robot.id = $param_0\nRETURN model.id AS id, model.label AS label, dataset.id AS dataset\nORDER BY id ASC"
+  "query": "CYPHER 25\nMATCH (model:Model)-[link:derived_from]->(dataset:Dataset)-[:uses]->(robot:Robot)\nFILTER robot.id = $param_0\nRETURN model.id AS id, model.label AS label, dataset.id AS dataset, link.asserting_source AS source\nORDER BY id ASC"
 }

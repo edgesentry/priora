@@ -7,6 +7,7 @@
     {
       "relationship": "uses",
       "direction": "out",
+      "alias": "link",
       "to": {
         "class": "Robot",
         "alias": "robot"
@@ -31,6 +32,11 @@
       "alias": "dataset",
       "property": "label",
       "as_name": "label"
+    },
+    {
+      "alias": "link",
+      "property": "asserting_source",
+      "as_name": "source"
     }
   ],
   "order_by": {
