@@ -505,9 +505,9 @@ fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> 
 // retrieved_at, and the info.json or README URL a node records) in snapshot
 // order and names the local card, info.json, README, and LICENSE files the
 // recorded properties were read from. Every license, codebase_version,
-// robot_type, format, and upstream SHA in the output is extracted from those
-// pinned bytes, so a changed pin changes the rebuild and a missing one fails
-// it.
+// robot_type, format, upstream SHA, and cited dataset in the output is
+// extracted from those pinned bytes, so a changed pin changes the rebuild and
+// a missing one fails it.
 
 // The robot the pinned assertions attach their edges to. Both edge rules
 // below say which robot that is; the manifest must list it as a Robot node,
@@ -569,27 +569,137 @@ fn dataset_repo_name(source_url: &str) -> &str {
     }
 }
 
+// Every Dataset the manifest lists, as the repository name a model card's
+// front matter must cite to assert a `derived_from` edge to that node.
+struct PinnedDataset {
+    repo: String,
+    id: String,
+}
+
+fn manifest_datasets(entries: &[Json]) -> Result<Vec<PinnedDataset>, String> {
+    let mut datasets = Vec::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.get("kind").and_then(Json::as_str) != Some("Dataset") {
+            continue;
+        }
+        let name = match entry.get("id").and_then(Json::as_str) {
+            Some(id) => format!("node '{id}'"),
+            None => format!("manifest node #{}", index + 1),
+        };
+        let id = text(entry, "id", &name)?.to_owned();
+        let source_url = text(entry, "source_url", &name)?;
+        datasets.push(PinnedDataset {
+            repo: dataset_repo_name(source_url).to_owned(),
+            id,
+        });
+    }
+    Ok(datasets)
+}
+
 // Does the dataset's own name — repository URL or label — say so101?
 fn names_so101(source_url: &str, label: &str) -> bool {
     source_url.to_lowercase().contains("so101") || label.to_lowercase().contains("so101")
 }
 
-// The license a dataset card states: the value on the `license:` line of its
-// YAML front-matter block, exactly as written (the pinned cards say
+// The YAML front-matter block a Hugging Face card opens with: the text
+// between the leading `---` line and the next `---` line. A card without
+// such a block states nothing any rule below reads.
+fn front_matter(card: &str) -> Option<&str> {
+    let body = card.strip_prefix("---")?;
+    let end = body.find("\n---")?;
+    Some(&body[..end])
+}
+
+// The value a front-matter line's key names, when the line is `key:` or
+// `key: value` at any indent.
+fn front_matter_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    line.trim_start()
+        .strip_prefix(key)?
+        .strip_prefix(':')
+        .map(str::trim)
+}
+
+// A front-matter value with any surrounding quotes removed; None when
+// nothing is left.
+fn unquoted(value: &str) -> Option<&str> {
+    let value = value.trim();
+    let value = value
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+        })
+        .unwrap_or(value);
+    (!value.is_empty()).then_some(value)
+}
+
+// The license a card states: the value on the `license:` line of its YAML
+// front-matter block, exactly as written (the pinned cards say
 // `apache-2.0`, which is not rewritten). No front-matter block, or no license
 // line inside it, states no license.
 fn card_license(card: &str) -> Option<&str> {
-    let body = card.strip_prefix("---")?;
-    let end = body.find("\n---")?;
-    for line in body[..end].lines() {
-        if let Some(value) = line.trim_start().strip_prefix("license:") {
-            let value = value.trim();
+    let body = front_matter(card)?;
+    for line in body.lines() {
+        if let Some(value) = front_matter_value(line, "license") {
             if !value.is_empty() {
                 return Some(value);
             }
         }
     }
     None
+}
+
+// The dataset repositories a model card's front-matter `datasets` names: the
+// one value on the `datasets:` line when it is a plain string, or every list
+// entry under it, each read as a bare repository name or an `id:` field's
+// value. A card with no front matter, or no `datasets` key, names none.
+fn card_datasets(card: &str) -> Vec<&str> {
+    let Some(block) = front_matter(card) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = block.lines().collect();
+    let mut datasets = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        let line = lines[index];
+        let Some(value) = front_matter_value(line, "datasets") else {
+            index += 1;
+            continue;
+        };
+        // Plain string form: the repository name is on the `datasets:` line.
+        if let Some(name) = unquoted(value) {
+            datasets.push(name);
+        }
+        // List form: the entries under the key, until a line that is neither
+        // indented deeper than the key nor a list entry ends the block.
+        let indent = line.len() - line.trim_start().len();
+        index += 1;
+        while index < lines.len() {
+            let entry = lines[index];
+            let trimmed = entry.trim_start();
+            let entry_indent = entry.len() - trimmed.len();
+            if entry_indent <= indent && !trimmed.starts_with('-') {
+                break;
+            }
+            index += 1;
+            if let Some(name) = trimmed.strip_prefix("- ").and_then(dataset_entry) {
+                datasets.push(name);
+            }
+        }
+    }
+    datasets
+}
+
+// One `datasets` list entry: a bare repository name, or an `id:` field's
+// value when the entry is a mapping.
+fn dataset_entry(item: &str) -> Option<&str> {
+    let item = unquoted(item)?;
+    match item.strip_prefix("id:") {
+        Some(value) => unquoted(value.trim()),
+        None => Some(item),
+    }
 }
 
 // The license a pinned LICENSE file (or, when no license file is listed, a
@@ -766,6 +876,53 @@ fn rebuild_dataset(
     Ok(obj(fields))
 }
 
+// A Model node from its manifest entry plus the pinned README card. The
+// license is the card's front-matter value exactly as written. The card
+// asserts a `derived_from` edge to each Dataset the manifest lists whose
+// repository it names in its front matter — no name, or a name no manifest
+// Dataset carries, asserts nothing — and each edge's asserting_source is the
+// card's blob URL the manifest records, so a derivation is asserted only
+// where a public source states it. No weights are read, ever.
+fn rebuild_model(
+    pins_dir: &str,
+    entry: &Json,
+    name: &str,
+    datasets: &[PinnedDataset],
+    edges: &mut Vec<Json>,
+) -> Result<Json, String> {
+    let id = text(entry, "id", name)?;
+    let label = text(entry, "label", name)?;
+    let source_url = text(entry, "source_url", name)?;
+    let retrieved_at = text(entry, "retrieved_at", name)?;
+    let card_url = text(entry, "card_url", name)?;
+    let card = read_pin(pins_dir, text(entry, "card", name)?)?;
+
+    let mut fields = vec![
+        ("id", string_value(id)),
+        ("label", string_value(label)),
+        ("kind", string_value("Model")),
+        ("source_url", string_value(source_url)),
+        ("retrieved_at", string_value(retrieved_at)),
+    ];
+    if let Some(license) = card_license(&card) {
+        fields.push(("license", string_value(license)));
+    }
+
+    let named = card_datasets(&card);
+    for dataset in datasets {
+        if !named.contains(&dataset.repo.as_str()) {
+            continue;
+        }
+        edges.push(obj(vec![
+            ("from", string_value(id)),
+            ("to", string_value(&dataset.id)),
+            ("relation", string_value("derived_from")),
+            ("asserting_source", string_value(card_url)),
+        ]));
+    }
+    Ok(obj(fields))
+}
+
 // A Robot node from its manifest entry plus the pinned LICENSE file: the
 // license is recorded only when the pinned text states one.
 fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, String> {
@@ -920,6 +1077,7 @@ fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
             format!("error: pins manifest '{manifest_path}' is missing a 'nodes' array")
         })?;
     let robot = manifest_robot(entries)?;
+    let datasets = manifest_datasets(entries)?;
 
     let mut nodes: Vec<Json> = Vec::new();
     let mut edges: Vec<Json> = Vec::new();
@@ -933,6 +1091,7 @@ fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
             "Dataset" => {
                 rebuild_dataset(pins_dir, entry, &name, &robot, &mut edges, &mut conflicts)?
             }
+            "Model" => rebuild_model(pins_dir, entry, &name, &datasets, &mut edges)?,
             "Robot" => rebuild_robot(pins_dir, entry, &name)?,
             "SimulationAsset" => rebuild_simulation_asset(
                 pins_dir,
@@ -1433,12 +1592,24 @@ fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
 // committed intents under intents/ against the committed ontology with
 // Ontographia, executes the parameter-bound Cypher on Relate, and prints
 // each linked id with the relation that reaches it and the URL that asserts
-// it, then the unresolved conflicts. Neo4j is never used.
+// it, then the models derived from those datasets with the dataset and the
+// URL asserting each derivation, then the unresolved conflicts. Neo4j is
+// never used.
 
 // The committed intents, executed in this order. Each starts on the linked
-// class and traverses its relationship out to the Robot, filtering the robot
-// by its `id` property, which the ontology models for exactly this.
-const INTENTS: [&str; 2] = ["datasets_using_robot", "sim_assets_describing_robot"];
+// class and traverses out toward the Robot, filtering the robot by its `id`
+// property, which the ontology models for exactly this: the first two take
+// one step (Dataset -> Robot, SimulationAsset -> Robot); the third takes two
+// (Model -> Dataset -> Robot) and is answered in its own section.
+const INTENTS: [&str; 3] = [
+    "datasets_using_robot",
+    "sim_assets_describing_robot",
+    "models_derived_from_robot_datasets",
+];
+
+// The relation the models section answers: a Model's `derived_from` edge to a
+// Dataset, asserted by the model card that names it.
+const DERIVED_FROM: &str = "derived_from";
 
 // Ontographia v0.1.10 only allows a relationship from its own from_class and
 // cannot return relationship properties, so each returned link's asserting
@@ -1450,12 +1621,36 @@ const EDGE_SOURCE_QUERY: &str = "\
     ORDER BY source";
 
 // One committed intent compiled in-process: the fixed query text, the
-// relation its one traverse step names, and the robot id its `id` filter pins.
+// relation its first traverse step names, the id the follow-up matches on
+// that edge's `to` side, and the robot id its `id` filter pins.
 struct CompiledIntent {
     relation: String,
+    to: EdgeToEnd,
     robot_id: String,
     query: String,
     params: BTreeMap<String, Value>,
+}
+
+// Where the follow-up finds the edge's `to` node id: the filtered robot when
+// the intent's first traverse step ends there, or the returned column
+// carrying that step's target id when the intent returns it.
+enum EdgeToEnd {
+    Robot,
+    Column(usize),
+}
+
+impl CompiledIntent {
+    // The id the edge's `to` side carries, from the row the intent returned.
+    fn edge_to(&self, row: &[Value], robot_id: &str) -> String {
+        match self.to {
+            EdgeToEnd::Robot => robot_id.to_owned(),
+            EdgeToEnd::Column(index) => row
+                .get(index)
+                .and_then(Value::as_string)
+                .unwrap_or("")
+                .to_owned(),
+        }
+    }
 }
 
 // A compiled parameter as a Relate value: the committed intents bind only
@@ -1498,12 +1693,33 @@ fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
                 .map_err(|error| format!("error: cannot read intent '{path}': {error}"))?;
             let intent: serde_json::Value = serde_json::from_str(&raw)
                 .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
-            // The intents' shape is fixed: one traverse step naming the
-            // relation, one `id` filter on the Robot pinning the robot.
-            let relation = intent
-                .pointer("/traverse/0/relationship")
+            // The intents' shape is fixed: a chain of traverse steps out from
+            // the start class toward the Robot, and one `id` filter on the
+            // Robot pinning the robot. The edge each returned row arrives on
+            // is the one leaving the start class — the chain's first step,
+            // whose target is that edge's `to` node: the pinned robot for the
+            // one-step intents, a returned column for the two-step one.
+            let traverse = intent
+                .get("traverse")
+                .and_then(serde_json::Value::as_array)
+                .filter(|steps| !steps.is_empty())
+                .ok_or_else(|| format!("error: intent '{path}' names no traverse step"))?;
+            let relation = traverse
+                .first()
+                .and_then(|step| step.get("relationship"))
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| format!("error: intent '{path}' names no traverse relationship"))?
+                .to_owned();
+            let to_alias = traverse
+                .first()
+                .and_then(|step| step.get("to"))
+                .and_then(|to| to.get("alias"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "error: intent '{path}' names no alias for its first traverse step's target"
+                    )
+                })?
                 .to_owned();
             let filter = intent
                 .get("filter")
@@ -1514,11 +1730,37 @@ fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
                     })
                 })
                 .ok_or_else(|| format!("error: intent '{path}' has no robot 'id' filter"))?;
+            let filter_alias = filter
+                .get("alias")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!("error: intent '{path}' names no alias on its robot 'id' filter")
+                })?
+                .to_owned();
             let robot_id = filter
                 .get("value")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| format!("error: intent '{path}' pins no robot id string"))?
                 .to_owned();
+            // The edge's `to` node id: a returned column when the intent
+            // returns it, and the pinned robot when the filter sits on that
+            // alias instead.
+            let returns = intent
+                .get("return")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| format!("error: intent '{path}' names no return columns"))?;
+            let to = match returns.iter().position(|column| {
+                column.get("alias").and_then(serde_json::Value::as_str) == Some(to_alias.as_str())
+                    && column.get("property").and_then(serde_json::Value::as_str) == Some("id")
+            }) {
+                Some(index) => EdgeToEnd::Column(index),
+                None if filter_alias == to_alias => EdgeToEnd::Robot,
+                None => {
+                    return Err(format!(
+                        "error: intent '{path}' returns no id for the '{to_alias}' its first traverse step ends at"
+                    ));
+                }
+            };
             let emitted = engine
                 .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
                 .map_err(|error| format!("error: cannot compile intent '{path}': {error}"))?;
@@ -1529,6 +1771,7 @@ fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
                 .collect::<Result<BTreeMap<String, Value>, String>>()?;
             Ok(CompiledIntent {
                 relation,
+                to,
                 robot_id,
                 query: emitted.query,
                 params,
@@ -1653,17 +1896,19 @@ fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
         ));
     }
     let mut links: Vec<(String, String, String, String)> = Vec::new();
-    for intent in intents {
+    let mut models: Vec<(String, String, String, String)> = Vec::new();
+    for intent in &intents {
         let returned = conn
-            .query_with_params(&intent.query, intent.params)
+            .query_with_params(&intent.query, intent.params.clone())
             .map_err(|error| format!("error: the intent query failed: {error}"))?;
         for row in &returned.rows {
             // Column order is fixed by each intent's RETURN clause.
             let id = row.first().and_then(Value::as_string).unwrap_or("");
             let label = row.get(1).and_then(Value::as_string).unwrap_or("");
+            let to = intent.edge_to(row, &robot_id);
             let params = BTreeMap::from([
                 ("from".to_owned(), Value::String(id.into())),
-                ("to".to_owned(), Value::String(robot_id.as_str().into())),
+                ("to".to_owned(), Value::String(to.as_str().into())),
                 (
                     "relation".to_owned(),
                     Value::String(intent.relation.as_str().into()),
@@ -1674,16 +1919,26 @@ fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
                 .map_err(|error| format!("error: the follow-up query failed: {error}"))?;
             for row in &sources.rows {
                 let source = row.first().and_then(Value::as_string).unwrap_or("");
-                links.push((
-                    intent.relation.clone(),
-                    id.to_owned(),
-                    label.to_owned(),
-                    source.to_owned(),
-                ));
+                if intent.relation == DERIVED_FROM {
+                    models.push((
+                        id.to_owned(),
+                        label.to_owned(),
+                        to.clone(),
+                        source.to_owned(),
+                    ));
+                } else {
+                    links.push((
+                        intent.relation.clone(),
+                        id.to_owned(),
+                        label.to_owned(),
+                        source.to_owned(),
+                    ));
+                }
             }
         }
     }
     links.sort_by(|a, b| (&a.0, &a.1, &a.3).cmp(&(&b.0, &b.1, &b.3)));
+    models.sort_by(|a, b| (&a.0, &a.2, &a.3).cmp(&(&b.0, &b.2, &b.3)));
 
     let mut out = String::new();
     if links.is_empty() {
@@ -1703,6 +1958,27 @@ fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
             out.push_str(&format!("    asserting_source: {source}\n"));
         }
     }
+
+    // The models the same intents answer one hop further out: each Model's
+    // `derived_from` edge, the Dataset it points at, and the URL asserting it.
+    if models.is_empty() {
+        out.push_str(&format!(
+            "Models derived from datasets linked to {robot_id}: none\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "Models derived from datasets linked to {robot_id}:\n"
+        ));
+        for (model, label, dataset, source) in &models {
+            if label.is_empty() {
+                out.push_str(&format!("  {model}\n"));
+            } else {
+                out.push_str(&format!("  {model}  {label}\n"));
+            }
+            out.push_str(&format!("    derived_from: {dataset}\n"));
+            out.push_str(&format!("    asserting_source: {source}\n"));
+        }
+    }
     out.push_str(&render_unresolved_conflicts(&conflicts)?);
     Ok(out)
 }
@@ -1710,19 +1986,23 @@ fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
 // ---- live: fetch the pinned sources, write Parquet, answer ----
 //
 // `live` fetches metadata only — the same kinds of files the committed pins
-// hold — live and unauthenticated from the four pinned public sources,
-// writes them into a temp pins directory with a generated manifest whose
-// URLs are sha-pinned in the committed manifest's shape, and lets the
-// existing rebuild decide every edge and conflict. It then writes the three
-// Parquet tables and answers on them exactly the way `ask` does. Never a
-// video, a data shard, or a weight; never a token read or sent.
+// hold — live and unauthenticated from the six pinned public sources, writes
+// them into a temp pins directory with a generated manifest whose URLs are
+// sha-pinned in the committed manifest's shape, and lets the existing
+// rebuild decide every edge and conflict. It then writes the three Parquet
+// tables and answers on them exactly the way `ask` does. Never a video, a
+// data shard, or a weight; never a token read or sent.
 
-// The four pinned public sources the fetch resolves and downloads against.
+// The six pinned public sources the fetch resolves and downloads against:
+// the GitHub robot and simulation asset, three Hugging Face datasets, and the
+// Hugging Face model whose card names one of them.
 const SO_ARM100_REPO: &str = "TheRobotStudio/SO-ARM100";
 const MENAGERIE_REPO: &str = "google-deepmind/mujoco_menagerie";
 const MENAGERIE_ASSET: &str = "robotstudio_so101";
 const SVLA_DATASET: &str = "lerobot/svla_so101_pickplace";
 const ARASH_DATASET: &str = "arash2060/so101-generalist-pretrain-v1";
+const TABLE_DATASET: &str = "youliangtan/so101-table-cleanup";
+const SMOLVLA3_MODEL: &str = "DozenDucc/smolvla3";
 
 // Fetch one URL to text: unauthenticated curl with a fixed argument vector
 // (no shell, no token read or sent), 30 seconds and 5 MB caps.
@@ -1841,7 +2121,7 @@ fn write_pin(pins_dir: &str, relative: &str, contents: &str) -> Result<(), Strin
         .map_err(|error| format!("error: cannot write the fetched pin '{path}': {error}"))
 }
 
-// Fetch the four pinned sources' metadata at their current revisions and
+// Fetch the six pinned sources' metadata at their current revisions and
 // write the temp pins directory: the same kinds of files the committed pins
 // hold plus a generated manifest in the committed manifest's shape, every
 // URL sha-pinned and one real retrieval time for the whole fetch.
@@ -1856,6 +2136,10 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
     let svla_sha = response_sha(&svla_url, &fetch_text(&svla_url)?)?;
     let arash_url = format!("https://huggingface.co/api/datasets/{ARASH_DATASET}");
     let arash_sha = response_sha(&arash_url, &fetch_text(&arash_url)?)?;
+    let table_url = format!("https://huggingface.co/api/datasets/{TABLE_DATASET}");
+    let table_sha = response_sha(&table_url, &fetch_text(&table_url)?)?;
+    let model_url = format!("https://huggingface.co/api/models/{SMOLVLA3_MODEL}");
+    let model_sha = response_sha(&model_url, &fetch_text(&model_url)?)?;
 
     let robot_license = fetch_text(&format!(
         "https://raw.githubusercontent.com/{SO_ARM100_REPO}/{so_arm100_sha}/LICENSE"
@@ -1877,6 +2161,15 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
     ))?;
     let arash_info = fetch_text(&format!(
         "https://huggingface.co/datasets/{ARASH_DATASET}/resolve/{arash_sha}/meta/info.json"
+    ))?;
+    let table_card = fetch_text(&format!(
+        "https://huggingface.co/datasets/{TABLE_DATASET}/resolve/{table_sha}/README.md"
+    ))?;
+    let table_info = fetch_text(&format!(
+        "https://huggingface.co/datasets/{TABLE_DATASET}/resolve/{table_sha}/meta/info.json"
+    ))?;
+    let model_card = fetch_text(&format!(
+        "https://huggingface.co/{SMOLVLA3_MODEL}/resolve/{model_sha}/README.md"
     ))?;
 
     write_pin(pins_dir, "so-arm100/LICENSE", &robot_license)?;
@@ -1902,6 +2195,9 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
         "so101-generalist-pretrain-v1/info.json",
         &arash_info,
     )?;
+    write_pin(pins_dir, "so101-table-cleanup/README.md", &table_card)?;
+    write_pin(pins_dir, "so101-table-cleanup/info.json", &table_info)?;
+    write_pin(pins_dir, "smolvla3/README.md", &model_card)?;
 
     let manifest = obj(vec![(
         "nodes",
@@ -1960,6 +2256,29 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
                 ("info_json", string_value("so101-generalist-pretrain-v1/info.json")),
             ]),
             obj(vec![
+                ("id", string_value("3")),
+                ("kind", string_value("Dataset")),
+                (
+                    "label",
+                    string_value("youliangtan/so101-table-cleanup dataset"),
+                ),
+                (
+                    "source_url",
+                    string_value(&format!(
+                        "https://huggingface.co/datasets/{TABLE_DATASET}"
+                    )),
+                ),
+                ("retrieved_at", string_value(retrieved_at)),
+                (
+                    "info_json_url",
+                    string_value(&format!(
+                        "https://huggingface.co/datasets/{TABLE_DATASET}/blob/{table_sha}/meta/info.json"
+                    )),
+                ),
+                ("card", string_value("so101-table-cleanup/README.md")),
+                ("info_json", string_value("so101-table-cleanup/info.json")),
+            ]),
+            obj(vec![
                 ("id", string_value(MENAGERIE_ASSET)),
                 ("kind", string_value("SimulationAsset")),
                 (
@@ -1979,6 +2298,26 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
                     "readme_url",
                     string_value(&format!(
                         "https://github.com/{MENAGERIE_REPO}/blob/{menagerie_sha}/{MENAGERIE_ASSET}/README.md"
+                    )),
+                ),
+            ]),
+            obj(vec![
+                ("id", string_value(SMOLVLA3_MODEL)),
+                ("kind", string_value("Model")),
+                (
+                    "label",
+                    string_value(&format!("{SMOLVLA3_MODEL} model")),
+                ),
+                (
+                    "source_url",
+                    string_value(&format!("https://huggingface.co/{SMOLVLA3_MODEL}")),
+                ),
+                ("retrieved_at", string_value(retrieved_at)),
+                ("card", string_value("smolvla3/README.md")),
+                (
+                    "card_url",
+                    string_value(&format!(
+                        "https://huggingface.co/{SMOLVLA3_MODEL}/blob/{model_sha}/README.md"
                     )),
                 ),
             ]),
@@ -4632,7 +4971,8 @@ mod tests {
              describes {ASSET_ID}  {ASSET_LABEL}\n    \
              asserting_source: {MENAGERIE_TREE_URL}\n  \
              uses      2  arash2060/so101-generalist-pretrain-v1 dataset\n    \
-             asserting_source: {DATASET2_INFO_URL}\n{}",
+             asserting_source: {DATASET2_INFO_URL}\n\
+             Models derived from datasets linked to SO-101: none\n{}",
             unresolved_conflicts_block()
         );
         assert_eq!(answer, expected);
@@ -4691,6 +5031,290 @@ mod tests {
         assert!(
             !std::path::Path::new(&dir).exists(),
             "a failing step must not leave the temp pins directory behind"
+        );
+    }
+
+    // ---- a Model derived from a pinned dataset (issue #45) ----
+
+    // The inline pins the model edge rules are tested on: one Robot, one
+    // Dataset whose repository a model card may cite, and one Model whose
+    // card is the test's argument. Synthetic bytes only, never committed.
+    const MODEL_PINS_MANIFEST: &str = r#"{
+  "nodes": [
+    {
+      "id": "SO-101",
+      "kind": "Robot",
+      "label": "SO-101 follower arm (synthetic)",
+      "source_url": "https://github.com/TheRobotStudio/SO-ARM100/tree/141aea7bcac2744d92998e30268c413202a56f96",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "license_file": "robot/LICENSE"
+    },
+    {
+      "id": "d1",
+      "kind": "Dataset",
+      "label": "youliangtan/so101-table-cleanup dataset (synthetic)",
+      "source_url": "https://huggingface.co/datasets/youliangtan/so101-table-cleanup",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "info_json_url": "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/0123456789abcdef0123456789abcdef01234567/meta/info.json",
+      "card": "d1/README.md",
+      "info_json": "d1/info.json"
+    },
+    {
+      "id": "m1",
+      "kind": "Model",
+      "label": "DozenDucc/smolvla3 model (synthetic)",
+      "source_url": "https://huggingface.co/DozenDucc/smolvla3",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "card": "m1/README.md",
+      "card_url": "https://huggingface.co/DozenDucc/smolvla3/blob/0123456789abcdef0123456789abcdef01234567/README.md"
+    }
+  ]
+}"#;
+
+    const MODEL_CARD_URL: &str =
+        "https://huggingface.co/DozenDucc/smolvla3/blob/0123456789abcdef0123456789abcdef01234567/README.md";
+    const MODEL_DATASET_INFO_URL: &str = "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/0123456789abcdef0123456789abcdef01234567/meta/info.json";
+
+    // The pinned files the manifest above names, except the model card,
+    // which each test supplies.
+    const APACHE_HEADER: &str = "Apache License\nVersion 2.0\n";
+    const MODEL_DATASET_CARD: &str = "\
+---
+license: apache-2.0
+---
+";
+    const MODEL_DATASET_INFO: &str =
+        "{\"codebase_version\": \"v3.0\", \"robot_type\": \"so101_follower\"}";
+
+    // The front matter forms a model card's `datasets` may take.
+    const CARD_DATASETS_STRING: &str = "\
+---
+license: apache-2.0
+datasets: youliangtan/so101-table-cleanup
+---
+";
+    const CARD_DATASETS_ID_LIST: &str = "\
+---
+license: apache-2.0
+datasets:
+  - id: youliangtan/so101-table-cleanup
+    config: default
+---
+";
+    const CARD_DATASETS_NAME_LIST: &str = "\
+---
+license: apache-2.0
+datasets:
+- youliangtan/so101-table-cleanup
+---
+";
+    const CARD_DATASETS_UNRELATED: &str = "\
+---
+license: apache-2.0
+datasets: someone/another-dataset
+---
+";
+    const CARD_NO_FRONT_MATTER: &str = "# smolvla3\n\nA pick policy.\n";
+
+    // The inline model pins rebuilt and parsed: the manifest above, its three
+    // pinned files, and the argument as the model's card. The guard removes
+    // the temp pins directory on every exit, so nothing leaks.
+    fn rebuilt_model_pins(tag: &str, card: &str) -> Json {
+        let dir = format!(
+            "{}/priora-model-pins-{}-{tag}",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        let _pins = TempDirGuard(dir.clone());
+        for sub in ["robot", "d1", "m1"] {
+            fs::create_dir_all(format!("{dir}/{sub}"))
+                .expect("the inline pins subdirectory should be creatable");
+        }
+        fs::write(format!("{dir}/robot/LICENSE"), APACHE_HEADER)
+            .expect("the pinned LICENSE should be writable");
+        fs::write(format!("{dir}/d1/README.md"), MODEL_DATASET_CARD)
+            .expect("the pinned dataset card should be writable");
+        fs::write(format!("{dir}/d1/info.json"), MODEL_DATASET_INFO)
+            .expect("the pinned info.json should be writable");
+        fs::write(format!("{dir}/m1/README.md"), card)
+            .expect("the pinned model card should be writable");
+        fs::write(format!("{dir}/manifest.json"), MODEL_PINS_MANIFEST)
+            .expect("the inline pins manifest should be writable");
+
+        let out = format!("{dir}/snapshot.json");
+        run(&args(&["rebuild", dir.as_str(), out.as_str()]))
+            .expect("the inline model pins should rebuild");
+        parsed_file(&out)
+    }
+
+    // The (from, to, asserting_source) triples of the `derived_from` edges a
+    // rebuilt snapshot asserts.
+    fn derived_from_edges(doc: &Json) -> Vec<(String, String, String)> {
+        doc.get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array")
+            .iter()
+            .filter(|edge| edge.get("relation").and_then(Json::as_str) == Some("derived_from"))
+            .map(|edge| {
+                (
+                    text(edge, "from", "edge").expect("from").to_owned(),
+                    text(edge, "to", "edge").expect("to").to_owned(),
+                    text(edge, "asserting_source", "edge")
+                        .expect("asserting_source")
+                        .to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_card_naming_a_pinned_dataset_as_a_string_asserts_derived_from() {
+        let doc = rebuilt_model_pins("string", CARD_DATASETS_STRING);
+        assert_eq!(
+            derived_from_edges(&doc),
+            vec![("m1".to_owned(), "d1".to_owned(), MODEL_CARD_URL.to_owned())],
+            "the string form must assert one derived_from edge to the manifest's dataset"
+        );
+    }
+
+    #[test]
+    fn a_card_naming_a_pinned_dataset_in_a_list_asserts_derived_from() {
+        // Both list shapes a Hugging Face card writes: a bare repository name
+        // per entry, and a mapping whose `id` field carries it.
+        for (tag, card) in [
+            ("name-list", CARD_DATASETS_NAME_LIST),
+            ("id-list", CARD_DATASETS_ID_LIST),
+        ] {
+            let doc = rebuilt_model_pins(tag, card);
+            assert_eq!(
+                derived_from_edges(&doc),
+                vec![("m1".to_owned(), "d1".to_owned(), MODEL_CARD_URL.to_owned())],
+                "the list form must assert one derived_from edge to the manifest's dataset"
+            );
+        }
+    }
+
+    #[test]
+    fn a_card_naming_an_unrelated_dataset_asserts_no_edge() {
+        let doc = rebuilt_model_pins("unrelated", CARD_DATASETS_UNRELATED);
+        assert!(
+            derived_from_edges(&doc).is_empty(),
+            "a name no manifest Dataset carries is not an assertion"
+        );
+    }
+
+    #[test]
+    fn a_card_without_front_matter_asserts_no_edge() {
+        let doc = rebuilt_model_pins("no-front-matter", CARD_NO_FRONT_MATTER);
+        assert!(
+            derived_from_edges(&doc).is_empty(),
+            "no front matter names no dataset, so no edge may be invented"
+        );
+    }
+
+    #[test]
+    fn a_rebuilt_model_node_carries_the_ontology_properties_and_conforms() {
+        let doc = rebuilt_model_pins("check", CARD_DATASETS_STRING);
+        // The Model node: the property names the other kinds use, each value
+        // from the manifest or the pinned card, and no other property.
+        let model = node_with_id(&doc, "m1");
+        assert_eq!(text(model, "kind", "node").expect("kind"), "Model");
+        assert_eq!(
+            text(model, "label", "node").expect("label"),
+            "DozenDucc/smolvla3 model (synthetic)"
+        );
+        assert_eq!(
+            text(model, "source_url", "node").expect("source_url"),
+            "https://huggingface.co/DozenDucc/smolvla3"
+        );
+        assert_eq!(
+            text(model, "retrieved_at", "node").expect("retrieved_at"),
+            RETRIEVED
+        );
+        assert_eq!(
+            text(model, "license", "node").expect("license"),
+            "apache-2.0"
+        );
+        let model = model
+            .as_obj()
+            .expect("the node should be an object")
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<&str>>();
+        assert_eq!(
+            model,
+            [
+                "id",
+                "label",
+                "kind",
+                "source_url",
+                "retrieved_at",
+                "license"
+            ],
+            "a Model node may carry no property the ontology does not model"
+        );
+
+        // The whole rebuilt snapshot, Model included, passes the committed
+        // check, and the dataset keeps its own `uses` edge.
+        let output = check_snapshot_texts(&serialize_snapshot(&doc))
+            .expect("a snapshot with a rebuilt Model should conform to the committed schema");
+        assert!(output.contains("OK"), "{output}");
+        assert!(output.contains("nodes: 3, edges: 2"), "{output}");
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array");
+        assert_eq!(edges.len(), 2, "only the uses and derived_from edges");
+    }
+
+    #[test]
+    fn ask_answers_the_models_derived_from_a_pinned_dataset() {
+        // End to end on the inline pins: the two-hop compiled intent runs on
+        // Relate, the fixed follow-up reads the `derived_from` edge's own
+        // source, and the answer prints the models section after the linked
+        // section and before the unresolved conflicts.
+        let doc = rebuilt_model_pins("ask", CARD_DATASETS_STRING);
+        let dir = format!(
+            "{}/priora-ask-{}-models",
+            std::env::temp_dir().display(),
+            std::process::id()
+        );
+        let _tables = TempDirGuard(dir.clone());
+        fs::create_dir_all(&dir).expect("the temp parquet directory should be creatable");
+        write_table(
+            &format!("{dir}/nodes.parquet"),
+            &nodes_table(&doc).expect("the nodes should tabulate"),
+        )
+        .expect("the nodes table should write");
+        write_table(
+            &format!("{dir}/edges.parquet"),
+            &edges_table(&doc).expect("the edges should tabulate"),
+        )
+        .expect("the edges table should write");
+        write_table(
+            &format!("{dir}/conflicts.parquet"),
+            &conflicts_table(&doc).expect("the conflicts should tabulate"),
+        )
+        .expect("the conflicts table should write");
+
+        let answer = run(&args(&["ask", dir.as_str()]))
+            .expect("ask on the inline model pins' Parquet should answer");
+        let expected = [
+            "Linked to SO-101 (Ontographia intents on Relate):",
+            "  uses      d1  youliangtan/so101-table-cleanup dataset (synthetic)",
+            &format!("    asserting_source: {MODEL_DATASET_INFO_URL}"),
+            "Models derived from datasets linked to SO-101:",
+            "  m1  DozenDucc/smolvla3 model (synthetic)",
+            "    derived_from: d1",
+            &format!("    asserting_source: {MODEL_CARD_URL}"),
+            "Unresolved conflicts:",
+            "  none",
+        ]
+        .join("\n")
+            + "\n";
+        assert_eq!(
+            answer, expected,
+            "the models section must name the model, the dataset, and the URL that asserts it"
         );
     }
 }
