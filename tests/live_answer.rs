@@ -54,6 +54,11 @@ const RECORDED_MODEL_ROWS: [(&str, &str, &str); 1] = [(
 // its README's asserting source must carry.
 const MODEL_BLOB_PREFIX: &str = "https://huggingface.co/DozenDucc/smolvla3/blob/";
 
+// The robot id the committed intents pin, which a dataset's `uses` row must
+// point at to put that dataset — and the models derived from it — in the
+// answer's scope.
+const SO101_ROBOT_ID: &str = "SO-101";
+
 // `priora ask fixtures/live`, with its exit asserted.
 fn ask_live() -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_priora"))
@@ -191,6 +196,28 @@ fn derived_from_edges() -> BTreeSet<(String, String, String)> {
     edges
 }
 
+// The dataset ids edges.parquet links to the SO-101 Robot with a `uses` row
+// (from = dataset id, to = the robot id), read from the same Parquet with the
+// same crate, so no dataset id is hard-coded here.
+fn so101_dataset_ids() -> BTreeSet<String> {
+    let path = format!("{MANIFEST_DIR}/fixtures/live/edges.parquet");
+    let file =
+        fs::File::open(&path).unwrap_or_else(|error| panic!("cannot open '{path}': {error}"));
+    let reader = SerializedFileReader::new(file)
+        .unwrap_or_else(|error| panic!("cannot read parquet '{path}': {error}"));
+    let mut ids = BTreeSet::new();
+    for row in RowIter::from_file_into(Box::new(reader)) {
+        let row = row.unwrap_or_else(|error| panic!("invalid parquet row in '{path}': {error}"));
+        if column(&row, "relation") != "uses" {
+            continue;
+        }
+        if column(&row, "to") == SO101_ROBOT_ID {
+            ids.insert(column(&row, "from").to_owned());
+        }
+    }
+    ids
+}
+
 /// `ask` on the recorded Parquet lists exactly the three links the real live
 /// fetch recorded, each with its asserting URL — and no `uses` row for the
 /// svla dataset node id "1", whose robot-type conflict stays unresolved.
@@ -241,19 +268,28 @@ fn ask_lists_exactly_the_recorded_model_rows() {
     );
 }
 
-/// Every `derived_from` edge the recording's edges.parquet asserts is
-/// answered with its own asserting source — a blob URL of the pinned model's
-/// README — and no answer row names an edge the Parquet does not carry, so
-/// no un-asserted derivation can print.
+/// Every `derived_from` edge the recording's edges.parquet asserts for a
+/// dataset linked to SO-101 is answered with its own asserting source — a
+/// blob URL of the pinned model's README — and no answer row names an edge
+/// the Parquet does not carry, so no un-asserted derivation can print. The
+/// equality is scoped to the datasets the same Parquet links to SO-101 with
+/// `uses` rows, because the models section answers only models whose
+/// dataset `uses` SO-101: a `derived_from` edge to any other dataset is
+/// correctly out of scope, and a later recording may add one without
+/// failing this test.
 #[test]
 fn ask_answers_every_derived_from_edge_and_only_asserted_ones() {
     let rows = model_rows(&ask_live());
-    let edges = derived_from_edges();
+    let so101 = so101_dataset_ids();
+    let scoped: BTreeSet<(String, String, String)> = derived_from_edges()
+        .into_iter()
+        .filter(|(_, dataset, _)| so101.contains(dataset))
+        .collect();
     assert_eq!(
-        rows, edges,
-        "the models section must answer exactly the derived_from rows edges.parquet asserts"
+        rows, scoped,
+        "the models section must answer exactly the derived_from rows edges.parquet asserts for datasets that use SO-101"
     );
-    for (_, _, source) in &edges {
+    for (_, _, source) in &scoped {
         assert!(
             source.starts_with(MODEL_BLOB_PREFIX) && source.ends_with("/README.md"),
             "a derived_from edge must be asserted by the pinned model's README blob URL, not '{source}'"

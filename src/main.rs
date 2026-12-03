@@ -602,12 +602,25 @@ fn names_so101(source_url: &str, label: &str) -> bool {
 }
 
 // The YAML front-matter block a Hugging Face card opens with: the text
-// between the leading `---` line and the next `---` line. A card without
-// such a block states nothing any rule below reads.
+// between a leading `---` line and the next line that is exactly `---`. A
+// leading byte-order mark before the opener is tolerated; a line that
+// merely starts with `---` — a markdown rule such as `----`, or `---`
+// with trailing text — is not a closer. A card with no such block states
+// nothing any rule below reads.
 fn front_matter(card: &str) -> Option<&str> {
-    let body = card.strip_prefix("---")?;
-    let end = body.find("\n---")?;
-    Some(&body[..end])
+    let card = card.strip_prefix('\u{FEFF}').unwrap_or(card);
+    let body = card.strip_prefix("---\n")?;
+    // The byte offset of every line start after the opener, until the
+    // first line that closes the block; no closer means no front matter.
+    let mut end = 0;
+    while end < body.len() {
+        let rest = &body[end..];
+        if rest.starts_with("---\n") || rest == "---" {
+            return Some(&body[..end]);
+        }
+        end += rest.find('\n').map_or(rest.len(), |newline| newline + 1);
+    }
+    None
 }
 
 // The value a front-matter line's key names, when the line is `key:` or
@@ -653,8 +666,9 @@ fn card_license(card: &str) -> Option<&str> {
 
 // The dataset repositories a model card's front-matter `datasets` names: the
 // one value on the `datasets:` line when it is a plain string, or every list
-// entry under it, each read as a bare repository name or an `id:` field's
-// value. A card with no front matter, or no `datasets` key, names none.
+// entry directly under it, each read as a bare repository name or an `id:`
+// field's value. A card with no front matter, or no `datasets` key, names
+// none.
 fn card_datasets(card: &str) -> Vec<&str> {
     let Some(block) = front_matter(card) else {
         return Vec::new();
@@ -672,18 +686,37 @@ fn card_datasets(card: &str) -> Vec<&str> {
         if let Some(name) = unquoted(value) {
             datasets.push(name);
         }
-        // List form: the entries under the key, until a line that is neither
-        // indented deeper than the key nor a list entry ends the block.
+        // List form: the entries directly under the key. The first list
+        // item fixes the list's own column — the key's or deeper — and only
+        // `- ` items at exactly that column are entries. An item at any
+        // other column is a nested sequence under a sibling field of an
+        // entry, and names no dataset. The next key at or below the key's
+        // own column ends the list.
         let indent = line.len() - line.trim_start().len();
+        let mut list_indent: Option<usize> = None;
         index += 1;
         while index < lines.len() {
             let entry = lines[index];
             let trimmed = entry.trim_start();
             let entry_indent = entry.len() - trimmed.len();
-            if entry_indent <= indent && !trimmed.starts_with('-') {
-                break;
+            if !trimmed.starts_with("- ") {
+                if entry_indent <= indent {
+                    break;
+                }
+                index += 1;
+                continue;
             }
+            let is_entry = match list_indent {
+                None => {
+                    list_indent = Some(entry_indent);
+                    true
+                }
+                Some(column) => entry_indent == column,
+            };
             index += 1;
+            if !is_entry {
+                continue;
+            }
             if let Some(name) = trimmed.strip_prefix("- ").and_then(dataset_entry) {
                 datasets.push(name);
             }
@@ -5114,7 +5147,57 @@ license: apache-2.0
 datasets: someone/another-dataset
 ---
 ";
+    // A `datasets` list whose entry carries a sibling field with a nested
+    // list of its own: the bullets under an entry's `configs:` are metadata
+    // about that entry, not further datasets, whatever name they carry.
+    const CARD_DATASETS_NESTED_LIST: &str = "\
+---
+license: apache-2.0
+datasets:
+  - id: someone/another-dataset
+    configs:
+      - youliangtan/so101-table-cleanup
+---
+";
+    const CARD_DATASETS_NESTED_LIST_SAME_COLUMN: &str = "\
+---
+license: apache-2.0
+datasets:
+- id: someone/another-dataset
+  configs:
+  - youliangtan/so101-table-cleanup
+---
+";
+    // A valid `id:` list whose entry carries a nested list naming an
+    // unrelated dataset: the entry still names the pinned one, once.
+    const CARD_DATASETS_ID_LIST_NESTED: &str = "\
+---
+license: apache-2.0
+datasets:
+  - id: youliangtan/so101-table-cleanup
+    configs:
+      - someone/another-dataset
+---
+";
     const CARD_NO_FRONT_MATTER: &str = "# smolvla3\n\nA pick policy.\n";
+
+    // Front-matter delimiters a real card may present without stating a
+    // block: a byte-order mark before the opener, and closers a markdown
+    // rule writes but YAML does not.
+    const CARD_BOM_STRING: &str =
+        "\u{FEFF}---\nlicense: apache-2.0\ndatasets: youliangtan/so101-table-cleanup\n---\n";
+    const CARD_RULE_CLOSER: &str = "\
+---
+license: apache-2.0
+datasets: youliangtan/so101-table-cleanup
+----
+";
+    const CARD_TEXT_CLOSER: &str = "\
+---
+license: apache-2.0
+datasets: youliangtan/so101-table-cleanup
+--- trailing text
+";
 
     // The inline model pins rebuilt and parsed: the manifest above, its three
     // pinned files, and the argument as the model's card. The guard removes
@@ -5204,12 +5287,70 @@ datasets: someone/another-dataset
     }
 
     #[test]
+    fn a_nested_list_under_a_sibling_key_asserts_no_edge() {
+        // A `configs:` bullet list under a `datasets` entry is metadata
+        // about that entry: the pinned dataset it names is not a second
+        // dataset the card cites, in either list shape.
+        for (tag, card) in [
+            ("nested", CARD_DATASETS_NESTED_LIST),
+            ("nested-same-column", CARD_DATASETS_NESTED_LIST_SAME_COLUMN),
+        ] {
+            let doc = rebuilt_model_pins(tag, card);
+            assert!(
+                derived_from_edges(&doc).is_empty(),
+                "a nested list under a sibling key of a datasets entry may not assert the edge its name implies"
+            );
+        }
+    }
+
+    #[test]
+    fn a_nested_list_neither_hides_nor_duplicates_the_entry_edge() {
+        // The valid `id:` list form still asserts its one edge when the
+        // entry also carries a nested list: the entry counts once, and the
+        // nested bullets count not at all.
+        let doc = rebuilt_model_pins("id-list-nested", CARD_DATASETS_ID_LIST_NESTED);
+        assert_eq!(
+            derived_from_edges(&doc),
+            vec![("m1".to_owned(), "d1".to_owned(), MODEL_CARD_URL.to_owned())],
+            "the entry's own id must assert exactly one derived_from edge, nested bullets neither added nor removed"
+        );
+    }
+
+    #[test]
     fn a_card_without_front_matter_asserts_no_edge() {
         let doc = rebuilt_model_pins("no-front-matter", CARD_NO_FRONT_MATTER);
         assert!(
             derived_from_edges(&doc).is_empty(),
             "no front matter names no dataset, so no edge may be invented"
         );
+    }
+
+    #[test]
+    fn a_card_with_a_leading_bom_asserts_derived_from() {
+        // A byte-order mark before the opener is an exporter's artifact,
+        // not a statement: the block behind it still counts.
+        let doc = rebuilt_model_pins("bom", CARD_BOM_STRING);
+        assert_eq!(
+            derived_from_edges(&doc),
+            vec![("m1".to_owned(), "d1".to_owned(), MODEL_CARD_URL.to_owned())],
+            "a card whose front matter sits behind a byte-order mark still asserts its edge"
+        );
+    }
+
+    #[test]
+    fn a_card_without_an_exact_front_matter_closer_asserts_no_edge() {
+        // A markdown rule, or `---` with trailing text, opens no block's
+        // end: nothing between them is front matter.
+        for (tag, card) in [
+            ("rule-closer", CARD_RULE_CLOSER),
+            ("text-closer", CARD_TEXT_CLOSER),
+        ] {
+            let doc = rebuilt_model_pins(tag, card);
+            assert!(
+                derived_from_edges(&doc).is_empty(),
+                "a closer that is not exactly --- delimits no front matter, so no edge may be invented"
+            );
+        }
     }
 
     #[test]
