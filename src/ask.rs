@@ -1,0 +1,415 @@
+use std::collections::BTreeMap;
+use std::fs;
+
+use relate::{Database, Value};
+
+use crate::parquet::{read_table, row_text, TableRow};
+use crate::traverse::cypher_ident;
+
+// ---- ask: the committed intents answered on the Parquet tables ----
+//
+// `ask` is the no-network half of `live`: it reads a Parquet directory's
+// three tables, loads nodes and edges into an in-memory Relate graph the
+// same way `traverse` loads a snapshot (parameter-bound CREATE per node and
+// per edge, `cypher_ident` for labels and relationship types), compiles the
+// committed intents under intents/ against the committed ontology with
+// Ontographia, executes the parameter-bound Cypher on Relate — one query
+// per intent, each row already carrying the asserting source of the edge
+// it arrived on — and prints each linked id with the relation that reaches
+// it and the URL that asserts it, then the models derived from those
+// datasets with the dataset and the URL asserting each derivation, then
+// the unresolved conflicts. Neo4j is never used.
+
+// The committed intents, executed in this order. Each starts on the linked
+// class and traverses out toward the Robot, filtering the robot by its `id`
+// property, which the ontology models for exactly this: the first two take
+// one step (Dataset -> Robot, SimulationAsset -> Robot); the third takes two
+// (Model -> Dataset -> Robot) and is answered in its own section.
+pub(crate) const INTENTS: [&str; 3] = [
+    "datasets_using_robot",
+    "sim_assets_describing_robot",
+    "models_derived_from_robot_datasets",
+];
+
+// The relation the models section answers: a Model's `derived_from` edge to a
+// Dataset, asserted by the model card that names it.
+const DERIVED_FROM: &str = "derived_from";
+
+// One committed intent compiled in-process: the fixed query text and its
+// bound params, the relation its first traverse step names (which printed
+// section its rows answer), the robot id its `id` filter pins, and — for
+// the two-hop intent — the returned column carrying the id of the Dataset
+// its first step ends at. The asserting source itself travels inside the
+// compiled query: the first traverse step binds its relationship as `link`
+// and the RETURN closes with `link.asserting_source AS source`, which
+// Ontographia v0.1.11 checks against the relationship property the
+// ontology declares, so each returned row already carries the URL that
+// asserts the edge it arrived on.
+pub(crate) struct CompiledIntent {
+    relation: String,
+    robot_id: String,
+    dataset: Option<usize>,
+    pub(crate) query: String,
+    params: BTreeMap<String, Value>,
+}
+
+// A compiled parameter as a Relate value: the committed intents bind only
+// strings, and anything else is refused rather than silently dropped.
+fn relate_value(value: &serde_json::Value) -> Result<Value, String> {
+    match value {
+        serde_json::Value::String(text) => Ok(Value::String(text.as_str().into())),
+        serde_json::Value::Bool(flag) => Ok(Value::Bool(*flag)),
+        serde_json::Value::Number(number) => {
+            if let Some(int) = number.as_i64() {
+                Ok(Value::Int(int))
+            } else {
+                number.as_f64().map(Value::Float).ok_or_else(|| {
+                    format!("error: the compiled intents bind no value like '{number}'")
+                })
+            }
+        }
+        other => Err(format!(
+            "error: the compiled intents bind no structured value like '{other}'"
+        )),
+    }
+}
+
+// Compile the committed intents in-process against the committed ontology.
+// The intents and the ontology are committed with the repository, resolved
+// relative to the manifest directory so the command runs from anywhere.
+pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
+    let ontology_path = format!(
+        "{}/ontology/lineage.native.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
+        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let engine = ontographia_core::engine::Engine::new(ontology);
+    INTENTS
+        .iter()
+        .map(|name| {
+            let path = format!("{}/intents/{name}.json", env!("CARGO_MANIFEST_DIR"));
+            let raw = fs::read_to_string(&path)
+                .map_err(|error| format!("error: cannot read intent '{path}': {error}"))?;
+            let intent: serde_json::Value = serde_json::from_str(&raw)
+                .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
+            // The intents' shape is fixed: a chain of traverse steps out from
+            // the start class toward the Robot, the first binding its
+            // relationship as `link` so its rows can return that edge's
+            // asserting_source, and one `id` filter on the Robot pinning the
+            // robot. The relation the first step names picks the printed
+            // section; the two-hop intent also returns the Dataset id that
+            // step ends at, which the models section prints.
+            let traverse = intent
+                .get("traverse")
+                .and_then(serde_json::Value::as_array)
+                .filter(|steps| !steps.is_empty())
+                .ok_or_else(|| format!("error: intent '{path}' names no traverse step"))?;
+            let relation = traverse
+                .first()
+                .and_then(|step| step.get("relationship"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("error: intent '{path}' names no traverse relationship"))?
+                .to_owned();
+            let link_alias = traverse
+                .first()
+                .and_then(|step| step.get("alias"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "error: intent '{path}' names no alias for its first traverse step's relationship"
+                    )
+                })?
+                .to_owned();
+            let filter = intent
+                .get("filter")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|filters| {
+                    filters.iter().find(|filter| {
+                        filter.get("property").and_then(serde_json::Value::as_str) == Some("id")
+                    })
+                })
+                .ok_or_else(|| format!("error: intent '{path}' has no robot 'id' filter"))?;
+            let robot_id = filter
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("error: intent '{path}' pins no robot id string"))?
+                .to_owned();
+            // The `id` filter must sit on the class the chain ends at — the
+            // Robot — so the pinned robot id is what the headings print.
+            let filter_alias = filter
+                .get("alias")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!("error: intent '{path}' names no alias on its robot 'id' filter")
+                })?;
+            let last_alias = traverse
+                .last()
+                .and_then(|step| step.get("to"))
+                .and_then(|to| to.get("alias"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "error: intent '{path}' names no alias for its last traverse step's target"
+                    )
+                })?;
+            if filter_alias != last_alias {
+                return Err(format!(
+                    "error: intent '{path}' filters '{filter_alias}', not the '{last_alias}' its traverse ends at"
+                ));
+            }
+            // The last return column must read the bound relationship's
+            // asserting_source, so the row's last value is the edge's own
+            // asserting URL.
+            let returns = intent
+                .get("return")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| format!("error: intent '{path}' names no return columns"))?;
+            let source = returns
+                .last()
+                .ok_or_else(|| format!("error: intent '{path}' names no return columns"))?;
+            if source.get("alias").and_then(serde_json::Value::as_str) != Some(link_alias.as_str())
+                || source.get("property").and_then(serde_json::Value::as_str)
+                    != Some("asserting_source")
+            {
+                return Err(format!(
+                    "error: intent '{path}' does not return its first traverse step's asserting_source last"
+                ));
+            }
+            // The dataset column the two-hop intent returns: the id of the
+            // class its first step ends at. None when the intent returns no
+            // such column — the one-step intents end at the filtered robot.
+            let to_alias = traverse
+                .first()
+                .and_then(|step| step.get("to"))
+                .and_then(|to| to.get("alias"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "error: intent '{path}' names no alias for its first traverse step's target"
+                    )
+                })?
+                .to_owned();
+            let dataset = returns.iter().position(|column| {
+                column.get("alias").and_then(serde_json::Value::as_str) == Some(to_alias.as_str())
+                    && column.get("property").and_then(serde_json::Value::as_str) == Some("id")
+            });
+            if relation == DERIVED_FROM && dataset.is_none() {
+                return Err(format!(
+                    "error: intent '{path}' returns no id for the '{to_alias}' its first traverse step ends at"
+                ));
+            }
+            let emitted = engine
+                .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
+                .map_err(|error| format!("error: cannot compile intent '{path}': {error}"))?;
+            let params = emitted
+                .params
+                .iter()
+                .map(|(name, value)| relate_value(value).map(|value| (name.clone(), value)))
+                .collect::<Result<BTreeMap<String, Value>, String>>()?;
+            Ok(CompiledIntent {
+                relation,
+                robot_id,
+                dataset,
+                query: emitted.query,
+                params,
+            })
+        })
+        .collect()
+}
+
+// The conflicts table rendered in the `render_conflicts` style: one block
+// per (conflict_id, subject) in sorted order, one claim line per table row,
+// only the unresolved ones — so no claim the fetch recorded is lost.
+fn render_unresolved_conflicts(rows: &[TableRow]) -> Result<String, String> {
+    let mut blocks: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("conflict row {}", index + 1);
+        let conflict_id = row_text(row, "conflict_id", &name)?;
+        let subject = row_text(row, "subject", &name)?;
+        let status = row_text(row, "status", &name)?;
+        let claim_value = row_text(row, "claim_value", &name)?;
+        let claim_source = row_text(row, "claim_source_url", &name)?;
+        if status != "unresolved" {
+            continue;
+        }
+        blocks
+            .entry((conflict_id.to_owned(), subject.to_owned()))
+            .or_default()
+            .push((claim_value.to_owned(), claim_source.to_owned()));
+    }
+    if blocks.is_empty() {
+        return Ok("Unresolved conflicts:\n  none\n".to_owned());
+    }
+    let mut out = String::from("Unresolved conflicts:\n");
+    for ((conflict_id, subject), claims) in blocks {
+        out.push_str(&format!("  [{conflict_id}] {subject}\n"));
+        out.push_str("    status: unresolved\n");
+        let mut claims = claims;
+        claims.sort();
+        for (value, source) in claims {
+            out.push_str(&format!("    claim: {value}\n      source_url: {source}\n"));
+        }
+    }
+    Ok(out)
+}
+
+// `ask`: answer the committed intents on one Parquet directory, no network.
+pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
+    let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
+    let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
+    let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
+
+    let db = Database::open(":memory:")
+        .map_err(|error| format!("error: cannot open the in-memory graph: {error}"))?;
+    let mut conn = db
+        .connect()
+        .map_err(|error| format!("error: cannot connect to the in-memory graph: {error}"))?;
+
+    // Load nodes: one CREATE per node, the kind as the label, the row's
+    // columns as the node's properties — `id` included, since the ontology
+    // models it and the intents filter on it. All values as the one `$props`
+    // parameter, so table data never enters the Cypher text.
+    for (index, row) in nodes.iter().enumerate() {
+        let name = match row.iter().find(|(key, _)| key == "id") {
+            Some((_, Some(id))) => format!("node '{id}'"),
+            _ => format!("node #{}", index + 1),
+        };
+        let id = row_text(row, "id", &name)?;
+        let mut props = BTreeMap::from([("id".to_owned(), Value::String(id.into()))]);
+        let mut kind = None;
+        for (column, value) in row {
+            if column == "id" {
+                continue;
+            }
+            match (column.as_str(), value) {
+                ("kind", Some(kind_value)) => kind = Some(kind_value.clone()),
+                (_, Some(text)) => {
+                    props.insert(column.clone(), Value::String(text.as_str().into()));
+                }
+                (_, None) => {}
+            }
+        }
+        let query = match &kind {
+            Some(kind) => format!("CREATE (n:{} $props)", cypher_ident(kind)),
+            None => "CREATE (n $props)".to_owned(),
+        };
+        let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
+        conn.query_with_params(&query, params)
+            .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
+    }
+
+    // Load edges: one MATCH+CREATE per edge, on the nodes' `id` properties;
+    // an edge whose endpoints do not exist matches nothing, like `traverse`.
+    for (index, row) in edges.iter().enumerate() {
+        let name = format!("edge {}", index + 1);
+        let from = row_text(row, "from", &name)?;
+        let to = row_text(row, "to", &name)?;
+        let relation = row_text(row, "relation", &name)?;
+        let source = row_text(row, "asserting_source", &name)?;
+        let query = format!(
+            "MATCH (a {{id: $from}}), (b {{id: $to}}) \
+             CREATE (a)-[:{} {{asserting_source: $src}}]->(b)",
+            cypher_ident(relation)
+        );
+        let params = BTreeMap::from([
+            ("from".to_owned(), Value::String(from.into())),
+            ("to".to_owned(), Value::String(to.into())),
+            ("src".to_owned(), Value::String(source.into())),
+        ]);
+        conn.query_with_params(&query, params)
+            .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
+    }
+
+    // Execute the compiled intents once; each returned row already carries
+    // the asserting source of the edge it arrived on.
+    let intents = compile_intents()?;
+    let robot_id = intents
+        .first()
+        .map(|intent| intent.robot_id.clone())
+        .ok_or("error: no committed intents to answer")?;
+    if intents.iter().any(|intent| intent.robot_id != robot_id) {
+        return Err(format!(
+            "error: the committed intents pin different robot ids than '{robot_id}'"
+        ));
+    }
+    let mut links: Vec<(String, String, String, String)> = Vec::new();
+    let mut models: Vec<(String, String, String, String)> = Vec::new();
+    for intent in &intents {
+        let returned = conn
+            .query_with_params(&intent.query, intent.params.clone())
+            .map_err(|error| format!("error: the intent query failed: {error}"))?;
+        for row in &returned.rows {
+            // Column order is fixed by each intent's RETURN clause: the
+            // linked id and label, then — for the two-hop intent — the
+            // dataset, then the asserting source last.
+            let id = row.first().and_then(Value::as_string).unwrap_or("");
+            let label = row.get(1).and_then(Value::as_string).unwrap_or("");
+            let source = row.last().and_then(Value::as_string).unwrap_or("");
+            if intent.relation == DERIVED_FROM {
+                let dataset = intent
+                    .dataset
+                    .and_then(|index| row.get(index))
+                    .and_then(Value::as_string)
+                    .unwrap_or("");
+                models.push((
+                    id.to_owned(),
+                    label.to_owned(),
+                    dataset.to_owned(),
+                    source.to_owned(),
+                ));
+            } else {
+                links.push((
+                    intent.relation.clone(),
+                    id.to_owned(),
+                    label.to_owned(),
+                    source.to_owned(),
+                ));
+            }
+        }
+    }
+    links.sort_by(|a, b| (&a.0, &a.1, &a.3).cmp(&(&b.0, &b.1, &b.3)));
+    models.sort_by(|a, b| (&a.0, &a.2, &a.3).cmp(&(&b.0, &b.2, &b.3)));
+
+    let mut out = String::new();
+    if links.is_empty() {
+        out.push_str(&format!(
+            "Linked to {robot_id} (Ontographia intents on Relate): none\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "Linked to {robot_id} (Ontographia intents on Relate):\n"
+        ));
+        for (relation, id, label, source) in &links {
+            if label.is_empty() {
+                out.push_str(&format!("  {relation:<9} {id}\n"));
+            } else {
+                out.push_str(&format!("  {relation:<9} {id}  {label}\n"));
+            }
+            out.push_str(&format!("    asserting_source: {source}\n"));
+        }
+    }
+
+    // The models the same intents answer one hop further out: each Model's
+    // `derived_from` edge, the Dataset it points at, and the URL asserting it.
+    if models.is_empty() {
+        out.push_str(&format!(
+            "Models derived from datasets linked to {robot_id}: none\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "Models derived from datasets linked to {robot_id}:\n"
+        ));
+        for (model, label, dataset, source) in &models {
+            if label.is_empty() {
+                out.push_str(&format!("  {model}\n"));
+            } else {
+                out.push_str(&format!("  {model}  {label}\n"));
+            }
+            out.push_str(&format!("    derived_from: {dataset}\n"));
+            out.push_str(&format!("    asserting_source: {source}\n"));
+        }
+    }
+    out.push_str(&render_unresolved_conflicts(&conflicts)?);
+    Ok(out)
+}

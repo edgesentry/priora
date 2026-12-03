@@ -1,11 +1,18 @@
-//! Unit tests for the pure helpers in `src/main.rs` that no test named
-//! before issue #33: `utf8_width`, `json_string`, `write_json` (both
-//! directly and through `serialize_snapshot`), `render_value`,
-//! `cypher_ident`, `first_label`, `datatype_violation`, `looks_like_datetime`,
-//! and `read_schema`. Each helper gets at least one valid case and one
-//! boundary or invalid case.
+//! Unit tests for the pure helpers that no test named before issue #33:
+//! `utf8_width`, `json_string`, `write_json` (both directly and through
+//! `serialize_snapshot`), `render_value`, `cypher_ident`, `first_label`,
+//! `datatype_violation`, `looks_like_datetime`, and `read_schema`. Each
+//! helper gets at least one valid case and one boundary or invalid case.
 
-use super::*;
+use std::fs;
+
+use relate::{Database, Value};
+
+use crate::json::{json_string, serialize_snapshot, utf8_width, write_json, Json, Parser};
+use crate::live::{civil_from_days, hex_sha, iso_from_unix_secs};
+use crate::render::render_value;
+use crate::schema::{datatype_violation, looks_like_datetime, read_schema};
+use crate::traverse::{cypher_ident, first_label};
 
 fn str_value(value: &str) -> Json {
     Json::Str(value.to_owned())
