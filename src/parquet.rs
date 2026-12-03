@@ -1,0 +1,279 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::sync::Arc;
+
+use parquet::basic::Compression;
+use parquet::data_type::{ByteArray, ByteArrayType};
+use parquet::file::properties::WriterProperties;
+use parquet::file::reader::SerializedFileReader;
+use parquet::file::writer::SerializedFileWriter;
+use parquet::record::reader::RowIter;
+use parquet::record::Field;
+use parquet::schema::parser::parse_message_type;
+
+use crate::json::{text, Json};
+
+// ---- parquet: priora's three tables ----
+//
+// `live` writes what it fetched as three flat Parquet tables and `ask` reads
+// them back: nodes (id, kind, and every property column the nodes carry, all
+// nullable strings), edges (from, to, relation, asserting_source), and
+// conflicts (one row per claim: conflict_id, subject, status, claim_value,
+// claim_source_url, so no claim is lost). Rows are sorted before writing and
+// the writer adds no clock, so the same fetched data writes the same bytes.
+
+// One table as columns of nullable strings: every column carries one value
+// per row, in the fixed column order the caller chose.
+pub(crate) struct Table {
+    columns: Vec<(String, Vec<Option<String>>)>,
+}
+
+// One Parquet row as read back: column name to nullable string value, in
+// file column order.
+pub(crate) type TableRow = Vec<(String, Option<String>)>;
+
+// The value a table row's column carries, or an error naming the row: a
+// missing column or a null cell never reaches the graph or the answer.
+pub(crate) fn row_text<'a>(
+    row: &'a [(String, Option<String>)],
+    column: &str,
+    name: &str,
+) -> Result<&'a str, String> {
+    row.iter()
+        .find(|(key, _)| key == column)
+        .and_then(|(_, value)| value.as_deref())
+        .ok_or_else(|| format!("error: {name} is missing a '{column}' string"))
+}
+
+// The snapshot's nodes as a table: id and kind first, then every other
+// property the nodes carry as one sorted column, rows sorted by id. Only
+// string properties are carried, which is all the rebuild ever writes.
+pub(crate) fn nodes_table(doc: &Json) -> Result<Table, String> {
+    let nodes = doc
+        .get("nodes")
+        .and_then(Json::as_arr)
+        .ok_or("error: the snapshot is missing a 'nodes' array")?;
+    let mut rows: Vec<(String, Option<String>, BTreeMap<String, String>)> = Vec::new();
+    for (index, node) in nodes.iter().enumerate() {
+        let name = match node.get("id").and_then(Json::as_str) {
+            Some(id) => format!("node '{id}'"),
+            None => format!("node #{}", index + 1),
+        };
+        let id = text(node, "id", &name)?.to_owned();
+        let kind = node.get("kind").and_then(Json::as_str).map(str::to_owned);
+        let mut props = BTreeMap::new();
+        if let Some(entries) = node.as_obj() {
+            for (key, value) in entries {
+                if key == "id" || key == "kind" {
+                    continue;
+                }
+                match value {
+                    Json::Str(value) => {
+                        props.insert(key.clone(), value.clone());
+                    }
+                    _ => {
+                        return Err(format!(
+                            "error: {name} has a non-string property '{key}', which the Parquet tables do not carry"
+                        ))
+                    }
+                }
+            }
+        }
+        rows.push((id, kind, props));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut names: Vec<String> = rows
+        .iter()
+        .flat_map(|(_, _, props)| props.keys().cloned())
+        .collect();
+    names.sort();
+    names.dedup();
+
+    let mut columns = vec![
+        (
+            "id".to_owned(),
+            rows.iter().map(|(id, _, _)| Some(id.clone())).collect(),
+        ),
+        (
+            "kind".to_owned(),
+            rows.iter().map(|(_, kind, _)| kind.clone()).collect(),
+        ),
+    ];
+    for name in &names {
+        columns.push((
+            name.clone(),
+            rows.iter()
+                .map(|(_, _, props)| props.get(name).cloned())
+                .collect(),
+        ));
+    }
+    Ok(Table { columns })
+}
+
+// The snapshot's edges as a table, rows sorted by from, to, relation, and
+// asserting_source.
+pub(crate) fn edges_table(doc: &Json) -> Result<Table, String> {
+    let edges = doc
+        .get("edges")
+        .and_then(Json::as_arr)
+        .ok_or("error: the snapshot is missing an 'edges' array")?;
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    for (index, edge) in edges.iter().enumerate() {
+        let name = format!("edge {}", index + 1);
+        rows.push([
+            text(edge, "from", &name)?.to_owned(),
+            text(edge, "to", &name)?.to_owned(),
+            text(edge, "relation", &name)?.to_owned(),
+            text(edge, "asserting_source", &name)?.to_owned(),
+        ]);
+    }
+    rows.sort();
+    let columns = ["from", "to", "relation", "asserting_source"]
+        .into_iter()
+        .enumerate()
+        .map(|(position, name)| {
+            (
+                name.to_owned(),
+                rows.iter().map(|row| Some(row[position].clone())).collect(),
+            )
+        })
+        .collect();
+    Ok(Table { columns })
+}
+
+// The snapshot's conflicts as a table with one row per claim, sorted by
+// conflict_id, subject, claim_value, claim_source_url.
+pub(crate) fn conflicts_table(doc: &Json) -> Result<Table, String> {
+    let conflicts = doc
+        .get("conflicts")
+        .and_then(Json::as_arr)
+        .ok_or("error: the snapshot is missing a 'conflicts' array")?;
+    let mut rows: Vec<[String; 5]> = Vec::new();
+    for (index, conflict) in conflicts.iter().enumerate() {
+        let name = format!("conflict {}", index + 1);
+        let conflict_id = text(conflict, "id", &name)?.to_owned();
+        let subject = text(conflict, "subject", &name)?.to_owned();
+        let status = text(conflict, "status", &name)?.to_owned();
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .ok_or_else(|| format!("error: {name} is missing a 'claims' array"))?;
+        for (claim_index, claim) in claims.iter().enumerate() {
+            let claim_name = format!("claim {} of {name}", claim_index + 1);
+            rows.push([
+                conflict_id.clone(),
+                subject.clone(),
+                status.clone(),
+                text(claim, "value", &claim_name)?.to_owned(),
+                text(claim, "source_url", &claim_name)?.to_owned(),
+            ]);
+        }
+    }
+    rows.sort();
+    let columns = [
+        "conflict_id",
+        "subject",
+        "status",
+        "claim_value",
+        "claim_source_url",
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(position, name)| {
+        (
+            name.to_owned(),
+            rows.iter().map(|row| Some(row[position].clone())).collect(),
+        )
+    })
+    .collect();
+    Ok(Table { columns })
+}
+
+// Write one table as a Parquet file: every column an optional UTF-8 string,
+// uncompressed, one row group, no clock. The same table always writes the
+// same bytes.
+pub(crate) fn write_table(path: &str, table: &Table) -> Result<(), String> {
+    let rows = table
+        .columns
+        .first()
+        .map(|(_, values)| values.len())
+        .unwrap_or(0);
+    let fields: Vec<String> = table
+        .columns
+        .iter()
+        .map(|(name, _)| format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"))
+        .collect();
+    let schema = parse_message_type(&format!("message priora {{ {}}}", fields.join(" ")))
+        .map_err(|error| format!("error: invalid Parquet schema for '{path}': {error}"))?;
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let file = fs::File::create(path)
+        .map_err(|error| format!("error: cannot create parquet '{path}': {error}"))?;
+    let mut writer = SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props))
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    let mut group = writer
+        .next_row_group()
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    for (name, values) in &table.columns {
+        let mut column = group
+            .next_column()
+            .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?
+            .ok_or_else(|| format!("error: cannot write column '{name}' of '{path}'"))?;
+        let mut batch: Vec<ByteArray> = Vec::with_capacity(rows);
+        let mut levels: Vec<i16> = Vec::with_capacity(rows);
+        for value in values {
+            match value {
+                Some(value) => {
+                    batch.push(ByteArray::from(value.as_str()));
+                    levels.push(1);
+                }
+                None => levels.push(0),
+            }
+        }
+        column
+            .typed::<ByteArrayType>()
+            .write_batch(&batch, Some(&levels), None)
+            .map_err(|error| format!("error: cannot write column '{name}' of '{path}': {error}"))?;
+        column
+            .close()
+            .map_err(|error| format!("error: cannot write column '{name}' of '{path}': {error}"))?;
+    }
+    group
+        .close()
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    writer
+        .close()
+        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    Ok(())
+}
+
+// Read one Parquet file back into rows of nullable strings, in file column
+// order: the mirror of write_table.
+pub(crate) fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
+    let reader = SerializedFileReader::new(file)
+        .map_err(|error| format!("error: invalid parquet '{path}': {error}"))?;
+    let mut rows = Vec::new();
+    for row in RowIter::from_file_into(Box::new(reader)) {
+        let row =
+            row.map_err(|error| format!("error: invalid parquet row in '{path}': {error}"))?;
+        let mut out = Vec::new();
+        for (name, field) in row.get_column_iter() {
+            let value = match field {
+                Field::Str(text) => Some(text.clone()),
+                Field::Null => None,
+                other => {
+                    return Err(format!(
+                        "error: parquet '{path}' column '{name}' must be a string or null, not {other:?}"
+                    ))
+                }
+            };
+            out.push((name.clone(), value));
+        }
+        rows.push(out);
+    }
+    Ok(rows)
+}

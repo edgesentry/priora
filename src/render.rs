@@ -1,0 +1,117 @@
+use std::fs;
+
+use crate::json::{serialize_snapshot, text, Json, Parser};
+
+pub(crate) fn render_value(value: &Json) -> String {
+    match value {
+        Json::Null => "null".to_owned(),
+        Json::Bool(true) => "true".to_owned(),
+        Json::Bool(false) => "false".to_owned(),
+        Json::Num(number) => number.clone(),
+        Json::Str(text) => text.clone(),
+        Json::Arr(items) => {
+            let parts: Vec<String> = items.iter().map(render_value).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        Json::Obj(entries) => {
+            let parts: Vec<String> = entries
+                .iter()
+                .map(|(key, value)| format!("{key}: {}", render_value(value)))
+                .collect();
+            format!("{{{}}}", parts.join(", "))
+        }
+    }
+}
+
+fn render(doc: &Json) -> Result<String, String> {
+    let mut out = String::new();
+
+    let nodes = doc
+        .get("nodes")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing a 'nodes' array")?;
+    out.push_str("Nodes:\n");
+    for node in nodes {
+        let id = text(node, "id", "node")?;
+        let label = text(node, "label", "node")?;
+        out.push_str(&format!("  [{id}] {label}\n"));
+        // The header line shows id and label; every other key is printed in fixture order.
+        if let Json::Obj(entries) = node {
+            for (key, value) in entries {
+                if key == "id" || key == "label" {
+                    continue;
+                }
+                out.push_str(&format!("    {key}: {}\n", render_value(value)));
+            }
+        }
+    }
+
+    let edges = doc
+        .get("edges")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing an 'edges' array")?;
+    out.push_str("Edges:\n");
+    for edge in edges {
+        let from = text(edge, "from", "edge")?;
+        let to = text(edge, "to", "edge")?;
+        let relation = text(edge, "relation", "edge")?;
+        let asserting = text(edge, "asserting_source", "edge")?;
+        out.push_str(&format!("  [{from}] --{relation}--> [{to}]\n"));
+        out.push_str(&format!("    asserting_source: {asserting}\n"));
+    }
+
+    out.push_str(&render_conflicts(doc)?);
+    Ok(out)
+}
+
+// The conflicts block, printed verbatim by both `list` and `traverse`, so a
+// walk answer never differs from a listing in how unresolved conflicts read.
+pub(crate) fn render_conflicts(doc: &Json) -> Result<String, String> {
+    let conflicts = doc
+        .get("conflicts")
+        .and_then(Json::as_arr)
+        .ok_or("fixture is missing a 'conflicts' array")?;
+    let mut out = String::new();
+    out.push_str("Conflicts:\n");
+    for conflict in conflicts {
+        let id = text(conflict, "id", "conflict")?;
+        let subject = text(conflict, "subject", "conflict")?;
+        let status = text(conflict, "status", "conflict")?;
+        out.push_str(&format!("  [{id}] {subject}\n"));
+        out.push_str(&format!("    status: {status}\n"));
+        let claims = conflict
+            .get("claims")
+            .and_then(Json::as_arr)
+            .ok_or("conflict is missing a 'claims' array")?;
+        for claim in claims {
+            let value = text(claim, "value", "claim")?;
+            let source = text(claim, "source_url", "claim")?;
+            out.push_str(&format!("    claim: {value}\n"));
+            out.push_str(&format!("      source_url: {source}\n"));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn list_snapshot(path: &str) -> Result<String, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("error: cannot read fixture '{path}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid fixture '{path}': {error}"))?;
+    render(&doc)
+}
+
+// `emit` reads a snapshot, parses it once, and writes the serializer's bytes
+// back out. It adds nothing, so two runs on the same input write equal files.
+pub(crate) fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> {
+    let raw = fs::read_to_string(input_path)
+        .map_err(|error| format!("error: cannot read snapshot '{input_path}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid snapshot '{input_path}': {error}"))?;
+    let out = serialize_snapshot(&doc);
+    fs::write(output_path, out)
+        .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
+    Ok(String::new())
+}

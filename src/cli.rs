@@ -1,0 +1,109 @@
+use crate::ask::ask_parquet_dir;
+use crate::live::live_fetch_and_answer;
+use crate::rebuild::rebuild_snapshot;
+use crate::render::{emit_snapshot, list_snapshot};
+use crate::schema::check_snapshot;
+use crate::traverse::traverse_snapshot;
+
+pub(crate) const USAGE: &str = "\
+priora (provisional CLI name; product name undecided)
+
+Usage: priora [OPTIONS]
+       priora list <SNAPSHOT.json>
+       priora check <SNAPSHOT.json> <SCHEMA.json>
+       priora emit <IN.json> <OUT.json>
+       priora rebuild <PINS_DIR> <OUT.json>
+       priora traverse <SNAPSHOT.json> <ROBOT_ID>
+       priora live <OUT_DIR>
+       priora ask <PARQUET_DIR>
+
+Commands:
+  list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
+  check <SNAPSHOT.json> <SCHEMA.json>   Fail unless the snapshot conforms to the schema (exit 2)
+  emit <IN.json> <OUT.json>              Write the snapshot JSON back out, byte-identical on every run
+  rebuild <PINS_DIR> <OUT.json>          Rebuild the snapshot from a local pins directory,
+                                        with no network, byte-identical on every run
+  traverse <SNAPSHOT.json> <ROBOT_ID>   List the SimulationAsset/Dataset/Model nodes linked to a
+                                        robot id, each connecting edge's asserting_source, and the
+                                        unresolved conflicts, on the in-memory Relate engine
+  live <OUT_DIR>                        Fetch metadata only, live and unauthenticated, from the
+                                        pinned public sources, write OUT_DIR's three Parquet tables,
+                                        then print the answer `ask` prints on them
+  ask <PARQUET_DIR>                     No network: load the directory's three Parquet tables into
+                                        the in-memory Relate engine, answer the committed
+                                        Ontographia intents, and print each link's asserting
+                                        source and the unresolved conflicts
+
+Options:
+  -h, --help     Print usage and exit
+  -V, --version  Print version and exit
+";
+
+pub(crate) fn run(args: &[String]) -> Result<String, String> {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        return Ok(USAGE.to_owned());
+    }
+    if args.iter().any(|arg| arg == "-V" || arg == "--version") {
+        return Ok(format!("priora {}\n", env!("CARGO_PKG_VERSION")));
+    }
+    match args.first().map(String::as_str) {
+        None => Ok(USAGE.to_owned()),
+        Some("list") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'list' needs exactly one local fixture path\n\n{USAGE}"
+                ));
+            }
+            list_snapshot(&args[1])
+        }
+        Some("check") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'check' needs exactly two local paths: a snapshot JSON and a schema JSON\n\n{USAGE}"
+                ));
+            }
+            check_snapshot(&args[1], &args[2])
+        }
+        Some("emit") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'emit' needs exactly two local paths: an input snapshot JSON and an output snapshot JSON\n\n{USAGE}"
+                ));
+            }
+            emit_snapshot(&args[1], &args[2])
+        }
+        Some("rebuild") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'rebuild' needs exactly two arguments: a local pins directory and an output snapshot JSON\n\n{USAGE}"
+                ));
+            }
+            rebuild_snapshot(&args[1], &args[2])
+        }
+        Some("traverse") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'traverse' needs exactly two arguments: a local snapshot JSON and a robot id\n\n{USAGE}"
+                ));
+            }
+            traverse_snapshot(&args[1], &args[2])
+        }
+        Some("live") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'live' needs exactly one argument: an output directory\n\n{USAGE}"
+                ));
+            }
+            live_fetch_and_answer(&args[1])
+        }
+        Some("ask") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'ask' needs exactly one argument: a Parquet directory\n\n{USAGE}"
+                ));
+            }
+            ask_parquet_dir(&args[1])
+        }
+        Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
+    }
+}

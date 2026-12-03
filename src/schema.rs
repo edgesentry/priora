@@ -1,0 +1,374 @@
+use std::fs;
+
+use crate::json::{Json, Parser};
+
+// Snapshot envelope keys; everything else must be an ontology property or a violation.
+const SNAPSHOT_TOP_LEVEL_KEYS: [&str; 3] = ["nodes", "edges", "conflicts"];
+const NODE_ENVELOPE_KEYS: [&str; 2] = ["id", "kind"];
+const EDGE_ENVELOPE_KEYS: [&str; 4] = ["from", "to", "relation", "asserting_source"];
+
+// Only the schema.json parts the checker reads: each label's allowed properties
+// (name -> datatype) and each relationship's from/to classes. Ontographia emits
+// no `required` field, so a missing property never fails the check.
+pub(crate) struct ClassSchema {
+    properties: Vec<(String, String)>,
+}
+
+pub(crate) struct LineageSchema {
+    labels: Vec<(String, ClassSchema)>,
+    relationships: Vec<(String, Option<String>, Option<String>)>,
+}
+
+impl ClassSchema {
+    pub(crate) fn datatype(&self, property: &str) -> Option<&str> {
+        self.properties
+            .iter()
+            .find(|(name, _)| name.as_str() == property)
+            .map(|(_, datatype)| datatype.as_str())
+    }
+}
+
+impl LineageSchema {
+    pub(crate) fn class(&self, kind: &str) -> Option<&ClassSchema> {
+        self.labels
+            .iter()
+            .find(|(name, _)| name.as_str() == kind)
+            .map(|(_, class)| class)
+    }
+
+    pub(crate) fn relationship(&self, name: &str) -> Option<(Option<&str>, Option<&str>)> {
+        self.relationships
+            .iter()
+            .find(|(rel, _, _)| rel.as_str() == name)
+            .map(|(_, from, to)| (from.as_deref(), to.as_deref()))
+    }
+}
+
+pub(crate) fn read_schema(doc: &Json) -> Result<LineageSchema, String> {
+    let labels = doc
+        .get("labels")
+        .and_then(Json::as_obj)
+        .ok_or("error: schema is missing a 'labels' object")?;
+
+    let mut schema = LineageSchema {
+        labels: Vec::new(),
+        relationships: Vec::new(),
+    };
+    for (name, body) in labels {
+        let mut properties = Vec::new();
+        if let Some(entries) = body.get("properties").and_then(Json::as_obj) {
+            for (property, datatype) in entries {
+                if let Some(datatype) = datatype.as_str() {
+                    properties.push((property.clone(), datatype.to_owned()));
+                }
+            }
+        }
+        schema
+            .labels
+            .push((name.clone(), ClassSchema { properties }));
+    }
+
+    let relationships = doc
+        .get("relationship_types")
+        .and_then(Json::as_obj)
+        .ok_or("error: schema is missing a 'relationship_types' object")?;
+    for (name, body) in relationships {
+        let from = body
+            .get("from_class")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
+        let to = body
+            .get("to_class")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
+        schema.relationships.push((name.clone(), from, to));
+    }
+
+    Ok(schema)
+}
+
+// Datatype rules: string/iri/datetime/date need a JSON string, iri must start with
+// http:// or https://, datetime must look like YYYY-MM-DDTHH:MM:SS with a Z or a
+// numeric offset, and integer/float/boolean need the matching JSON types.
+// Datatypes the checker does not model never fail.
+pub(crate) fn datatype_violation(value: &Json, datatype: &str) -> Option<&'static str> {
+    match datatype {
+        "string" | "date" => match value {
+            Json::Str(_) => None,
+            _ => Some("must be a string"),
+        },
+        "iri" => match value {
+            Json::Str(url) if url.starts_with("http://") || url.starts_with("https://") => None,
+            _ => Some("must be an iri string starting with http:// or https://"),
+        },
+        "datetime" => match value {
+            Json::Str(text) if looks_like_datetime(text) => None,
+            _ => Some("must be a datetime string like YYYY-MM-DDTHH:MM:SSZ"),
+        },
+        "integer" => match value {
+            Json::Num(number)
+                if !number.contains('.') && !number.contains('e') && !number.contains('E') =>
+            {
+                None
+            }
+            _ => Some("must be an integer"),
+        },
+        "float" => match value {
+            Json::Num(_) => None,
+            _ => Some("must be a number"),
+        },
+        "boolean" => match value {
+            Json::Bool(_) => None,
+            _ => Some("must be a boolean"),
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn looks_like_datetime(text: &str) -> bool {
+    fn digits(bytes: &[u8]) -> bool {
+        !bytes.is_empty() && bytes.iter().all(u8::is_ascii_digit)
+    }
+
+    let bytes = text.as_bytes();
+    if bytes.len() < 20 {
+        return false;
+    }
+    let head = &bytes[..19];
+    let shape = digits(&head[0..4])
+        && head[4] == b'-'
+        && digits(&head[5..7])
+        && head[7] == b'-'
+        && digits(&head[8..10])
+        && head[10] == b'T'
+        && digits(&head[11..13])
+        && head[13] == b':'
+        && digits(&head[14..16])
+        && head[16] == b':'
+        && digits(&head[17..19]);
+    if !shape {
+        return false;
+    }
+
+    // Trailing 'Z' or a numeric offset like +09:00, +0900, or +09.
+    match bytes[19] {
+        b'Z' => bytes.len() == 20,
+        b'+' | b'-' => {
+            let rest = &bytes[20..];
+            match rest.len() {
+                2 | 4 => digits(rest),
+                5 => digits(&rest[0..2]) && rest[2] == b':' && digits(&rest[3..5]),
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn conformance_violations(doc: &Json, schema: &LineageSchema) -> Vec<String> {
+    let mut violations = Vec::new();
+
+    let Json::Obj(entries) = doc else {
+        return vec!["snapshot must be a JSON object".to_owned()];
+    };
+    for (key, value) in entries {
+        if !SNAPSHOT_TOP_LEVEL_KEYS.contains(&key.as_str()) {
+            violations.push(format!("unknown top-level key '{key}'"));
+        } else if !matches!(value, Json::Arr(_)) {
+            violations.push(format!("top-level '{key}' must be an array"));
+        }
+    }
+
+    // Node ids and kinds in fixture order, for edge endpoint checks.
+    let mut nodes: Vec<(String, Option<String>)> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    if let Some(items) = doc.get("nodes").and_then(Json::as_arr) {
+        for (index, node) in items.iter().enumerate() {
+            check_node(node, index, schema, &mut seen, &mut nodes, &mut violations);
+        }
+    }
+
+    if let Some(items) = doc.get("edges").and_then(Json::as_arr) {
+        for (index, edge) in items.iter().enumerate() {
+            check_edge(edge, index, schema, &nodes, &mut violations);
+        }
+    }
+
+    violations
+}
+
+fn check_node(
+    node: &Json,
+    index: usize,
+    schema: &LineageSchema,
+    seen: &mut Vec<String>,
+    nodes: &mut Vec<(String, Option<String>)>,
+    violations: &mut Vec<String>,
+) {
+    let id = node.get("id").and_then(Json::as_str);
+    let name = match id {
+        Some(id) => format!("node '{id}'"),
+        None => format!("node #{}", index + 1),
+    };
+
+    let mut node_id: Option<String> = None;
+    match node.get("id") {
+        None => violations.push(format!("{name}: missing 'id'")),
+        Some(Json::Str(id)) => {
+            if seen.iter().any(|seen| seen.as_str() == id) {
+                violations.push(format!("{name}: duplicate id '{id}'"));
+            } else {
+                seen.push(id.to_owned());
+            }
+            node_id = Some(id.to_owned());
+        }
+        Some(_) => violations.push(format!("{name}: 'id' must be a string")),
+    }
+
+    let kind = match node.get("kind") {
+        None => {
+            violations.push(format!("{name}: missing 'kind'"));
+            None
+        }
+        Some(Json::Str(kind)) => Some(kind),
+        Some(_) => {
+            violations.push(format!("{name}: 'kind' must be a string"));
+            None
+        }
+    };
+    if let Some(id) = node_id {
+        nodes.push((id, kind.map(|kind| kind.to_owned())));
+    }
+
+    let Some(kind) = kind else { return };
+    let Some(class) = schema.class(kind) else {
+        violations.push(format!("{name}: unknown kind '{kind}'"));
+        return;
+    };
+    if let Json::Obj(entries) = node {
+        for (key, value) in entries {
+            if NODE_ENVELOPE_KEYS.contains(&key.as_str()) {
+                continue;
+            }
+            match class.datatype(key) {
+                None => violations.push(format!("{name}: unknown property '{key}'")),
+                Some(datatype) => {
+                    if let Some(rule) = datatype_violation(value, datatype) {
+                        violations.push(format!("{name}: property '{key}' {rule}"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_edge(
+    edge: &Json,
+    index: usize,
+    schema: &LineageSchema,
+    nodes: &[(String, Option<String>)],
+    violations: &mut Vec<String>,
+) {
+    let name = format!("edge {}", index + 1);
+    let from = edge_text(edge, "from", &name, violations);
+    let to = edge_text(edge, "to", &name, violations);
+    let relation = edge_text(edge, "relation", &name, violations);
+
+    if let Json::Obj(entries) = edge {
+        for (key, _) in entries {
+            if !EDGE_ENVELOPE_KEYS.contains(&key.as_str()) {
+                violations.push(format!("{name}: unknown key '{key}'"));
+            }
+        }
+    }
+
+    let Some(relation) = relation else { return };
+    let Some((from_class, to_class)) = schema.relationship(relation) else {
+        violations.push(format!("{name}: unknown relation '{relation}'"));
+        return;
+    };
+    check_endpoint(from, "from", from_class, &name, nodes, violations);
+    check_endpoint(to, "to", to_class, &name, nodes, violations);
+}
+
+fn edge_text<'a>(
+    edge: &'a Json,
+    key: &str,
+    name: &str,
+    violations: &mut Vec<String>,
+) -> Option<&'a str> {
+    match edge.get(key) {
+        None => {
+            violations.push(format!("{name}: missing '{key}'"));
+            None
+        }
+        Some(Json::Str(value)) => Some(value),
+        Some(_) => {
+            violations.push(format!("{name}: '{key}' must be a string"));
+            None
+        }
+    }
+}
+
+fn check_endpoint(
+    id: Option<&str>,
+    side: &str,
+    expected: Option<&str>,
+    name: &str,
+    nodes: &[(String, Option<String>)],
+    violations: &mut Vec<String>,
+) {
+    let Some(id) = id else { return };
+    let Some(node) = nodes.iter().find(|(node_id, _)| node_id.as_str() == id) else {
+        violations.push(format!("{name}: '{side}' endpoint '{id}' not found"));
+        return;
+    };
+    if let (Some(expected), Some(kind)) = (expected, node.1.as_deref()) {
+        if kind != expected {
+            violations.push(format!(
+                "{name}: '{side}' endpoint '{id}' has kind '{kind}', expected '{expected}'"
+            ));
+        }
+    }
+}
+
+pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String> {
+    let doc = Parser::new(snapshot)
+        .parse()
+        .map_err(|error| format!("error: invalid snapshot JSON: {error}"))?;
+    let schema_doc = Parser::new(schema)
+        .parse()
+        .map_err(|error| format!("error: invalid schema JSON: {error}"))?;
+    let lineage = read_schema(&schema_doc)?;
+    let violations = conformance_violations(&doc, &lineage);
+    if violations.is_empty() {
+        let nodes = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .map(|nodes| nodes.len())
+            .unwrap_or(0);
+        let edges = doc
+            .get("edges")
+            .and_then(Json::as_arr)
+            .map(|edges| edges.len())
+            .unwrap_or(0);
+        return Ok(format!(
+            "OK: snapshot conforms to schema (nodes: {nodes}, edges: {edges})\n"
+        ));
+    }
+    let mut message = String::from("error: snapshot does not conform to schema\n");
+    for violation in &violations {
+        message.push_str("  ");
+        message.push_str(violation);
+        message.push('\n');
+    }
+    Err(message)
+}
+
+pub(crate) fn check_snapshot(snapshot_path: &str, schema_path: &str) -> Result<String, String> {
+    let snapshot = fs::read_to_string(snapshot_path)
+        .map_err(|error| format!("error: cannot read snapshot '{snapshot_path}': {error}"))?;
+    let schema = fs::read_to_string(schema_path)
+        .map_err(|error| format!("error: cannot read schema '{schema_path}': {error}"))?;
+    check_texts(&snapshot, &schema)
+}
