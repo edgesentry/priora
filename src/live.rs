@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fs;
 use std::process::Command;
 
@@ -40,9 +41,29 @@ pub(crate) const PINNED_REPOSITORY_IDS: [&str; 6] = [
     SMOLVLA3_MODEL,
 ];
 
-// Fetch one URL to text: unauthenticated curl with a fixed argument vector
-// (no shell, no token read or sent), 30 seconds and 5 MB caps.
+// The substitute transport a test may install: one call per URL, the
+// same contract `fetch_text` itself keeps.
+type HookedFetch = Box<dyn Fn(&str) -> Result<String, String>>;
+
+// The installed substitute, held per thread — a thread-local, never a
+// process-global — so a hook can never leak into another test: the guard
+// a test binds below restores the curl default when it drops.
+thread_local! {
+    static HOOKED_FETCH: RefCell<Option<HookedFetch>> = const { RefCell::new(None) };
+}
+
+// Fetch one URL to text: the installed hook when a test has installed
+// one — canned bodies only, no network — else the default transport,
+// unauthenticated curl with a fixed argument vector (no shell, no token
+// read or sent), 30 seconds and 5 MB caps. Production `live` and
+// `live-search` always curl, with the same flags as before.
 pub(crate) fn fetch_text(url: &str) -> Result<String, String> {
+    if let Some(result) = HOOKED_FETCH.with(|hook| {
+        let hook = hook.borrow();
+        hook.as_ref().map(|fetch| fetch(url))
+    }) {
+        return result;
+    }
     let output = Command::new("curl")
         .arg("-fsSL")
         .arg("--max-time")
@@ -64,6 +85,35 @@ pub(crate) fn fetch_text(url: &str) -> Result<String, String> {
     }
     String::from_utf8(output.stdout)
         .map_err(|_| format!("error: '{url}' returned bytes that are not UTF-8"))
+}
+
+// Install this thread's substitute transport and return the guard whose
+// drop restores the curl default: a test records every URL its run
+// fetched and serves canned bodies offline, and no later run — and no
+// other test, on any thread — keeps the hook.
+#[cfg(test)]
+pub(crate) struct FetchHookGuard;
+
+#[cfg(test)]
+impl Drop for FetchHookGuard {
+    fn drop(&mut self) {
+        HOOKED_FETCH.with(|hook| *hook.borrow_mut() = None);
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn install_fetch_hook(
+    fetch: impl Fn(&str) -> Result<String, String> + 'static,
+) -> FetchHookGuard {
+    HOOKED_FETCH.with(|hook| *hook.borrow_mut() = Some(Box::new(fetch)));
+    FetchHookGuard
+}
+
+// Whether this thread still carries a substitute transport: the
+// request-count test reads it to prove a dropped guard kept none.
+#[cfg(test)]
+pub(crate) fn fetch_hook_installed() -> bool {
+    HOOKED_FETCH.with(|hook| hook.borrow().is_some())
 }
 
 // A 40-hex commit sha, or an error naming where it came from: the URLs the

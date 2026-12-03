@@ -301,12 +301,14 @@ fn disputed_node<'a>(
 }
 
 // Load the recorded conflicts into the graph: one Conflict node per
-// recorded (id, subject) group, and — only when the disputed node is found
-// and its own name names SO-101 — the dispute relationship from the
-// conflict to that node, carrying as its asserting_source the URL of the
-// claim that disagrees. Nothing here records a new claim, resolves a
-// conflict, or hides one: every conflict stays in the table and prints in
-// the conflicts section, whatever this edge does.
+// recorded (id, subject) group, and — only when the disputed node is
+// found, under the rule that admitted it (a SimulationAsset was admitted
+// by README evidence, a Dataset by its own SO-101 name, in either
+// spelling) — the dispute relationship from the conflict to that node,
+// carrying as its asserting_source the URL of the claim that disagrees.
+// Nothing here records a new claim, resolves a conflict, or hides one:
+// every conflict stays in the table and prints in the conflicts section,
+// whatever this edge does.
 fn load_conflicts(
     conn: &mut Connection,
     nodes: &[TableRow],
@@ -337,14 +339,20 @@ fn load_conflicts(
         let Some((node, kind)) = disputed_node(nodes, group) else {
             continue;
         };
-        // The question is about nodes whose own name names SO-101, so the
-        // dispute edge is drawn only to such a node — the same rule the
-        // conflict recording itself uses for datasets.
+        // The dispute edge follows the rule that admitted the disputed
+        // node: a SimulationAsset entered the graph only because its
+        // README named SO-101 — evidence no Parquet table carries, and a
+        // spelling its own URL and label need not repeat — so a conflict
+        // group identifying one always gets the edge; a Dataset is
+        // reached through its own name, which must name SO-101 in either
+        // spelling, the same rule the conflict recording itself uses.
         let label = column(node, "label").unwrap_or("");
         let source_url = column(node, "source_url").unwrap_or("");
-        if !names_so101(source_url, label) {
-            continue;
-        }
+        let relationship = match kind {
+            "SimulationAsset" => "disputes_asset",
+            "Dataset" if names_so101(source_url, label) => "disputes_dataset",
+            _ => continue,
+        };
         // The URL of the claim that disagrees: the last claim whose
         // source_url is not the disputed node's own source_url — the
         // robot_type claim of a dataset-robot-type conflict — or the last
@@ -358,11 +366,6 @@ fn load_conflicts(
             .or_else(|| group.claims.last().map(|(_, claim)| claim.clone()));
         let Some(source) = source else {
             continue;
-        };
-        let relationship = match kind {
-            "Dataset" => "disputes_dataset",
-            "SimulationAsset" => "disputes_asset",
-            _ => continue,
         };
         let id = column(node, "id").unwrap_or("");
         let query = format!(

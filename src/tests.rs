@@ -1,4 +1,7 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
+use std::rc::Rc;
 
 use relate::Value;
 
@@ -6,17 +9,20 @@ use crate::ask::{compile_intents, INTENTS};
 use crate::ask_search::{compile_unlinked_intents, UNLINKED_INTENTS};
 use crate::cli::{run, USAGE};
 use crate::json::{serialize_snapshot, text, Json, Parser};
-use crate::live::{pins_manifest, TempDirGuard, PINNED_REPOSITORY_IDS};
+use crate::live::{
+    fetch_hook_installed, install_fetch_hook, pins_manifest, TempDirGuard, PINNED_REPOSITORY_IDS,
+};
 use crate::parquet::{
     conflicts_table, edges_table, nodes_table, read_table, row_text, write_table,
 };
-use crate::rebuild::rebuild_document;
+use crate::rebuild::{names_so101, rebuild_document};
 use crate::schema::check_texts;
 use crate::search::{
     asset_admission, dataset_pins, github_repositories_search_url, github_repository_entries,
-    hf_dataset_entries, hf_datasets_search_url, load_committed_search, load_search_definition,
-    render_notes, repo_pins, safe_repository_id, Admission, FetchOutcome, FetchedDataset,
-    FetchedRepo, SearchNote, GITHUB_REPOSITORIES_CEILING, HUGGINGFACE_DATASETS_CEILING,
+    hf_dataset_entries, hf_datasets_search_url, live_search_fetch_and_answer,
+    load_committed_search, load_search_definition, render_notes, repo_pins, safe_repository_id,
+    Admission, FetchOutcome, FetchedDataset, FetchedRepo, SearchNote, GITHUB_REPOSITORIES_CEILING,
+    GITHUB_REST_REQUESTS_CEILING, HUGGINGFACE_DATASETS_CEILING,
 };
 use crate::traverse::node_params;
 
@@ -3640,5 +3646,633 @@ fn live_search_refuses_to_write_into_fixtures_before_any_fetch() {
     assert!(
         !std::path::Path::new("fixtures/live-search-guard").exists(),
         "the refused run must leave no directory behind"
+    );
+}
+
+// ---- the #57 follow-up: offline request budgets and dispute-edge rules ----
+
+// The recorded shas the offline fetch-path test pins the six sources'
+// revisions at, so the URLs one full-cap run issues are exactly the ones
+// the real run does. The five files the committed pins carry are served
+// as those committed bytes; the table-cleanup card and info.json and the
+// smolvla3 card the committed pins do not carry are the synthetic
+// constants the model-edge tests already use.
+const OFFLINE_ROBOT_SHA: &str = "141aea7bcac2744d92998e30268c413202a56f96";
+const OFFLINE_MENAGERIE_SHA: &str = "79a68d43c43bf2a2b281495be4c0fe7759506db2";
+const OFFLINE_SVLA_SHA: &str = "f641879e22172be7e8161d5e6c1503c2d2feb657";
+const OFFLINE_ARASH_SHA: &str = "d9fd943b692b8c10ad07017377f65162a9d3d661";
+const OFFLINE_TABLE_SHA: &str = "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707";
+const OFFLINE_MODEL_SHA: &str = "cf30e8f10940fcc0dd63c40b0fa15db21f878b91";
+
+// One committed pin file, read as the canned body the offline transport
+// serves for the URL that pin's own source states.
+fn committed_pin(relative: &str) -> String {
+    fs::read_to_string(format!(
+        "{}/fixtures/pins/{relative}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap_or_else(|error| panic!("committed pin '{relative}' should be readable: {error}"))
+}
+
+// The dataset search listing the committed search's request gets: the
+// first two entries are duplicates of sources `live` already fetches —
+// kept out rather than fetched again — followed by ten fresh public
+// ungated datasets, so the run takes its full cap of ten after skipping
+// the duplicates.
+fn offline_hf_listing() -> String {
+    let mut entries = vec![
+        r#"{"id": "lerobot/svla_so101_pickplace", "private": false, "gated": false}"#.to_owned(),
+        r#"{"id": "arash2060/so101-generalist-pretrain-v1", "private": false, "gated": false}"#
+            .to_owned(),
+    ];
+    for index in 1..=10 {
+        entries.push(format!(
+            r#"{{"id": "someone/so101-d{index:02}", "private": false, "gated": false}}"#
+        ));
+    }
+    format!("[\n  {}\n]", entries.join(",\n  "))
+}
+
+// The repository search listing the committed search's request gets: two
+// pinned duplicates first, then three fresh repositories, so the run
+// takes its full cap of three after skipping them. The listing carries
+// more items than the request's own per_page: the fetch loop's cap is
+// what the run must hold to, and this is the body that takes it fully.
+fn offline_github_listing() -> String {
+    r#"{"items": [
+  {"full_name": "TheRobotStudio/SO-ARM100"},
+  {"full_name": "google-deepmind/mujoco_menagerie"},
+  {"full_name": "someone/so101-urdf-a"},
+  {"full_name": "someone/so101-urdf-b"},
+  {"full_name": "someone/so101-urdf-c"}
+]}"#
+    .to_owned()
+}
+
+// Every URL one full-cap run fetches, with the body the real run would
+// read: the six pinned sources at their recorded shas, then the search
+// half's two listings and its ten datasets' and three repositories'
+// files. A URL the run fetches that this map does not carry fails the
+// fake transport, so the run can never fall through to curl.
+fn offline_fetch_bodies() -> BTreeMap<String, String> {
+    let mut bodies: BTreeMap<String, String> = BTreeMap::new();
+    let mut serve = |url: &str, body: String| {
+        bodies.insert(url.to_owned(), body);
+    };
+
+    // The six pinned sources: two GitHub revision requests, four
+    // Hugging Face ones, the robot's LICENSE, the Menagerie asset's two
+    // files, the three datasets' cards and info.jsons, and the model
+    // card — the same kinds of files the committed pins hold.
+    serve(
+        "https://api.github.com/repos/TheRobotStudio/SO-ARM100/commits/HEAD",
+        format!("{{\"sha\": \"{OFFLINE_ROBOT_SHA}\"}}"),
+    );
+    serve(
+        "https://api.github.com/repos/google-deepmind/mujoco_menagerie/commits?path=robotstudio_so101&per_page=1",
+        format!("[{{\"sha\": \"{OFFLINE_MENAGERIE_SHA}\"}}]"),
+    );
+    serve(
+        "https://huggingface.co/api/datasets/lerobot/svla_so101_pickplace",
+        format!("{{\"sha\": \"{OFFLINE_SVLA_SHA}\"}}"),
+    );
+    serve(
+        "https://huggingface.co/api/datasets/arash2060/so101-generalist-pretrain-v1",
+        format!("{{\"sha\": \"{OFFLINE_ARASH_SHA}\"}}"),
+    );
+    serve(
+        "https://huggingface.co/api/datasets/youliangtan/so101-table-cleanup",
+        format!("{{\"sha\": \"{OFFLINE_TABLE_SHA}\"}}"),
+    );
+    serve(
+        "https://huggingface.co/api/models/DozenDucc/smolvla3",
+        format!("{{\"sha\": \"{OFFLINE_MODEL_SHA}\"}}"),
+    );
+    serve(
+        &format!(
+            "https://raw.githubusercontent.com/TheRobotStudio/SO-ARM100/{OFFLINE_ROBOT_SHA}/LICENSE"
+        ),
+        committed_pin("so-arm100/LICENSE"),
+    );
+    serve(
+        &format!(
+            "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/{OFFLINE_MENAGERIE_SHA}/robotstudio_so101/README.md"
+        ),
+        committed_pin("robotstudio_so101/README.md"),
+    );
+    serve(
+        &format!(
+            "https://raw.githubusercontent.com/google-deepmind/mujoco_menagerie/{OFFLINE_MENAGERIE_SHA}/robotstudio_so101/LICENSE"
+        ),
+        committed_pin("robotstudio_so101/LICENSE"),
+    );
+    serve(
+        &format!(
+            "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/resolve/{OFFLINE_SVLA_SHA}/README.md"
+        ),
+        committed_pin("svla_so101_pickplace/README.md"),
+    );
+    serve(
+        &format!(
+            "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/resolve/{OFFLINE_SVLA_SHA}/meta/info.json"
+        ),
+        committed_pin("svla_so101_pickplace/info.json"),
+    );
+    serve(
+        &format!(
+            "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/resolve/{OFFLINE_ARASH_SHA}/README.md"
+        ),
+        committed_pin("so101-generalist-pretrain-v1/README.md"),
+    );
+    serve(
+        &format!(
+            "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/resolve/{OFFLINE_ARASH_SHA}/meta/info.json"
+        ),
+        committed_pin("so101-generalist-pretrain-v1/info.json"),
+    );
+    serve(
+        &format!(
+            "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/resolve/{OFFLINE_TABLE_SHA}/README.md"
+        ),
+        MODEL_DATASET_CARD.to_owned(),
+    );
+    serve(
+        &format!(
+            "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/resolve/{OFFLINE_TABLE_SHA}/meta/info.json"
+        ),
+        MODEL_DATASET_INFO.to_owned(),
+    );
+    serve(
+        &format!("https://huggingface.co/DozenDucc/smolvla3/resolve/{OFFLINE_MODEL_SHA}/README.md"),
+        CARD_DATASETS_STRING.to_owned(),
+    );
+
+    // The search half: the two listing requests, then each fresh
+    // dataset's revision, card, and info.json — a plain card and an
+    // info.json that declares no robot_type, so no rule asserts anything
+    // for them — and each fresh repository's revision, README, and
+    // LICENSE.
+    let definition = load_committed_search().expect("the committed search should load");
+    serve(&hf_datasets_search_url(&definition), offline_hf_listing());
+    serve(
+        &github_repositories_search_url(&definition),
+        offline_github_listing(),
+    );
+    for index in 1..=10 {
+        let repo = format!("someone/so101-d{index:02}");
+        serve(
+            &format!("https://huggingface.co/api/datasets/{repo}"),
+            format!("{{\"sha\": \"{WIDENED_DATASET_SHA}\"}}"),
+        );
+        serve(
+            &format!(
+                "https://huggingface.co/datasets/{repo}/resolve/{WIDENED_DATASET_SHA}/README.md"
+            ),
+            MODEL_DATASET_CARD.to_owned(),
+        );
+        serve(
+            &format!(
+                "https://huggingface.co/datasets/{repo}/resolve/{WIDENED_DATASET_SHA}/meta/info.json"
+            ),
+            "{\"codebase_version\": \"v3.0\"}".to_owned(),
+        );
+    }
+    for repo in [
+        "someone/so101-urdf-a",
+        "someone/so101-urdf-b",
+        "someone/so101-urdf-c",
+    ] {
+        serve(
+            &format!("https://api.github.com/repos/{repo}/commits/HEAD"),
+            format!("{{\"sha\": \"{WIDENED_ASSET_SHA}\"}}"),
+        );
+        serve(
+            &format!("https://raw.githubusercontent.com/{repo}/{WIDENED_ASSET_SHA}/README.md"),
+            WIDENED_ASSET_README.to_owned(),
+        );
+        serve(
+            &format!("https://raw.githubusercontent.com/{repo}/{WIDENED_ASSET_SHA}/LICENSE"),
+            APACHE_HEADER.to_owned(),
+        );
+    }
+    bodies
+}
+
+// The fake transport: every URL recorded, every body served out of the
+// canned map, and any URL the map does not carry an error — never curl.
+fn offline_transport(
+    bodies: BTreeMap<String, String>,
+    log: Rc<RefCell<Vec<String>>>,
+) -> impl Fn(&str) -> Result<String, String> {
+    move |url| {
+        log.borrow_mut().push(url.to_owned());
+        bodies.get(url).cloned().ok_or_else(|| {
+            format!("error: the offline transport serves no canned body for '{url}'")
+        })
+    }
+}
+
+// The host of an https URL: between the scheme and the first '/'.
+fn url_host(url: &str) -> &str {
+    let rest = url.strip_prefix("https://").unwrap_or(url);
+    &rest[..rest.find('/').unwrap_or(rest.len())]
+}
+
+#[test]
+fn a_full_cap_offline_live_search_stays_within_the_documented_request_budget() {
+    // The whole live-search fetch path — the six pinned sources, the ten
+    // datasets and three repositories a full-cap search takes, the
+    // rebuild, the tables, and the answer — against a fake transport that
+    // records every URL and serves canned bodies. No network: a URL the
+    // canned bodies do not carry fails the run instead of reaching curl.
+    let out_dir = format!(
+        "{}/priora-live-search-offline-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _out = TempDirGuard(out_dir.clone());
+
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let guard = install_fetch_hook(offline_transport(offline_fetch_bodies(), recorded.clone()));
+    let answer = live_search_fetch_and_answer(&out_dir)
+        .expect("the offline full-cap live-search run should answer");
+    let first_run: Vec<String> = recorded.borrow().clone();
+
+    // The answer proves the fetch path ran all the way through: the
+    // linked rows the pinned sources assert and the unlinked rows the
+    // search-fetched conflicted assets add.
+    assert!(answer.contains("Linked to SO-101"), "{answer}");
+    assert!(answer.contains("Unlinked but named SO-101:\n"), "{answer}");
+    assert!(answer.contains("someone/so101-urdf-a"), "{answer}");
+
+    // The documented ceiling, held as a count over the recorded URLs
+    // whose host is api.github.com.
+    let mut rest_requests: Vec<String> = first_run
+        .iter()
+        .filter(|url| url_host(url) == "api.github.com")
+        .cloned()
+        .collect();
+    assert!(
+        rest_requests.len() <= GITHUB_REST_REQUESTS_CEILING,
+        "one full-cap live-search run issued {} GitHub REST requests, over the documented \
+         ceiling of {}: {rest_requests:?}",
+        rest_requests.len(),
+        GITHUB_REST_REQUESTS_CEILING,
+    );
+
+    // The six requests the worst-case comment documents, exactly: the
+    // two pinned revisions, the one search, and one revision HEAD per
+    // repository at the cap's ceiling.
+    let definition = load_committed_search().expect("the committed search should load");
+    let mut expected_rest = vec![
+        "https://api.github.com/repos/TheRobotStudio/SO-ARM100/commits/HEAD".to_owned(),
+        "https://api.github.com/repos/google-deepmind/mujoco_menagerie/commits?path=robotstudio_so101&per_page=1"
+            .to_owned(),
+        github_repositories_search_url(&definition),
+        "https://api.github.com/repos/someone/so101-urdf-a/commits/HEAD".to_owned(),
+        "https://api.github.com/repos/someone/so101-urdf-b/commits/HEAD".to_owned(),
+        "https://api.github.com/repos/someone/so101-urdf-c/commits/HEAD".to_owned(),
+    ];
+    rest_requests.sort();
+    expected_rest.sort();
+    assert_eq!(
+        rest_requests, expected_rest,
+        "the full-cap run must issue exactly the GitHub REST requests the worst-case comment documents"
+    );
+
+    // raw.githubusercontent.com file fetches are recorded — the three
+    // pinned files plus a README and a LICENSE per search repository —
+    // but their host is not api.github.com, so none of them counted
+    // against the REST ceiling above.
+    let raw_files = first_run
+        .iter()
+        .filter(|url| url_host(url) == "raw.githubusercontent.com")
+        .count();
+    assert_eq!(
+        raw_files, 9,
+        "the documented raw file fetches, none of them a REST request"
+    );
+
+    // The rest of the documented worst case, held the same way: the
+    // Hugging Face API and resolver requests the run stays within.
+    let hf_api = first_run
+        .iter()
+        .filter(|url| url.starts_with("https://huggingface.co/api/"))
+        .count();
+    assert_eq!(
+        hf_api, 15,
+        "4 pinned revisions + 1 search + 10 per-dataset revisions"
+    );
+    let hf_resolver = first_run
+        .iter()
+        .filter(|url| url_host(url) == "huggingface.co" && url.contains("/resolve/"))
+        .count();
+    assert_eq!(hf_resolver, 27, "7 pinned + 2 per search dataset");
+    assert_eq!(
+        first_run.len(),
+        57,
+        "the whole documented worst case: 6 GitHub REST + 15 Hugging Face API + 27 resolver + 9 raw"
+    );
+
+    // The guard's drop restores the curl default, so no later run can
+    // keep the fake fetcher.
+    drop(guard);
+    assert!(
+        !fetch_hook_installed(),
+        "a dropped guard must restore the curl default, so a second run cannot keep the fake fetcher"
+    );
+
+    // The second run, after the first guard dropped, answers through a
+    // fresh fake of its own — not the one the first run used: the second
+    // recording matches the first URL for URL, and the first recording
+    // never grew.
+    let recorded_again = Rc::new(RefCell::new(Vec::new()));
+    let guard = install_fetch_hook(offline_transport(
+        offline_fetch_bodies(),
+        recorded_again.clone(),
+    ));
+    let answer_again = live_search_fetch_and_answer(&out_dir)
+        .expect("the second offline full-cap run should answer");
+    drop(guard);
+    let second_run: Vec<String> = recorded_again.borrow().clone();
+    assert_eq!(
+        second_run, first_run,
+        "the second run must fetch through its own fake, recording the same deterministic requests"
+    );
+    assert_eq!(
+        recorded.borrow().len(),
+        first_run.len(),
+        "the first run's recording must not grow while the second run fetches"
+    );
+    assert!(
+        !fetch_hook_installed(),
+        "the second guard's drop restores the curl default too"
+    );
+    assert!(
+        answer_again.contains("Unlinked but named SO-101:\n"),
+        "{answer_again}"
+    );
+}
+
+// A repository README whose own text is the only place SO-101 is named:
+// the admission evidence the graph keeps, while the repository's own URL
+// and label carry neither spelling. Like the search-fetched URDF page it
+// cites two different upstream commits, so the rebuild records the
+// upstream-commit conflict while no edge ever touches the asset.
+const UNNAMED_ASSET_README: &str = "\
+# someone/robot-description\n\
+\n\
+A URDF description for the SO-101 arm.\n\
+\n\
+## Overview\n\
+\n\
+Derived from the [publicly available\n\
+URDF](https://github.com/TheRobotStudio/SO-ARM100/blob/3333333333333333333333333333333333333333/Simulation/SO101/so101_new_calib.xml#L1).\n\
+\n\
+## derivation steps\n\
+\n\
+1. Copied `so101_new_calib.xml` (commit SHA 4444444444444444444444444444444444444444).\n\
+";
+
+// A repository README that also names the robot the manifest lists, so
+// the asset it admits carries a `describes` edge: linked, its own
+// upstream-commit conflict notwithstanding — a linked asset may never
+// appear in the unlinked section.
+const LINKED_ASSET_README: &str = "\
+# someone/linked-asset\n\
+\n\
+A URDF description for the SO-101 arm, describing The Robot Studio SO101 robot (TheRobotStudio/SO-ARM100).\n\
+\n\
+## Overview\n\
+\n\
+Derived from the [publicly available\n\
+URDF](https://github.com/TheRobotStudio/SO-ARM100/blob/3333333333333333333333333333333333333333/Simulation/SO101/so101_new_calib.xml#L1).\n\
+\n\
+## derivation steps\n\
+\n\
+1. Copied `so101_new_calib.xml` (commit SHA 4444444444444444444444444444444444444444).\n\
+";
+
+// One widened scenario taken from its fetched nodes through the rebuild
+// to the recorded-table answer: write the pins under the temp pins
+// directory, write the manifest over the robot entry plus the fetched
+// nodes, rebuild, tabulate the three tables, and answer `ask-search` on
+// them — (the rebuilt document, the answer) — with the whole temp
+// directory removed on every exit.
+fn widened_scenario(tag: &str, fetched: Vec<Json>, pins: Vec<(String, String)>) -> (Json, String) {
+    let (dir, pins_dir, mut entries) = widened_pins(tag);
+    let _guard = TempDirGuard(dir.clone());
+    write_pins(&pins_dir, &pins);
+    entries.extend(fetched);
+    fs::write(format!("{pins_dir}/manifest.json"), pins_manifest(entries))
+        .expect("the widened manifest should be writable");
+    let doc = rebuild_document(&pins_dir).expect("the widened pins should rebuild");
+
+    let out_dir = format!("{dir}/tables");
+    fs::create_dir_all(&out_dir).expect("the temp table directory should be creatable");
+    write_table(
+        &format!("{out_dir}/nodes.parquet"),
+        &nodes_table(&doc).expect("the nodes should tabulate"),
+    )
+    .expect("the nodes table should write");
+    write_table(
+        &format!("{out_dir}/edges.parquet"),
+        &edges_table(&doc).expect("the edges should tabulate"),
+    )
+    .expect("the edges table should write");
+    write_table(
+        &format!("{out_dir}/conflicts.parquet"),
+        &conflicts_table(&doc).expect("the conflicts should tabulate"),
+    )
+    .expect("the conflicts table should write");
+    let answer = run(&args(&["ask-search", out_dir.as_str()]))
+        .expect("ask-search on the widened tables should answer");
+    (doc, answer)
+}
+
+#[test]
+fn a_readme_named_asset_without_the_spelling_still_gets_its_dispute_edge() {
+    // A SimulationAsset admitted only because its README names SO-101 —
+    // its own URL and label carry neither spelling — records an
+    // unresolved conflict, and the dispute edge must still be drawn, or
+    // the asset would vanish from the unlinked-with-conflict answer. A
+    // linked asset (one with a `describes` edge) stays out of that
+    // section, its own conflict notwithstanding.
+    let unnamed = FetchedRepo {
+        full_name: "someone/robot-description".to_owned(),
+        sha: WIDENED_ASSET_SHA.to_owned(),
+        readme: UNNAMED_ASSET_README.to_owned(),
+        license: None,
+    };
+    let FetchOutcome::Node { entry, pins } = repo_pins(&unnamed, RETRIEVED) else {
+        panic!("a README that names SO-101 and states a format must make an asset node");
+    };
+    // The premise: the node's own URL and label name no SO-101 spelling.
+    let source_url = text(&entry, "source_url", "entry").expect("source_url");
+    let label = text(&entry, "label", "entry").expect("label");
+    assert!(
+        !names_so101(source_url, label),
+        "the premise: neither '{source_url}' nor '{label}' names SO-101"
+    );
+    let mut fetched = vec![entry];
+    let mut all_pins = pins;
+
+    let linked = FetchedRepo {
+        full_name: "someone/linked-asset".to_owned(),
+        sha: WIDENED_ASSET_SHA.to_owned(),
+        readme: LINKED_ASSET_README.to_owned(),
+        license: None,
+    };
+    let FetchOutcome::Node { entry, pins } = repo_pins(&linked, RETRIEVED) else {
+        panic!("the linked asset's README should make an asset node too");
+    };
+    fetched.push(entry);
+    all_pins.extend(pins);
+
+    let (doc, answer) = widened_scenario("dispute-asset", fetched, all_pins);
+
+    // The rebuild: both assets record the upstream-commit disagreement,
+    // and only the linked one carries an edge.
+    let subjects: Vec<&str> = doc
+        .get("conflicts")
+        .and_then(Json::as_arr)
+        .expect("conflicts array")
+        .iter()
+        .map(|conflict| text(conflict, "subject", "conflict").expect("subject"))
+        .collect();
+    assert!(
+        subjects.contains(&"upstream commit of robot-description someone/robot-description URDF"),
+        "the README-named asset records its upstream-commit conflict: {subjects:?}"
+    );
+    assert!(
+        subjects.contains(&"upstream commit of linked-asset someone/linked-asset URDF"),
+        "the linked asset records its own: {subjects:?}"
+    );
+    let edge_facts: Vec<(&str, &str, &str)> = doc
+        .get("edges")
+        .and_then(Json::as_arr)
+        .expect("edges array")
+        .iter()
+        .map(|edge| {
+            (
+                text(edge, "from", "edge").expect("from"),
+                text(edge, "to", "edge").expect("to"),
+                text(edge, "relation", "edge").expect("relation"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        edge_facts,
+        vec![("someone/linked-asset", "SO-101", "describes")],
+        "the linked asset describes the robot; no edge may touch the README-named asset"
+    );
+
+    // The answer: the dispute edge is drawn to the asset the conflict
+    // identifies, so it appears unlinked with its conflict, while the
+    // linked asset stays in the linked section only.
+    let (_, unlinked) = answer
+        .split_once("Unlinked but named SO-101:\n")
+        .expect("the answer carries the unlinked section");
+    let unlinked = unlinked
+        .split_once("Unresolved conflicts:")
+        .expect("the conflicts close the answer")
+        .0;
+    assert!(
+        unlinked.contains("someone/robot-description"),
+        "the README-named asset must appear in the unlinked-with-conflict answer:\n{unlinked}"
+    );
+    assert!(
+        unlinked.contains(
+            "[menagerie-upstream-commit] upstream commit of robot-description someone/robot-description URDF"
+        ),
+        "its dispute edge draws the conflict it carries:\n{unlinked}"
+    );
+    assert!(
+        !unlinked.contains("someone/linked-asset"),
+        "a linked asset may never be listed unlinked:\n{unlinked}"
+    );
+    assert!(
+        answer.contains("describes someone/linked-asset"),
+        "the linked asset stays in the linked section:\n{answer}"
+    );
+}
+
+#[test]
+fn a_hyphenated_so_101_dataset_gets_its_conflict_and_dispute_edge() {
+    // A dataset whose own name uses the hyphenated `so-101` spelling —
+    // the matcher the dataset rule and the dispute-edge rule now share —
+    // with `robot_type` so100_follower: the rebuild records the
+    // dataset-robot-type disagreement, the dispute edge is drawn, and
+    // the unlinked answer lists the row.
+    let teleop = fetched_dataset("someone/so-101-teleop", "so100_follower");
+    let FetchOutcome::Node { entry, pins } = dataset_pins(&teleop, RETRIEVED) else {
+        panic!("a readable card and info.json must make a node");
+    };
+    let source_url = text(&entry, "source_url", "entry").expect("source_url");
+    let label = text(&entry, "label", "entry").expect("label");
+    assert!(
+        names_so101(source_url, label),
+        "the hyphenated spelling must name SO-101: '{source_url}' / '{label}'"
+    );
+
+    let (doc, answer) = widened_scenario("dispute-dataset", vec![entry], pins);
+
+    // The rebuild records the disagreement the dataset's own name makes,
+    // both claims with it, and no edge touches the dataset: a conflict is
+    // not an assertion.
+    let conflicts = doc
+        .get("conflicts")
+        .and_then(Json::as_arr)
+        .expect("conflicts array");
+    let conflict = conflicts
+        .iter()
+        .find(|conflict| {
+            text(conflict, "id", "conflict")
+                .map(|id| id == "dataset-robot-type")
+                .unwrap_or(false)
+        })
+        .expect("the hyphenated dataset's robot-type conflict must be recorded");
+    assert_eq!(
+        text(conflict, "subject", "conflict").expect("subject"),
+        "robot type of someone/so-101-teleop"
+    );
+    assert_eq!(
+        text(conflict, "status", "conflict").expect("status"),
+        "unresolved"
+    );
+    let claims = conflict
+        .get("claims")
+        .and_then(Json::as_arr)
+        .expect("claims array");
+    assert_eq!(claims.len(), 2, "both claims stay recorded");
+    assert!(
+        doc.get("edges")
+            .and_then(Json::as_arr)
+            .expect("edges array")
+            .is_empty(),
+        "a conflict claim must not turn into an edge"
+    );
+
+    // The answer: the dispute edge is drawn to the dataset the conflict
+    // belongs to, so the row appears unlinked with both claims.
+    let (_, unlinked) = answer
+        .split_once("Unlinked but named SO-101:\n")
+        .expect("the answer carries the unlinked section");
+    let unlinked = unlinked
+        .split_once("Unresolved conflicts:")
+        .expect("the conflicts close the answer")
+        .0;
+    assert!(
+        unlinked.contains("someone/so-101-teleop"),
+        "the hyphenated dataset must appear in the unlinked-with-conflict answer:\n{unlinked}"
+    );
+    assert!(
+        unlinked.contains("[dataset-robot-type] robot type of someone/so-101-teleop"),
+        "its dispute edge draws the recorded disagreement:\n{unlinked}"
+    );
+    assert!(
+        unlinked
+            .contains("claim: so100_follower (meta/info.json declares robot_type so100_follower)"),
+        "the disagreement's own claim prints with the row:\n{unlinked}"
     );
 }

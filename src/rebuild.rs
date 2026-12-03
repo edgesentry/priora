@@ -105,11 +105,21 @@ fn manifest_datasets(entries: &[Json]) -> Result<Vec<PinnedDataset>, String> {
     Ok(datasets)
 }
 
-// Does the dataset's own name — repository URL or label — say so101? The
-// same rule the conflict recording uses, so a dispute edge the widened
-// answer follows only ever reaches a node whose own name says so101.
+// Does a text name SO-101 in either of its spellings, `so101` or
+// `so-101`, case folded? One matcher serves every rule that reads a
+// name — the dataset rule below, the repository admission rule, and the
+// dispute-edge rule — so the spellings cannot drift apart again.
+pub(crate) fn names_so101_text(text: &str) -> bool {
+    let lowered = text.to_lowercase();
+    lowered.contains("so101") || lowered.contains("so-101")
+}
+
+// Does the dataset's own name — repository URL or label — say so101, in
+// either spelling? The same rule the conflict recording uses, so a
+// dispute edge the widened answer follows only ever reaches a node whose
+// own name says so101.
 pub(crate) fn names_so101(source_url: &str, label: &str) -> bool {
-    source_url.to_lowercase().contains("so101") || label.to_lowercase().contains("so101")
+    names_so101_text(source_url) || names_so101_text(label)
 }
 
 // One pinned file, read out of the pins directory exactly as committed.
@@ -123,8 +133,9 @@ fn read_pin(pins_dir: &str, relative: &str) -> Result<String, String> {
 // The license is the card's front-matter value exactly as written and the
 // codebase_version the info.json's own string; a robot_type of
 // so101_follower asserts a `uses` edge to the Robot, a robot_type of
-// so100_follower asserts nothing, and a so100_follower on a dataset whose own
-// name says so101 is the recorded disagreement, not an assertion.
+// so100_follower asserts nothing, and a so100_follower on a dataset whose
+// own name says so101 — in either spelling — is the recorded
+// disagreement, not an assertion.
 fn rebuild_dataset(
     pins_dir: &str,
     entry: &Json,

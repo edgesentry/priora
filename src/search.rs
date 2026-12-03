@@ -7,7 +7,7 @@ use crate::live::{
     PINNED_REPOSITORY_IDS,
 };
 use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table};
-use crate::rebuild::rebuild_document;
+use crate::rebuild::{names_so101_text, rebuild_document};
 
 // ---- live-search: the named committed public search widening the slice ----
 //
@@ -39,6 +39,13 @@ use crate::rebuild::rebuild_document;
 //   per search repository.
 pub(crate) const HUGGINGFACE_DATASETS_CEILING: usize = 10;
 pub(crate) const GITHUB_REPOSITORIES_CEILING: usize = 3;
+
+// The GitHub REST ceiling the worst-case comment above documents — the
+// two pinned revisions, the one search, and one revision HEAD per
+// repository at the cap's ceiling — as the named number the offline
+// request-count test holds one full-cap run to.
+#[cfg(test)]
+pub(crate) const GITHUB_REST_REQUESTS_CEILING: usize = 2 + 1 + GITHUB_REPOSITORIES_CEILING;
 
 // The committed public search's name and the file it lives in; the command
 // runs it as committed, never an argument's spelling.
@@ -268,8 +275,9 @@ pub(crate) fn asset_admission(readme: &str) -> Admission {
     } else {
         return Admission::NoFormat;
     };
-    let lowered = readme.to_lowercase();
-    if lowered.contains("so101") || lowered.contains("so-101") {
+    // The shared name matcher, so a spelling the dataset rule accepts can
+    // never differ from the one a repository README admits on.
+    if names_so101_text(readme) {
         Admission::Asset(format)
     } else {
         Admission::NoName
