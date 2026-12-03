@@ -1623,11 +1623,12 @@ fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
 // same way `traverse` loads a snapshot (parameter-bound CREATE per node and
 // per edge, `cypher_ident` for labels and relationship types), compiles the
 // committed intents under intents/ against the committed ontology with
-// Ontographia, executes the parameter-bound Cypher on Relate, and prints
-// each linked id with the relation that reaches it and the URL that asserts
-// it, then the models derived from those datasets with the dataset and the
-// URL asserting each derivation, then the unresolved conflicts. Neo4j is
-// never used.
+// Ontographia, executes the parameter-bound Cypher on Relate — one query
+// per intent, each row already carrying the asserting source of the edge
+// it arrived on — and prints each linked id with the relation that reaches
+// it and the URL that asserts it, then the models derived from those
+// datasets with the dataset and the URL asserting each derivation, then
+// the unresolved conflicts. Neo4j is never used.
 
 // The committed intents, executed in this order. Each starts on the linked
 // class and traverses out toward the Robot, filtering the robot by its `id`
@@ -1644,46 +1645,22 @@ const INTENTS: [&str; 3] = [
 // Dataset, asserted by the model card that names it.
 const DERIVED_FROM: &str = "derived_from";
 
-// Ontographia v0.1.10 only allows a relationship from its own from_class and
-// cannot return relationship properties, so each returned link's asserting
-// source is read by one fixed parameter-bound follow-up query.
-const EDGE_SOURCE_QUERY: &str = "\
-    MATCH (a {id: $from})-[r]->(b {id: $to}) \
-    WHERE type(r) = $relation \
-    RETURN DISTINCT r.asserting_source AS source \
-    ORDER BY source";
-
-// One committed intent compiled in-process: the fixed query text, the
-// relation its first traverse step names, the id the follow-up matches on
-// that edge's `to` side, and the robot id its `id` filter pins.
+// One committed intent compiled in-process: the fixed query text and its
+// bound params, the relation its first traverse step names (which printed
+// section its rows answer), the robot id its `id` filter pins, and — for
+// the two-hop intent — the returned column carrying the id of the Dataset
+// its first step ends at. The asserting source itself travels inside the
+// compiled query: the first traverse step binds its relationship as `link`
+// and the RETURN closes with `link.asserting_source AS source`, which
+// Ontographia v0.1.11 checks against the relationship property the
+// ontology declares, so each returned row already carries the URL that
+// asserts the edge it arrived on.
 struct CompiledIntent {
     relation: String,
-    to: EdgeToEnd,
     robot_id: String,
+    dataset: Option<usize>,
     query: String,
     params: BTreeMap<String, Value>,
-}
-
-// Where the follow-up finds the edge's `to` node id: the filtered robot when
-// the intent's first traverse step ends there, or the returned column
-// carrying that step's target id when the intent returns it.
-enum EdgeToEnd {
-    Robot,
-    Column(usize),
-}
-
-impl CompiledIntent {
-    // The id the edge's `to` side carries, from the row the intent returned.
-    fn edge_to(&self, row: &[Value], robot_id: &str) -> String {
-        match self.to {
-            EdgeToEnd::Robot => robot_id.to_owned(),
-            EdgeToEnd::Column(index) => row
-                .get(index)
-                .and_then(Value::as_string)
-                .unwrap_or("")
-                .to_owned(),
-        }
-    }
 }
 
 // A compiled parameter as a Relate value: the committed intents bind only
@@ -1727,11 +1704,12 @@ fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
             let intent: serde_json::Value = serde_json::from_str(&raw)
                 .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
             // The intents' shape is fixed: a chain of traverse steps out from
-            // the start class toward the Robot, and one `id` filter on the
-            // Robot pinning the robot. The edge each returned row arrives on
-            // is the one leaving the start class — the chain's first step,
-            // whose target is that edge's `to` node: the pinned robot for the
-            // one-step intents, a returned column for the two-step one.
+            // the start class toward the Robot, the first binding its
+            // relationship as `link` so its rows can return that edge's
+            // asserting_source, and one `id` filter on the Robot pinning the
+            // robot. The relation the first step names picks the printed
+            // section; the two-hop intent also returns the Dataset id that
+            // step ends at, which the models section prints.
             let traverse = intent
                 .get("traverse")
                 .and_then(serde_json::Value::as_array)
@@ -1743,14 +1721,13 @@ fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| format!("error: intent '{path}' names no traverse relationship"))?
                 .to_owned();
-            let to_alias = traverse
+            let link_alias = traverse
                 .first()
-                .and_then(|step| step.get("to"))
-                .and_then(|to| to.get("alias"))
+                .and_then(|step| step.get("alias"))
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| {
                     format!(
-                        "error: intent '{path}' names no alias for its first traverse step's target"
+                        "error: intent '{path}' names no alias for its first traverse step's relationship"
                     )
                 })?
                 .to_owned();
@@ -1763,37 +1740,75 @@ fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
                     })
                 })
                 .ok_or_else(|| format!("error: intent '{path}' has no robot 'id' filter"))?;
-            let filter_alias = filter
-                .get("alias")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    format!("error: intent '{path}' names no alias on its robot 'id' filter")
-                })?
-                .to_owned();
             let robot_id = filter
                 .get("value")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| format!("error: intent '{path}' pins no robot id string"))?
                 .to_owned();
-            // The edge's `to` node id: a returned column when the intent
-            // returns it, and the pinned robot when the filter sits on that
-            // alias instead.
+            // The `id` filter must sit on the class the chain ends at — the
+            // Robot — so the pinned robot id is what the headings print.
+            let filter_alias = filter
+                .get("alias")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!("error: intent '{path}' names no alias on its robot 'id' filter")
+                })?;
+            let last_alias = traverse
+                .last()
+                .and_then(|step| step.get("to"))
+                .and_then(|to| to.get("alias"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "error: intent '{path}' names no alias for its last traverse step's target"
+                    )
+                })?;
+            if filter_alias != last_alias {
+                return Err(format!(
+                    "error: intent '{path}' filters '{filter_alias}', not the '{last_alias}' its traverse ends at"
+                ));
+            }
+            // The last return column must read the bound relationship's
+            // asserting_source, so the row's last value is the edge's own
+            // asserting URL.
             let returns = intent
                 .get("return")
                 .and_then(serde_json::Value::as_array)
                 .ok_or_else(|| format!("error: intent '{path}' names no return columns"))?;
-            let to = match returns.iter().position(|column| {
+            let source = returns
+                .last()
+                .ok_or_else(|| format!("error: intent '{path}' names no return columns"))?;
+            if source.get("alias").and_then(serde_json::Value::as_str) != Some(link_alias.as_str())
+                || source.get("property").and_then(serde_json::Value::as_str)
+                    != Some("asserting_source")
+            {
+                return Err(format!(
+                    "error: intent '{path}' does not return its first traverse step's asserting_source last"
+                ));
+            }
+            // The dataset column the two-hop intent returns: the id of the
+            // class its first step ends at. None when the intent returns no
+            // such column — the one-step intents end at the filtered robot.
+            let to_alias = traverse
+                .first()
+                .and_then(|step| step.get("to"))
+                .and_then(|to| to.get("alias"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    format!(
+                        "error: intent '{path}' names no alias for its first traverse step's target"
+                    )
+                })?
+                .to_owned();
+            let dataset = returns.iter().position(|column| {
                 column.get("alias").and_then(serde_json::Value::as_str) == Some(to_alias.as_str())
                     && column.get("property").and_then(serde_json::Value::as_str) == Some("id")
-            }) {
-                Some(index) => EdgeToEnd::Column(index),
-                None if filter_alias == to_alias => EdgeToEnd::Robot,
-                None => {
-                    return Err(format!(
-                        "error: intent '{path}' returns no id for the '{to_alias}' its first traverse step ends at"
-                    ));
-                }
-            };
+            });
+            if relation == DERIVED_FROM && dataset.is_none() {
+                return Err(format!(
+                    "error: intent '{path}' returns no id for the '{to_alias}' its first traverse step ends at"
+                ));
+            }
             let emitted = engine
                 .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
                 .map_err(|error| format!("error: cannot compile intent '{path}': {error}"))?;
@@ -1804,8 +1819,8 @@ fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
                 .collect::<Result<BTreeMap<String, Value>, String>>()?;
             Ok(CompiledIntent {
                 relation,
-                to,
                 robot_id,
+                dataset,
                 query: emitted.query,
                 params,
             })
@@ -1916,8 +1931,8 @@ fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
             .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
     }
 
-    // Execute the compiled intents, then the fixed follow-up on each
-    // returned link's edge for its asserting_source.
+    // Execute the compiled intents once; each returned row already carries
+    // the asserting source of the edge it arrived on.
     let intents = compile_intents()?;
     let robot_id = intents
         .first()
@@ -1935,38 +1950,31 @@ fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
             .query_with_params(&intent.query, intent.params.clone())
             .map_err(|error| format!("error: the intent query failed: {error}"))?;
         for row in &returned.rows {
-            // Column order is fixed by each intent's RETURN clause.
+            // Column order is fixed by each intent's RETURN clause: the
+            // linked id and label, then — for the two-hop intent — the
+            // dataset, then the asserting source last.
             let id = row.first().and_then(Value::as_string).unwrap_or("");
             let label = row.get(1).and_then(Value::as_string).unwrap_or("");
-            let to = intent.edge_to(row, &robot_id);
-            let params = BTreeMap::from([
-                ("from".to_owned(), Value::String(id.into())),
-                ("to".to_owned(), Value::String(to.as_str().into())),
-                (
-                    "relation".to_owned(),
-                    Value::String(intent.relation.as_str().into()),
-                ),
-            ]);
-            let sources = conn
-                .query_with_params(EDGE_SOURCE_QUERY, params)
-                .map_err(|error| format!("error: the follow-up query failed: {error}"))?;
-            for row in &sources.rows {
-                let source = row.first().and_then(Value::as_string).unwrap_or("");
-                if intent.relation == DERIVED_FROM {
-                    models.push((
-                        id.to_owned(),
-                        label.to_owned(),
-                        to.clone(),
-                        source.to_owned(),
-                    ));
-                } else {
-                    links.push((
-                        intent.relation.clone(),
-                        id.to_owned(),
-                        label.to_owned(),
-                        source.to_owned(),
-                    ));
-                }
+            let source = row.last().and_then(Value::as_string).unwrap_or("");
+            if intent.relation == DERIVED_FROM {
+                let dataset = intent
+                    .dataset
+                    .and_then(|index| row.get(index))
+                    .and_then(Value::as_string)
+                    .unwrap_or("");
+                models.push((
+                    id.to_owned(),
+                    label.to_owned(),
+                    dataset.to_owned(),
+                    source.to_owned(),
+                ));
+            } else {
+                links.push((
+                    intent.relation.clone(),
+                    id.to_owned(),
+                    label.to_owned(),
+                    source.to_owned(),
+                ));
             }
         }
     }
@@ -4879,8 +4887,11 @@ mod tests {
 
     // ---- live/ask: intents, Parquet, and the answer (issue #44) ----
 
-    // The golden compiled files were written by the v0.1.10 release binary;
+    // The golden compiled files were written by the v0.1.11 release binary;
     // compiling the same committed intents in-process must agree with them.
+    // Each golden query must also bind its first relationship as a variable
+    // and return that relationship's asserting_source, so the asserting
+    // source travels inside the intent itself — never a follow-up query.
     #[test]
     fn the_in_process_compile_equals_each_golden_compiled_intent() {
         let ontology_path = format!(
@@ -4914,6 +4925,44 @@ mod tests {
             assert_eq!(
                 compiled, golden,
                 "the in-process compile must equal the release-binary golden file"
+            );
+            let query = golden["query"]
+                .as_str()
+                .unwrap_or_else(|| panic!("golden file for '{name}' should carry a query string"));
+            assert!(
+                query.contains("-[link:") && query.contains("]->"),
+                "the golden query for '{name}' must bind its first relationship as a variable:\n{query}"
+            );
+            assert!(
+                query.contains("link.asserting_source AS source"),
+                "the golden query for '{name}' must return the relationship's asserting_source:\n{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_fixed_followup_edge_source_query_is_gone() {
+        // The asserting source now travels inside each compiled intent's own
+        // RETURN, so the fixed follow-up query symbol must not remain
+        // anywhere in the source, and `ask` runs one query per intent.
+        let source = fs::read_to_string(format!("{}/src/main.rs", env!("CARGO_MANIFEST_DIR")))
+            .expect("src/main.rs should be readable");
+        let symbol = ["EDGE", "SOURCE", "QUERY"].join("_");
+        assert!(
+            !source.contains(&symbol),
+            "the fixed follow-up edge-source query must not remain in src/main.rs"
+        );
+        let intents = compile_intents().expect("the committed intents should compile");
+        assert_eq!(
+            intents.len(),
+            INTENTS.len(),
+            "one compiled intent per committed intent"
+        );
+        for intent in &intents {
+            assert!(
+                intent.query.contains("-[link:") && intent.query.contains("link.asserting_source"),
+                "each compiled intent must return its bound relationship's asserting_source:\n{}",
+                intent.query
             );
         }
     }
@@ -5411,9 +5460,9 @@ datasets: youliangtan/so101-table-cleanup
     #[test]
     fn ask_answers_the_models_derived_from_a_pinned_dataset() {
         // End to end on the inline pins: the two-hop compiled intent runs on
-        // Relate, the fixed follow-up reads the `derived_from` edge's own
-        // source, and the answer prints the models section after the linked
-        // section and before the unresolved conflicts.
+        // Relate and returns the `derived_from` edge's own asserting source
+        // on each row, and the answer prints the models section after the
+        // linked section and before the unresolved conflicts.
         let doc = rebuilt_model_pins("ask", CARD_DATASETS_STRING);
         let dir = format!(
             "{}/priora-ask-{}-models",
