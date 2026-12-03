@@ -27,9 +27,22 @@ const ARASH_DATASET: &str = "arash2060/so101-generalist-pretrain-v1";
 const TABLE_DATASET: &str = "youliangtan/so101-table-cleanup";
 const SMOLVLA3_MODEL: &str = "DozenDucc/smolvla3";
 
+// The six repository ids the pinned sources live at, GitHub and Hugging Face
+// alike: a public-search result matching one of these is a duplicate of what
+// `live` already fetches, so `live-search` keeps it out instead of fetching
+// and recording the same source twice.
+pub(crate) const PINNED_REPOSITORY_IDS: [&str; 6] = [
+    SO_ARM100_REPO,
+    MENAGERIE_REPO,
+    SVLA_DATASET,
+    ARASH_DATASET,
+    TABLE_DATASET,
+    SMOLVLA3_MODEL,
+];
+
 // Fetch one URL to text: unauthenticated curl with a fixed argument vector
 // (no shell, no token read or sent), 30 seconds and 5 MB caps.
-fn fetch_text(url: &str) -> Result<String, String> {
+pub(crate) fn fetch_text(url: &str) -> Result<String, String> {
     let output = Command::new("curl")
         .arg("-fsSL")
         .arg("--max-time")
@@ -66,7 +79,7 @@ pub(crate) fn hex_sha(sha: &str, url: &str) -> Result<String, String> {
 }
 
 // The `sha` field a JSON API response states.
-fn response_sha(url: &str, text: &str) -> Result<String, String> {
+pub(crate) fn response_sha(url: &str, text: &str) -> Result<String, String> {
     let doc = Parser::new(text)
         .parse()
         .map_err(|error| format!("error: invalid JSON from '{url}': {error}"))?;
@@ -93,8 +106,8 @@ fn first_response_sha(url: &str, text: &str) -> Result<String, String> {
 }
 
 // The real fetch time in UTC, as the `retrieved_at` the generated manifest
-// records: the only clock `live` writes anywhere.
-fn utc_now_iso() -> String {
+// records: the only clock `live` and `live-search` write anywhere.
+pub(crate) fn utc_now_iso() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_secs() as i64)
@@ -130,7 +143,7 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 // Write one fetched file into the temp pins directory.
-fn write_pin(pins_dir: &str, relative: &str, contents: &str) -> Result<(), String> {
+pub(crate) fn write_pin(pins_dir: &str, relative: &str, contents: &str) -> Result<(), String> {
     let path = format!("{pins_dir}/{relative}");
     if let Some(dir) = std::path::Path::new(&path).parent() {
         fs::create_dir_all(dir).map_err(|error| {
@@ -144,11 +157,11 @@ fn write_pin(pins_dir: &str, relative: &str, contents: &str) -> Result<(), Strin
         .map_err(|error| format!("error: cannot write the fetched pin '{path}': {error}"))
 }
 
-// Fetch the six pinned sources' metadata at their current revisions and
-// write the temp pins directory: the same kinds of files the committed pins
-// hold plus a generated manifest in the committed manifest's shape, every
-// URL sha-pinned and one real retrieval time for the whole fetch.
-fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
+// Fetch the six pinned sources' metadata at their current revisions, write
+// them into the temp pins directory — the same kinds of files the committed
+// pins hold — and return their manifest entries in the committed order, one
+// real retrieval time covering the whole fetch. Every URL is sha-pinned.
+pub(crate) fn pinned_pins(pins_dir: &str, retrieved_at: &str) -> Result<Vec<Json>, String> {
     let head_url = format!("https://api.github.com/repos/{SO_ARM100_REPO}/commits/HEAD");
     let so_arm100_sha = response_sha(&head_url, &fetch_text(&head_url)?)?;
     let menagerie_url = format!(
@@ -222,9 +235,7 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
     write_pin(pins_dir, "so101-table-cleanup/info.json", &table_info)?;
     write_pin(pins_dir, "smolvla3/README.md", &model_card)?;
 
-    let manifest = obj(vec![(
-        "nodes",
-        Json::Arr(vec![
+    Ok(vec![
             obj(vec![
                 ("id", string_value("1")),
                 ("kind", string_value("Dataset")),
@@ -344,9 +355,20 @@ fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
                     )),
                 ),
             ]),
-        ]),
-    )]);
-    write_pin(pins_dir, "manifest.json", &serialize_snapshot(&manifest))
+    ])
+}
+
+// The generated manifest for a temp pins directory: one `nodes` array in the
+// caller's entry order, in the committed manifest's shape.
+pub(crate) fn pins_manifest(entries: Vec<Json>) -> String {
+    serialize_snapshot(&obj(vec![("nodes", Json::Arr(entries))]))
+}
+
+// Write the temp pins directory for the six pinned sources: their fetched
+// pins plus a generated manifest in the committed manifest's shape.
+fn live_pins(pins_dir: &str, retrieved_at: &str) -> Result<(), String> {
+    let entries = pinned_pins(pins_dir, retrieved_at)?;
+    write_pin(pins_dir, "manifest.json", &pins_manifest(entries))
 }
 
 // `live`: fetch into a temp pins directory, rebuild through the existing

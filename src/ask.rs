@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 
-use relate::{Database, Value};
+use relate::{Connection, Database, Value};
 
 use crate::parquet::{read_table, row_text, TableRow};
 use crate::traverse::cypher_ident;
@@ -35,6 +35,14 @@ pub(crate) const INTENTS: [&str; 3] = [
 // Dataset, asserted by the model card that names it.
 const DERIVED_FROM: &str = "derived_from";
 
+// The linked rows the three committed intents answer: the relation, the
+// linked id, its label, and the URL asserting the link.
+pub(crate) type LinkRow = (String, String, String, String);
+
+// The model rows the two-hop intent answers: the model id, its label, the
+// dataset it derives from, and the URL asserting the derivation.
+pub(crate) type ModelRow = (String, String, String, String);
+
 // One committed intent compiled in-process: the fixed query text and its
 // bound params, the relation its first traverse step names (which printed
 // section its rows answer), the robot id its `id` filter pins, and — for
@@ -55,7 +63,7 @@ pub(crate) struct CompiledIntent {
 
 // A compiled parameter as a Relate value: the committed intents bind only
 // strings, and anything else is refused rather than silently dropped.
-fn relate_value(value: &serde_json::Value) -> Result<Value, String> {
+pub(crate) fn relate_value(value: &serde_json::Value) -> Result<Value, String> {
     match value {
         serde_json::Value::String(text) => Ok(Value::String(text.as_str().into())),
         serde_json::Value::Bool(flag) => Ok(Value::Bool(*flag)),
@@ -221,7 +229,7 @@ pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
 // The conflicts table rendered in the `render_conflicts` style: one block
 // per (conflict_id, subject) in sorted order, one claim line per table row,
 // only the unresolved ones — so no claim the fetch recorded is lost.
-fn render_unresolved_conflicts(rows: &[TableRow]) -> Result<String, String> {
+pub(crate) fn render_unresolved_conflicts(rows: &[TableRow]) -> Result<String, String> {
     let mut blocks: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
     for (index, row) in rows.iter().enumerate() {
         let name = format!("conflict row {}", index + 1);
@@ -254,22 +262,20 @@ fn render_unresolved_conflicts(rows: &[TableRow]) -> Result<String, String> {
     Ok(out)
 }
 
-// `ask`: answer the committed intents on one Parquet directory, no network.
-pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
-    let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
-    let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
-    let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
-
+// Load the nodes and edges tables into a fresh in-memory Relate graph, the
+// same way `traverse` loads a snapshot: one parameter-bound CREATE per node
+// (the kind as the label, `id` included since the ontology models it and
+// the intents filter on it) and one MATCH+CREATE per edge, on the nodes'
+// `id` properties. All values travel as the one `$props` parameter, so
+// table data never enters the Cypher text. An edge whose endpoints do not
+// exist matches nothing, like `traverse`.
+pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Connection, String> {
     let db = Database::open(":memory:")
         .map_err(|error| format!("error: cannot open the in-memory graph: {error}"))?;
     let mut conn = db
         .connect()
         .map_err(|error| format!("error: cannot connect to the in-memory graph: {error}"))?;
 
-    // Load nodes: one CREATE per node, the kind as the label, the row's
-    // columns as the node's properties — `id` included, since the ontology
-    // models it and the intents filter on it. All values as the one `$props`
-    // parameter, so table data never enters the Cypher text.
     for (index, row) in nodes.iter().enumerate() {
         let name = match row.iter().find(|(key, _)| key == "id") {
             Some((_, Some(id))) => format!("node '{id}'"),
@@ -299,8 +305,6 @@ pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
             .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
     }
 
-    // Load edges: one MATCH+CREATE per edge, on the nodes' `id` properties;
-    // an edge whose endpoints do not exist matches nothing, like `traverse`.
     for (index, row) in edges.iter().enumerate() {
         let name = format!("edge {}", index + 1);
         let from = row_text(row, "from", &name)?;
@@ -320,10 +324,11 @@ pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
         conn.query_with_params(&query, params)
             .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
     }
+    Ok(conn)
+}
 
-    // Execute the compiled intents once; each returned row already carries
-    // the asserting source of the edge it arrived on.
-    let intents = compile_intents()?;
+// The robot id every committed intent pins; the intents must agree on one.
+pub(crate) fn pinned_robot_id(intents: &[CompiledIntent]) -> Result<String, String> {
     let robot_id = intents
         .first()
         .map(|intent| intent.robot_id.clone())
@@ -333,9 +338,20 @@ pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
             "error: the committed intents pin different robot ids than '{robot_id}'"
         ));
     }
-    let mut links: Vec<(String, String, String, String)> = Vec::new();
-    let mut models: Vec<(String, String, String, String)> = Vec::new();
-    for intent in &intents {
+    Ok(robot_id)
+}
+
+// Execute the compiled intents once; each returned row already carries the
+// asserting source of the edge it arrived on. Rows sort by relation, then
+// linked id, then asserting source — and the models by model, dataset, and
+// asserting source — so the printed sections are stable.
+pub(crate) fn run_intents(
+    conn: &mut Connection,
+    intents: &[CompiledIntent],
+) -> Result<(Vec<LinkRow>, Vec<ModelRow>), String> {
+    let mut links: Vec<LinkRow> = Vec::new();
+    let mut models: Vec<ModelRow> = Vec::new();
+    for intent in intents {
         let returned = conn
             .query_with_params(&intent.query, intent.params.clone())
             .map_err(|error| format!("error: the intent query failed: {error}"))?;
@@ -370,7 +386,19 @@ pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
     }
     links.sort_by(|a, b| (&a.0, &a.1, &a.3).cmp(&(&b.0, &b.1, &b.3)));
     models.sort_by(|a, b| (&a.0, &a.2, &a.3).cmp(&(&b.0, &b.2, &b.3)));
+    Ok((links, models))
+}
 
+// The two sections the committed linked-asset intents answer: the assets
+// linked to the robot, each with the URL that asserts the link, then the
+// models derived from the linked datasets. `ask` and `ask-search` print
+// these byte-identically, so the widened answer only ever grows after
+// them.
+pub(crate) fn render_links_and_models(
+    robot_id: &str,
+    links: &[LinkRow],
+    models: &[ModelRow],
+) -> String {
     let mut out = String::new();
     if links.is_empty() {
         out.push_str(&format!(
@@ -380,7 +408,7 @@ pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
         out.push_str(&format!(
             "Linked to {robot_id} (Ontographia intents on Relate):\n"
         ));
-        for (relation, id, label, source) in &links {
+        for (relation, id, label, source) in links {
             if label.is_empty() {
                 out.push_str(&format!("  {relation:<9} {id}\n"));
             } else {
@@ -400,7 +428,7 @@ pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
         out.push_str(&format!(
             "Models derived from datasets linked to {robot_id}:\n"
         ));
-        for (model, label, dataset, source) in &models {
+        for (model, label, dataset, source) in models {
             if label.is_empty() {
                 out.push_str(&format!("  {model}\n"));
             } else {
@@ -410,6 +438,20 @@ pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
             out.push_str(&format!("    asserting_source: {source}\n"));
         }
     }
+    out
+}
+
+// `ask`: answer the committed intents on one Parquet directory, no network.
+pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
+    let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
+    let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
+    let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
+
+    let mut conn = load_graph(&nodes, &edges)?;
+    let intents = compile_intents()?;
+    let robot_id = pinned_robot_id(&intents)?;
+    let (links, models) = run_intents(&mut conn, &intents)?;
+    let mut out = render_links_and_models(&robot_id, &links, &models);
     out.push_str(&render_unresolved_conflicts(&conflicts)?);
     Ok(out)
 }

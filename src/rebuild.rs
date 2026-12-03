@@ -105,8 +105,10 @@ fn manifest_datasets(entries: &[Json]) -> Result<Vec<PinnedDataset>, String> {
     Ok(datasets)
 }
 
-// Does the dataset's own name — repository URL or label — say so101?
-fn names_so101(source_url: &str, label: &str) -> bool {
+// Does the dataset's own name — repository URL or label — say so101? The
+// same rule the conflict recording uses, so a dispute edge the widened
+// answer follows only ever reaches a node whose own name says so101.
+pub(crate) fn names_so101(source_url: &str, label: &str) -> bool {
     source_url.to_lowercase().contains("so101") || label.to_lowercase().contains("so101")
 }
 
@@ -272,13 +274,14 @@ fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, Strin
 }
 
 // A SimulationAsset node from its manifest entry plus the pinned README and
-// LICENSE file. The README states the format (MJCF) and the license; its
-// Overview link and MJCF derivation step 1 must each name the upstream
-// commit the description derives from — one README citing two different
-// commits is the recorded disagreement, neither picked as a winner, and a
-// missing citation fails the rebuild. When the README names the Robot and
-// links the Robot's own repository, it `describes` that Robot, asserted by
-// the tree URL the manifest records.
+// LICENSE file. The README states the format (MJCF or URDF) and the license;
+// when it carries the Menagerie derivation citations, its Overview link and
+// MJCF derivation step 1 must each name the upstream commit the description
+// derives from — one README citing two different commits is the recorded
+// disagreement, neither picked as a winner, and one citation without the
+// other fails the rebuild. When the README names the Robot and links the
+// Robot's own repository, it `describes` that Robot, asserted by the tree
+// URL the manifest records.
 fn rebuild_simulation_asset(
     pins_dir: &str,
     entry: &Json,
@@ -300,7 +303,17 @@ fn rebuild_simulation_asset(
     if license.is_none() {
         license = apache_license(&readme);
     }
-    let stated_format = readme.contains("MJCF").then_some("MJCF");
+    // The same kind of source-stated evidence the Menagerie rule reads: the
+    // README states the asset's format — MJCF first, then URDF — and the
+    // search admits a repository only on that evidence plus a name for
+    // SO-101, so both spellings can appear on a widened slice.
+    let stated_format = if readme.contains("MJCF") {
+        Some("MJCF")
+    } else if readme.contains("URDF") {
+        Some("URDF")
+    } else {
+        None
+    };
 
     let mut fields = vec![
         ("id", string_value(id)),
@@ -325,49 +338,69 @@ fn rebuild_simulation_asset(
         ]));
     }
 
-    let overview = overview_commit(&readme, "so101_new_calib.xml").ok_or_else(|| {
-        format!("error: {name}'s pinned README does not link 'so101_new_calib.xml' at an upstream commit")
-    })?;
-    let step_one = step_one_commit(&readme).ok_or_else(|| {
-        format!(
-            "error: {name}'s pinned README does not name a commit SHA at MJCF derivation step 1"
-        )
-    })?;
-    if overview != step_one {
-        let readme_url = text(entry, "readme_url", name)?;
-        let subject = match stated_format {
-            Some(asset_format) => format!(
-                "upstream commit of {} {id} {asset_format}",
-                github_repo_name(source_url)
-            ),
-            None => format!("upstream commit of {} {id}", github_repo_name(source_url)),
-        };
-        conflicts.push(obj(vec![
-            ("id", string_value("menagerie-upstream-commit")),
-            ("subject", string_value(&subject)),
-            ("status", string_value("unresolved")),
-            (
-                "claims",
-                Json::Arr(vec![
-                    obj(vec![
-                        (
-                            "value",
-                            string_value(&format!(
-                                "{overview} (Overview link to so101_new_calib.xml)"
-                            )),
-                        ),
-                        ("source_url", string_value(readme_url)),
-                    ]),
-                    obj(vec![
-                        (
-                            "value",
-                            string_value(&format!("{step_one} (MJCF derivation step 1)")),
-                        ),
-                        ("source_url", string_value(readme_url)),
-                    ]),
-                ]),
-            ),
-        ]));
+    // The Menagerie derivation citations: a README that links
+    // so101_new_calib.xml at an upstream commit and names a commit SHA at
+    // MJCF derivation step 1 cites the derivation twice, and two different
+    // SHAs on one page are the recorded disagreement — neither picked as a
+    // winner. A README that cites neither marker (a search-fetched URDF
+    // asset's page, say) asserts no derivation pair, so there is no
+    // disagreement to record and no citation to require; one marker
+    // without the other is exactly the missing citation that fails the
+    // rebuild.
+    let overview = overview_commit(&readme, "so101_new_calib.xml");
+    let step_one = step_one_commit(&readme);
+    match (overview, step_one) {
+        (None, None) => {}
+        (Some(overview), Some(step_one)) => {
+            if overview != step_one {
+                let readme_url = text(entry, "readme_url", name)?;
+                let subject = match stated_format {
+                    Some(asset_format) => format!(
+                        "upstream commit of {} {id} {asset_format}",
+                        github_repo_name(source_url)
+                    ),
+                    None => format!("upstream commit of {} {id}", github_repo_name(source_url)),
+                };
+                conflicts.push(obj(vec![
+                    ("id", string_value("menagerie-upstream-commit")),
+                    ("subject", string_value(&subject)),
+                    ("status", string_value("unresolved")),
+                    (
+                        "claims",
+                        Json::Arr(vec![
+                            obj(vec![
+                                (
+                                    "value",
+                                    string_value(&format!(
+                                        "{overview} (Overview link to so101_new_calib.xml)"
+                                    )),
+                                ),
+                                ("source_url", string_value(readme_url)),
+                            ]),
+                            obj(vec![
+                                (
+                                    "value",
+                                    string_value(&format!(
+                                        "{step_one} (MJCF derivation step 1)"
+                                    )),
+                                ),
+                                ("source_url", string_value(readme_url)),
+                            ]),
+                        ]),
+                    ),
+                ]));
+            }
+        }
+        (None, Some(_)) => {
+            return Err(format!(
+                "error: {name}'s pinned README does not link 'so101_new_calib.xml' at an upstream commit"
+            ))
+        }
+        (Some(_), None) => {
+            return Err(format!(
+                "error: {name}'s pinned README does not name a commit SHA at MJCF derivation step 1"
+            ))
+        }
     }
     Ok(obj(fields))
 }

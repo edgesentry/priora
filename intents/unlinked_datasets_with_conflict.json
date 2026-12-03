@@ -1,0 +1,76 @@
+{
+  "start": {
+    "class": "Conflict",
+    "alias": "conflict"
+  },
+  "traverse": [
+    {
+      "relationship": "disputes_dataset",
+      "direction": "out",
+      "to": {
+        "class": "Dataset",
+        "alias": "dataset"
+      }
+    }
+  ],
+  "filter": [
+    {
+      "alias": "conflict",
+      "property": "status",
+      "op": "eq",
+      "value": "unresolved"
+    }
+  ],
+  "not_exists": [
+    {
+      "start": {
+        "class": "Dataset",
+        "alias": "dataset"
+      },
+      "traverse": [
+        {
+          "relationship": "uses",
+          "direction": "out",
+          "to": {
+            "class": "Robot",
+            "alias": "robot"
+          }
+        }
+      ],
+      "filter": [
+        {
+          "alias": "robot",
+          "property": "id",
+          "op": "eq",
+          "value": "SO-101"
+        }
+      ]
+    }
+  ],
+  "return": [
+    {
+      "alias": "dataset",
+      "property": "id",
+      "as_name": "id"
+    },
+    {
+      "alias": "dataset",
+      "property": "label",
+      "as_name": "label"
+    },
+    {
+      "alias": "conflict",
+      "property": "id",
+      "as_name": "conflict_id"
+    },
+    {
+      "alias": "conflict",
+      "property": "subject",
+      "as_name": "conflict_subject"
+    }
+  ],
+  "order_by": {
+    "alias": "id",
+    "descending": false
+  }
+}

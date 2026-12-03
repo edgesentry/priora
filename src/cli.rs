@@ -1,8 +1,10 @@
 use crate::ask::ask_parquet_dir;
+use crate::ask_search::ask_search_parquet_dir;
 use crate::live::live_fetch_and_answer;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
 use crate::schema::check_snapshot;
+use crate::search::live_search_fetch_and_answer;
 use crate::traverse::traverse_snapshot;
 
 pub(crate) const USAGE: &str = "\
@@ -16,6 +18,8 @@ Usage: priora [OPTIONS]
        priora traverse <SNAPSHOT.json> <ROBOT_ID>
        priora live <OUT_DIR>
        priora ask <PARQUET_DIR>
+       priora live-search <OUT_DIR>
+       priora ask-search <PARQUET_DIR>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -33,6 +37,16 @@ Commands:
                                         the in-memory Relate engine, answer the committed
                                         Ontographia intents, and print each link's asserting
                                         source and the unresolved conflicts
+  live-search <OUT_DIR>                 Fetch metadata only, live and unauthenticated, per the
+                                        named committed public search, widening the pinned
+                                        sources' slice, write OUT_DIR's three Parquet tables,
+                                        then print the widened answer `ask-search` prints
+  ask-search <PARQUET_DIR>              No network: load the directory's three Parquet tables into
+                                        the in-memory Relate engine with the recorded conflicts
+                                        as Conflict nodes, answer the committed linked and
+                                        unlinked-with-conflict intents, and print each link's
+                                        asserting source, the unlinked-but-named-SO-101 rows,
+                                        and the unresolved conflicts
 
 Options:
   -h, --help     Print usage and exit
@@ -103,6 +117,22 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             ask_parquet_dir(&args[1])
+        }
+        Some("live-search") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'live-search' needs exactly one argument: an output directory\n\n{USAGE}"
+                ));
+            }
+            live_search_fetch_and_answer(&args[1])
+        }
+        Some("ask-search") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'ask-search' needs exactly one argument: a Parquet directory\n\n{USAGE}"
+                ));
+            }
+            ask_search_parquet_dir(&args[1])
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }

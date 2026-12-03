@@ -1,0 +1,6 @@
+{
+  "comment": "The rows `cargo run -- ask-search fixtures/live-search` must print, filled from the recording the maintainer commits: run `cargo run -- live-search /tmp/live46` once from a network-enabled shell, copy the three Parquet files into fixtures/live-search/, then copy each row of `cargo run -- ask-search fixtures/live-search` here. Empty arrays until then; the live_search_answer test compares in both directions once fixtures/live-search/ exists.",
+  "linked": [],
+  "models": [],
+  "unlinked": []
+}
