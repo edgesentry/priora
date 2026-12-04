@@ -1,0 +1,47 @@
+Real-hardware validations linked to SO-101 (Ontographia intent on Relate, bundle so101-hardware-validations): none
+Real-hardware validation absence (Ontographia intent on Relate, bundle so101-hardware-validations):
+  so101-real-hardware-validation-absence  No opened public source in the recorded run asserts a linkable real-hardware validation
+    statement: Checked eight opened public evaluation-candidate pages; none asserts both a model version and a robot-specific hardware version for a real-hardware validation result.
+    checked_source_count: 8
+    asserting_source: https://github.com/edgesentry/priora/blob/main/fixtures/evaluation-candidate-records.json
+Unlinked opened hardware validation sources (Ontographia intent on Relate, bundle so101-hardware-validations):
+  davidlinjiahao-so101-mujoco-pickplace  Hugging Face model card for davidlinjiahao/lerobot_so101_base_sim_pickplace, headed "SO-101 Pick & Place - 50K Checkp…
+    source_url: https://huggingface.co/davidlinjiahao/lerobot_so101_base_sim_pickplace/tree/6ad4dcb49d9350ca0da352ab044c26f264bf13a7
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing
+  latchbench-github  GitHub repository page for UD-Y/latchbench. The About text describes an Isaac Lab-Arena benchmark: SO-101 RJ45 insert…
+    source_url: https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing
+  lerobot-so101-tabletop-mujoco  Hugging Face model card for lerobot/so101-tabletop-mujoco, headed "SO-101 tabletop (MuJoCo)". It describes a public L…
+    source_url: https://huggingface.co/lerobot/so101-tabletop-mujoco/tree/e68145d8bd793c27fa2c13e31369a616895c5acb
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing
+  nvidia-so101-sim-evaluation  NVIDIA documentation page titled "Sim Evaluation — Train an SO-101 Robot From Sim-to-Real With NVIDIA Isaac". It is a…
+    source_url: https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/11-sim-evaluation.html
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing
+  so101-bench-arxiv  arXiv abstract page for 2610.36420, titled "SO-101 Bench: Accessible Spatial Manipulation", author Truman Hickok, sub…
+    source_url: https://arxiv.org/abs/2610.36420
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing
+  so101-bench-github  GitHub repository page for 5hadytru/so101_bench, described as the official repository for "SO-101 Bench: Accessible S…
+    source_url: https://github.com/5hadytru/so101_bench/tree/470e09e2b66658049e1248378f20ce39bd134ad6
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing
+  so101-bench-leaderboard  Page titled "SO-101 Bench" with the heading "Live leaderboard". It describes a live leaderboard covering 916 episodes…
+    source_url: https://so101-bench.github.io/leaderboard/
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing
+  so101-bench-project  Public project page titled "SO-101 Bench". It describes a real2sim2real benchmark built on a digital twin of a real S…
+    source_url: https://so101-bench.github.io/
+    missing_required_field: real_hardware_validation_result
+    seed: missing
+    score: missing

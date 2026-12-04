@@ -39,6 +39,8 @@ const ALLOWED_FLAG_KEYS: &[&str] = &["present", "as_on_page"];
 const PROVENANCE_FIELD_KEYS: &[&str] = &[
     "model_version",
     "environment_or_asset_version",
+    "hardware_version",
+    "real_hardware_validation_result",
     "seed",
     "license",
 ];

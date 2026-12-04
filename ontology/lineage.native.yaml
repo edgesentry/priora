@@ -14,6 +14,12 @@ classes:
     description: Public simulation evaluation named by one source record; a provenance field the record lacks stays absent
   - name: OpenedEvaluationSource
     description: Opened public evaluation page recorded in the candidate list without a source-asserted linkable simulation evaluation
+  - name: RealHardwareValidation
+    description: Public real-hardware validation named by one source record; a provenance field the record lacks stays absent
+  - name: RealHardwareValidationAbsence
+    description: Recorded statement that no opened public source in the run asserts a linkable real-hardware validation
+  - name: OpenedHardwareValidationSource
+    description: Opened public evaluation-candidate page recorded without a source-asserted linkable real-hardware validation
   - name: Conflict
     description: Recorded disagreement between two public claims, left unresolved
 
@@ -53,6 +59,30 @@ relationships:
   - name: run_on
     from_class: SimulationEvaluation
     to_class: SimulationAsset
+    direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
+  - name: validated_in
+    from_class: Model
+    to_class: RealHardwareValidation
+    direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
+  - name: performed_on
+    from_class: RealHardwareValidation
+    to_class: Robot
+    direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
+  - name: documents_absence_for
+    from_class: RealHardwareValidationAbsence
+    to_class: Robot
     direction: out
     properties:
       - name: asserting_source
@@ -202,6 +232,75 @@ properties:
     datatype: string
   - name: score
     owner_class: OpenedEvaluationSource
+    datatype: string
+  - name: id
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: label
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: source_url
+    owner_class: RealHardwareValidation
+    datatype: iri
+  - name: retrieved_at
+    owner_class: RealHardwareValidation
+    datatype: datetime
+  - name: license
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: model_version
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: hardware_version
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: seed
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: metric
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: score
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: id
+    owner_class: RealHardwareValidationAbsence
+    datatype: string
+  - name: label
+    owner_class: RealHardwareValidationAbsence
+    datatype: string
+  - name: source_url
+    owner_class: RealHardwareValidationAbsence
+    datatype: iri
+  - name: retrieved_at
+    owner_class: RealHardwareValidationAbsence
+    datatype: datetime
+  - name: statement
+    owner_class: RealHardwareValidationAbsence
+    datatype: string
+  - name: checked_source_count
+    owner_class: RealHardwareValidationAbsence
+    datatype: string
+  - name: id
+    owner_class: OpenedHardwareValidationSource
+    datatype: string
+  - name: label
+    owner_class: OpenedHardwareValidationSource
+    datatype: string
+  - name: source_url
+    owner_class: OpenedHardwareValidationSource
+    datatype: iri
+  - name: retrieved_at
+    owner_class: OpenedHardwareValidationSource
+    datatype: datetime
+  - name: missing_required_field
+    owner_class: OpenedHardwareValidationSource
+    datatype: string
+  - name: seed
+    owner_class: OpenedHardwareValidationSource
+    datatype: string
+  - name: score
+    owner_class: OpenedHardwareValidationSource
     datatype: string
   - name: id
     owner_class: Conflict

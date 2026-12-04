@@ -685,7 +685,7 @@ mod tests {
         assert_eq!(again, expected);
     }
 
-    /// Every `src/*.rs` module linked into the binary except the live fetch commands.
+    /// Every production `src/**/*.rs` module linked into the binary except live fetch.
     const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         ("ask.rs", include_str!("ask.rs")),
         ("ask_search.rs", include_str!("ask_search.rs")),
@@ -694,6 +694,10 @@ mod tests {
         ("collect_search.rs", include_str!("collect_search.rs")),
         ("compare.rs", include_str!("compare.rs")),
         ("evaluations.rs", include_str!("evaluations.rs")),
+        (
+            "hardware_validations/mod.rs",
+            include_str!("hardware_validations/mod.rs"),
+        ),
         ("front_matter.rs", include_str!("front_matter.rs")),
         ("json.rs", include_str!("json.rs")),
         ("lib.rs", include_str!("lib.rs")),
@@ -1169,23 +1173,47 @@ mod tests {
         assert!(err.contains("uses"), "{err}");
     }
 
+    fn production_src_rs_files() -> BTreeSet<String> {
+        use std::path::Path;
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = BTreeSet::new();
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir)
+                .unwrap_or_else(|error| panic!("read src directory '{}': {error}", dir.display()))
+            {
+                let path = entry.expect("src entry").path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                    let relative = path
+                        .strip_prefix(base)
+                        .unwrap_or_else(|error| {
+                            panic!("path '{}' is not under src: {error}", path.display())
+                        })
+                        .to_string_lossy()
+                        .into_owned();
+                    out.insert(relative);
+                }
+            }
+        }
+        walk(&src_dir, &src_dir, &mut files);
+        files
+    }
+
     #[test]
     fn offline_production_modules_cover_all_non_live_src_files() {
-        let src_dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
         let scanned: BTreeSet<&str> = OFFLINE_PRODUCTION_SOURCES
             .iter()
             .map(|(name, _)| *name)
             .collect();
         let excluded = ["live.rs", "http_bundle.rs", "tests.rs", "helper_tests.rs"];
-        for entry in std::fs::read_dir(&src_dir).expect("read src") {
-            let name = entry.expect("entry").file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with(".rs") || excluded.contains(&name.as_ref()) {
+        for relative in production_src_rs_files() {
+            if excluded.contains(&relative.as_str()) {
                 continue;
             }
             assert!(
-                scanned.contains(name.as_ref()),
-                "OFFLINE_PRODUCTION_SOURCES must include src/{name}"
+                scanned.contains(relative.as_str()),
+                "OFFLINE_PRODUCTION_SOURCES must include src/{relative}"
             );
         }
         for (module, source) in OFFLINE_PRODUCTION_SOURCES {
