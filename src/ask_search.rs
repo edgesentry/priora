@@ -1,10 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use relate::{Connection, Value};
 
 use crate::ask::{
     compile_intents, load_graph, pinned_robot_id, relate_value, render_links_and_models,
-    render_unresolved_conflicts, run_intents,
+    render_unresolved_conflicts, run_intents, LinkRow,
 };
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
@@ -369,7 +369,7 @@ pub(crate) fn load_conflicts(
                 continue;
             };
             let query = format!(
-                "MATCH (c:Conflict {{id: $cid, subject: $subj, claim_source_url: $claim_src}}), \
+                "MATCH (c:Conflict {{id: $cid, subject: $subj, claim_value: $claim_val, claim_source_url: $claim_src}}), \
                  (n:{} {{id: $node}}) CREATE (c)-[:{} {{asserting_source: $src}}]->(n)",
                 cypher_ident(kind),
                 cypher_ident(relationship)
@@ -379,6 +379,10 @@ pub(crate) fn load_conflicts(
                 (
                     "subj".to_owned(),
                     Value::String(group.subject.as_str().into()),
+                ),
+                (
+                    "claim_val".to_owned(),
+                    Value::String(claim_value.as_str().into()),
                 ),
                 (
                     "claim_src".to_owned(),
@@ -398,17 +402,63 @@ pub(crate) fn load_conflicts(
     Ok(groups)
 }
 
-// The unlinked-with-conflict section: the datasets and simulation assets
-// the compiled intents return — named SO-101, unlinked, and carrying an
-// unresolved conflict — each with the conflict's id and subject and both
-// claim values with their source URLs. Rows sort by id, conflict id, and
-// subject, and a node the linked section lists can never appear here: the
-// intents' not_exists sub-patterns keep it out.
+// Dataset nodes that name SO-101 in their repository id or label, carry no
+// `uses` edge to the pinned robot, and are not already carried by the linked
+// or unlinked-with-conflict intents.
+fn plain_unlinked_named_datasets(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    links: &[LinkRow],
+    already: &BTreeSet<String>,
+    robot_id: &str,
+) -> Vec<(String, String)> {
+    let linked: BTreeSet<String> = edges
+        .iter()
+        .filter_map(|row| {
+            let relation = column(row, "relation")?;
+            let to = column(row, "to")?;
+            let from = column(row, "from")?;
+            (relation == "uses" && to == robot_id).then(|| from.to_owned())
+        })
+        .chain(
+            links
+                .iter()
+                .filter(|(relation, _, _, _)| relation == "uses")
+                .map(|(_, id, _, _)| id.clone()),
+        )
+        .collect();
+    let mut rows = Vec::new();
+    for row in nodes {
+        if column(row, "kind") != Some("Dataset") {
+            continue;
+        }
+        let id = column(row, "id").unwrap_or("");
+        let label = column(row, "label").unwrap_or("");
+        let source_url = column(row, "source_url").unwrap_or("");
+        if !names_so101(source_url, label) {
+            continue;
+        }
+        if linked.contains(id) || already.contains(id) {
+            continue;
+        }
+        rows.push((id.to_owned(), label.to_owned()));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+// The unlinked-but-named-SO-101 section: datasets and simulation assets
+// without a `uses`/`describes` link to the robot. Rows from the committed
+// unlinked intents carry an unresolved conflict; other SO-101-named datasets
+// from the recording appear with no conflict subsection.
 fn render_unlinked(
     conn: &mut Connection,
     intents: &[CompiledUnlinkedIntent],
     groups: &[ConflictGroup],
     robot_id: &str,
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    links: &[LinkRow],
 ) -> Result<String, String> {
     let mut rows: Vec<(String, String, String, String)> = Vec::new();
     for intent in intents {
@@ -432,6 +482,11 @@ fn render_unlinked(
     }
     rows.sort_by(|a, b| (&a.0, &a.2, &a.3).cmp(&(&b.0, &b.2, &b.3)));
     rows.dedup();
+    let conflict_ids: BTreeSet<String> = rows.iter().map(|(id, _, _, _)| id.clone()).collect();
+    for (id, label) in plain_unlinked_named_datasets(nodes, edges, links, &conflict_ids, robot_id) {
+        rows.push((id, label, String::new(), String::new()));
+    }
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
     if rows.is_empty() {
         return Ok(format!("Unlinked but named {robot_id}: none\n"));
     }
@@ -441,6 +496,9 @@ fn render_unlinked(
             out.push_str(&format!("  {id}\n"));
         } else {
             out.push_str(&format!("  {id}  {label}\n"));
+        }
+        if conflict_id.is_empty() {
+            continue;
         }
         out.push_str(&format!("    conflict: [{conflict_id}] {subject}\n"));
         let group = groups
@@ -478,7 +536,9 @@ pub(crate) fn ask_search_parquet_dir(parquet_dir: &str) -> Result<String, String
     let (links, models) = run_intents(&mut conn, &intents)?;
 
     let mut out = render_links_and_models(&robot_id, &links, &models);
-    out.push_str(&render_unlinked(&mut conn, &unlinked, &groups, &robot_id)?);
+    out.push_str(&render_unlinked(
+        &mut conn, &unlinked, &groups, &robot_id, &nodes, &edges, &links,
+    )?);
     out.push_str(&render_unresolved_conflicts(&conflicts)?);
     Ok(out)
 }

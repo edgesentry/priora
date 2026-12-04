@@ -21,7 +21,7 @@ const MANIFEST_DIR: &str = env!("CARGO_MANIFEST_DIR");
 // copied from recording-stdout.txt: the Menagerie asset `describes` the
 // SO-101 Robot, the arash2060 dataset and the youliangtan table-cleanup
 // dataset `use` it, each with the URL that asserts the link. No `uses` row
-// for the svla dataset node id "1".
+// for the svla dataset lerobot/svla_so101_pickplace.
 const RECORDED_ROWS: [(&str, &str, &str); 3] = [
     (
         "describes",
@@ -30,23 +30,23 @@ const RECORDED_ROWS: [(&str, &str, &str); 3] = [
     ),
     (
         "uses",
-        "2",
+        "arash2060/so101-generalist-pretrain-v1",
         "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json",
     ),
     (
         "uses",
-        "3",
+        "youliangtan/so101-table-cleanup",
         "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json",
     ),
 ];
 
 // The (model, dataset, asserting source) rows the recording's models section
 // printed, copied from recording-stdout.txt: the smolvla3 model derived from
-// the table-cleanup dataset (node id "3"), asserted by the model README's
-// blob URL at the pinned sha.
+// the table-cleanup dataset, asserted by the model README's blob URL at the
+// pinned sha.
 const RECORDED_MODEL_ROWS: [(&str, &str, &str); 1] = [(
     "DozenDucc/smolvla3",
-    "3",
+    "youliangtan/so101-table-cleanup",
     "https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md",
 )];
 
@@ -220,7 +220,7 @@ fn so101_dataset_ids() -> BTreeSet<String> {
 
 /// `ask` on the recorded Parquet lists exactly the three links the real live
 /// fetch recorded, each with its asserting URL — and no `uses` row for the
-/// svla dataset node id "1", whose robot-type conflict stays unresolved.
+/// svla dataset, whose robot-type conflict stays unresolved.
 #[test]
 fn ask_lists_exactly_the_recorded_link_rows() {
     let rows = linked_rows(&ask_live());
@@ -239,10 +239,10 @@ fn ask_lists_exactly_the_recorded_link_rows() {
         "the recorded Parquet must answer exactly the recorded rows"
     );
     assert!(
-        !rows
-            .iter()
-            .any(|(relation, id, _)| relation.as_str() == "uses" && id.as_str() == "1"),
-        "the svla dataset (node id \"1\") stays an unresolved conflict; a claim is not an assertion"
+        !rows.iter().any(|(relation, id, _)| {
+            relation.as_str() == "uses" && id.as_str() == "lerobot/svla_so101_pickplace"
+        }),
+        "the svla dataset stays an unresolved conflict; a claim is not an assertion"
     );
 }
 

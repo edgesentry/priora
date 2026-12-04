@@ -486,8 +486,6 @@ dependencies = [
 [[package]]
 name = "ontographia-core"
 version = "0.1.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c01b4af0eb783d7ba7666305e98c97bac45ee90516e8243b751591023ee5a58"
 dependencies = [
  "indexmap",
  "schemars",
@@ -596,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "priora"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "ontographia-adapters",
  "ontographia-core",

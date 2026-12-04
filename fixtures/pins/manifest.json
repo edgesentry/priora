@@ -1,7 +1,7 @@
 {
   "nodes": [
     {
-      "id": "1",
+      "id": "lerobot/svla_so101_pickplace",
       "kind": "Dataset",
       "label": "lerobot/svla_so101_pickplace dataset",
       "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
@@ -19,7 +19,7 @@
       "license_file": "so-arm100/LICENSE"
     },
     {
-      "id": "2",
+      "id": "arash2060/so101-generalist-pretrain-v1",
       "kind": "Dataset",
       "label": "arash2060/so101-generalist-pretrain-v1 dataset",
       "source_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1",

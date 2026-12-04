@@ -379,7 +379,9 @@ fn http_compare_reports_revision_changes_matching_local_compare() {
     ]));
     assert_eq!(http_out, local_out);
     assert!(
-        http_out.contains("Revision-changed linked assets:\n  uses 2"),
+        http_out.contains(
+            "Revision-changed linked assets:\n  uses arash2060/so101-generalist-pretrain-v1",
+        ),
         "{http_out}"
     );
     assert!(http_out.contains("old asserting_source:"), "{http_out}");

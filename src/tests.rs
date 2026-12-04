@@ -40,6 +40,8 @@ const ROBOT_URL: &str =
 const ROBOT_LABEL: &str = "SO-101 follower arm (SO-ARM100 open hardware repository)";
 const DATASET2_URL: &str = "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1";
 const DATASET2_INFO_URL: &str = "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json";
+const SVLA_DATASET: &str = "lerobot/svla_so101_pickplace";
+const ARASH_DATASET: &str = "arash2060/so101-generalist-pretrain-v1";
 const PINNED_RETRIEVED: &str = "2026-12-02T02:28:25Z";
 
 // The pinned public values issue #20 commits: the Menagerie
@@ -177,16 +179,16 @@ fn unknown_argument_is_an_error() {
 fn listing_shows_the_committed_nodes_and_edges() {
     let output = listing();
     let expected = format!(
-        "Nodes:\n  [1] lerobot/svla_so101_pickplace dataset\n    kind: Dataset\n    \
+        "Nodes:\n  [{SVLA_DATASET}] lerobot/svla_so101_pickplace dataset\n    kind: Dataset\n    \
          source_url: {REPO_URL}\n    retrieved_at: {RETRIEVED}\n    license: apache-2.0\n    \
          info_json_url: {INFO_URL}\n    codebase_version: v3.0\n  [SO-101] {ROBOT_LABEL}\n    \
          kind: Robot\n    source_url: {ROBOT_URL}\n    retrieved_at: {PINNED_RETRIEVED}\n    \
-         license: Apache-2.0\n  [2] arash2060/so101-generalist-pretrain-v1 dataset\n    \
+         license: Apache-2.0\n  [{ARASH_DATASET}] arash2060/so101-generalist-pretrain-v1 dataset\n    \
          kind: Dataset\n    source_url: {DATASET2_URL}\n    retrieved_at: {PINNED_RETRIEVED}\n    \
          license: apache-2.0\n    info_json_url: {DATASET2_INFO_URL}\n    \
          codebase_version: v3.0\n  [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    \
          source_url: {MENAGERIE_TREE_URL}\n    retrieved_at: {ASSET_RETRIEVED}\n    \
-         license: Apache-2.0\n    format: MJCF\nEdges:\n  [2] --uses--> [SO-101]\n    \
+         license: Apache-2.0\n    format: MJCF\nEdges:\n  [{ARASH_DATASET}] --uses--> [SO-101]\n    \
          asserting_source: {DATASET2_INFO_URL}\n  [{ASSET_ID}] --describes--> [SO-101]\n    \
          asserting_source: {MENAGERIE_TREE_URL}\n{}",
         committed_conflicts_block()
@@ -263,7 +265,7 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
         .collect();
     assert_eq!(
         ids,
-        ["1", "SO-101", "2", ASSET_ID],
+        [SVLA_DATASET, "SO-101", ARASH_DATASET, ASSET_ID],
         "node order is part of the committed bytes"
     );
 
@@ -384,7 +386,7 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
     assert_eq!(
         edge_facts,
         vec![
-            ("2", "SO-101", "uses", DATASET2_INFO_URL),
+            (ARASH_DATASET, "SO-101", "uses", DATASET2_INFO_URL),
             (ASSET_ID, "SO-101", "describes", MENAGERIE_TREE_URL),
         ],
         "edge order and facts are part of the committed bytes"
@@ -493,8 +495,8 @@ fn no_committed_edge_touches_the_dataset_named_in_a_conflict_claim() {
     }
     assert_eq!(
         named,
-        ["1"],
-        "only dataset '1' is named by a conflict claim"
+        [SVLA_DATASET],
+        "only the svla dataset is named by a conflict claim"
     );
 
     let edges = doc
@@ -677,7 +679,10 @@ fn unknown_relationship_fails_the_check() {
 fn domain_and_range_mismatch_fails_the_check() {
     // The committed `uses` edge with its `from` end pointing at the Robot
     // instead of a Dataset: the relation's domain no longer holds.
-    let snapshot = mutated_fixture(&[("\"from\": \"2\"", "\"from\": \"SO-101\"")]);
+    let snapshot = mutated_fixture(&[(
+        "\"from\": \"arash2060/so101-generalist-pretrain-v1\"",
+        "\"from\": \"SO-101\"",
+    )]);
     let error =
         check_snapshot_texts(&snapshot).expect_err("a domain/range mismatch must fail the check");
     assert!(
@@ -773,14 +778,16 @@ fn describes_in_the_reverse_direction_fails_the_check() {
 fn describes_from_a_dataset_fails_the_check() {
     // The from-class of `describes` is SimulationAsset, so the committed
     // Dataset node cannot use it even with a Robot on the to side.
-    let snapshot = describes_snapshot(
-        "{\"from\": \"1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
-         \"asserting_source\": \"https://example.com/claims/1-describes-so101\"}",
-    );
+    let snapshot = describes_snapshot(&format!(
+        "{{\"from\": \"{SVLA_DATASET}\", \"to\": \"SO-101\", \"relation\": \"describes\", \
+             \"asserting_source\": \"https://example.com/claims/svla-describes-so101\"}}"
+    ));
     let error = check_snapshot_texts(&snapshot)
         .expect_err("a Dataset -> Robot `describes` edge must fail the check");
     assert!(
-        error.contains("'from' endpoint '1' has kind 'Dataset', expected 'SimulationAsset'"),
+        error.contains(&format!(
+            "'from' endpoint '{SVLA_DATASET}' has kind 'Dataset', expected 'SimulationAsset'"
+        )),
         "{error}"
     );
 }
@@ -936,7 +943,10 @@ fn listing_the_emitted_snapshot_keeps_the_committed_facts() {
     assert!(output.contains("kind: Dataset"), "{output}");
     assert!(output.contains("kind: Robot"), "{output}");
     assert!(output.contains("kind: SimulationAsset"), "{output}");
-    assert!(output.contains("  [2] --uses--> [SO-101]"), "{output}");
+    assert!(
+        output.contains(&format!("  [{ARASH_DATASET}] --uses--> [SO-101]")),
+        "{output}"
+    );
     assert!(
         output.contains(&format!("    asserting_source: {DATASET2_INFO_URL}\n")),
         "{output}"
@@ -1356,7 +1366,12 @@ fn a_mutated_codebase_version_changes_the_rebuild() {
     );
     let doc = parsed_file(&out);
     assert_eq!(
-        text(node_with_id(&doc, "2"), "codebase_version", "node").expect("codebase_version"),
+        text(
+            node_with_id(&doc, ARASH_DATASET),
+            "codebase_version",
+            "node"
+        )
+        .expect("codebase_version"),
         "v2.1.0"
     );
     let _ = fs::remove_dir_all(&pins);
@@ -1402,8 +1417,8 @@ fn a_mutated_robot_type_loses_the_uses_edge() {
         let from = text(edge, "from", "edge").expect("from");
         let to = text(edge, "to", "edge").expect("to");
         assert!(
-            from != "2" && to != "2",
-            "the uses edge from dataset '2' must disappear, and no replacement edge may touch it"
+            from != ARASH_DATASET && to != ARASH_DATASET,
+            "the uses edge from the arash dataset must disappear, and no replacement edge may touch it"
         );
     }
     let _ = fs::remove_dir_all(&pins);
@@ -1509,7 +1524,7 @@ fn traverse_of_the_committed_fixture_lists_both_linked_assets() {
         .expect("traverse of the committed fixture should succeed");
 
     let expected = format!(
-        "Linked from SO-101:\n  [2] arash2060/so101-generalist-pretrain-v1 dataset\n    \
+        "Linked from SO-101:\n  [{ARASH_DATASET}] arash2060/so101-generalist-pretrain-v1 dataset\n    \
          kind: Dataset\n    relation: uses\n    asserting_source: {DATASET2_INFO_URL}\n  \
          [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    relation: describes\n    \
          asserting_source: {MENAGERIE_TREE_URL}\n{}",
@@ -1517,7 +1532,7 @@ fn traverse_of_the_committed_fixture_lists_both_linked_assets() {
     );
     assert_eq!(output, expected);
     assert!(
-        !output.contains("[1]"),
+        !output.contains(&format!("  [{SVLA_DATASET}]")),
         "a conflict claim must not turn into a link: {output}"
     );
 }
@@ -1700,23 +1715,14 @@ fn traverse_lists_a_simulation_asset_that_describes_the_robot() {
     fs::write(&path, snapshot).expect("the mutated snapshot should be writable");
     let output = run(&args(&["traverse", path.as_str(), "SO-101"]))
         .expect("traverse of a describes snapshot should succeed");
-    let linked = [
-        "Linked from SO-101:",
-        "  [2] arash2060/so101-generalist-pretrain-v1 dataset",
-        "    kind: Dataset",
-        "    relation: uses",
-        &format!("    asserting_source: {DATASET2_INFO_URL}"),
-        &format!("  [{ASSET_ID}] {ASSET_LABEL}"),
-        "    kind: SimulationAsset",
-        "    relation: describes",
-        &format!("    asserting_source: {MENAGERIE_TREE_URL}"),
-        "  [s1] so101 pick-place scene (synthetic)",
-        "    kind: SimulationAsset",
-        "    relation: describes",
-        "    asserting_source: https://example.com/claims/s1-describes-so101",
-    ]
-    .join("\n")
-        + "\n";
+    let linked = format!(
+        "Linked from SO-101:\n  [{ARASH_DATASET}] arash2060/so101-generalist-pretrain-v1 dataset\n    \
+         kind: Dataset\n    relation: uses\n    asserting_source: {DATASET2_INFO_URL}\n  \
+         [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    relation: describes\n    \
+         asserting_source: {MENAGERIE_TREE_URL}\n  [s1] so101 pick-place scene (synthetic)\n    \
+         kind: SimulationAsset\n    relation: describes\n    \
+         asserting_source: https://example.com/claims/s1-describes-so101\n"
+    );
     assert_eq!(
         output,
         linked + &committed_conflicts_block(),
@@ -2010,7 +2016,7 @@ fn traverse_refuses_a_snapshot_whose_node_already_has_snapshot_id() {
     let error = run(&args(&["traverse", path.as_str(), "SO-101"]))
         .expect_err("traverse must refuse to overwrite a JSON 'snapshot_id'");
     assert!(
-        error.contains("node '1'"),
+        error.contains(&format!("node '{SVLA_DATASET}'")),
         "the error must name the node: {error}"
     );
     assert!(error.contains("snapshot_id"), "{error}");
@@ -2218,14 +2224,14 @@ fn ask_on_parquet_from_the_committed_pins_answers_the_pinned_links() {
         "Linked to SO-101 (Ontographia intents on Relate):\n  \
          describes {ASSET_ID}  {ASSET_LABEL}\n    \
          asserting_source: {MENAGERIE_TREE_URL}\n  \
-         uses      2  arash2060/so101-generalist-pretrain-v1 dataset\n    \
+         uses      {ARASH_DATASET}  arash2060/so101-generalist-pretrain-v1 dataset\n    \
          asserting_source: {DATASET2_INFO_URL}\n\
          Models derived from datasets linked to SO-101: none\n{}",
         unresolved_conflicts_block()
     );
     assert_eq!(answer, expected);
     assert!(
-        !answer.contains("  uses      1 "),
+        !answer.contains(&format!("  uses      {SVLA_DATASET} ")),
         "a conflict claim must not turn into a uses row: {answer}"
     );
     let _ = fs::remove_dir_all(&dir);
@@ -3514,11 +3520,11 @@ fn ask_search_on_the_committed_pins_lists_the_unlinked_conflicted_dataset() {
         "Linked to SO-101 (Ontographia intents on Relate):\n  \
          describes {ASSET_ID}  {ASSET_LABEL}\n    \
          asserting_source: {MENAGERIE_TREE_URL}\n  \
-         uses      2  arash2060/so101-generalist-pretrain-v1 dataset\n    \
+         uses      {ARASH_DATASET}  arash2060/so101-generalist-pretrain-v1 dataset\n    \
          asserting_source: {DATASET2_INFO_URL}\n\
          Models derived from datasets linked to SO-101: none\n\
          Unlinked but named SO-101:\n  \
-         1  lerobot/svla_so101_pickplace dataset\n    \
+         {SVLA_DATASET}  lerobot/svla_so101_pickplace dataset\n    \
          conflict: [dataset-robot-type] robot type of lerobot/svla_so101_pickplace\n    \
          claim: SO-101 (repository name implies SO-101)\n      \
          source_url: {REPO_URL}\n    \

@@ -287,7 +287,7 @@ pub(crate) fn pinned_pins(pins_dir: &str, retrieved_at: &str) -> Result<Vec<Json
 
     Ok(vec![
             obj(vec![
-                ("id", string_value("1")),
+                ("id", string_value(SVLA_DATASET)),
                 ("kind", string_value("Dataset")),
                 ("label", string_value("lerobot/svla_so101_pickplace dataset")),
                 (
@@ -319,7 +319,7 @@ pub(crate) fn pinned_pins(pins_dir: &str, retrieved_at: &str) -> Result<Vec<Json
                 ("license_file", string_value("so-arm100/LICENSE")),
             ]),
             obj(vec![
-                ("id", string_value("2")),
+                ("id", string_value(ARASH_DATASET)),
                 ("kind", string_value("Dataset")),
                 (
                     "label",
@@ -340,7 +340,7 @@ pub(crate) fn pinned_pins(pins_dir: &str, retrieved_at: &str) -> Result<Vec<Json
                 ("info_json", string_value("so101-generalist-pretrain-v1/info.json")),
             ]),
             obj(vec![
-                ("id", string_value("3")),
+                ("id", string_value(TABLE_DATASET)),
                 ("kind", string_value("Dataset")),
                 (
                     "label",
