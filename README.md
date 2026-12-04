@@ -1,6 +1,6 @@
 # priora
 
-Local CLI entry point: `cargo run -- --help` (CLI name `priora` is provisional; product name undecided).
+Entry point: `priora --help` (or `cargo run -- --help`; CLI name `priora` is provisional) documents the fetch → `schema` → `query` path among all commands.
 List the local fixture: `cargo run -- list fixtures/snapshot.json`.
 Check the fixture against the schema (CI runs it): `cargo run -- check fixtures/snapshot.json schema.json` (`schema.json` from `ontographia schema ontology/lineage.native.yaml --json-out schema.json`; never hand-edit it).
 Rebuild the fixture from the pinned public metadata in `fixtures/pins/` (no network, byte-identical): `cargo run -- rebuild fixtures/pins OUT.json`; emit it with the same canonical bytes: `cargo run -- emit fixtures/snapshot.json OUT.json`.

@@ -499,13 +499,20 @@ fn query_rejects_intent_that_does_not_fit_the_ontology() {
   "return": [{"alias": "x", "property": "id", "as_name": "id"}]
 }"#,
     );
-    failure(
-        &priora(&[
-            "query",
-            fixture_dir("live").as_str(),
-            intent.0.to_str().unwrap(),
-        ]),
-        "cannot compile intent",
+    let output = priora(&[
+        "query",
+        fixture_dir("live").as_str(),
+        intent.0.to_str().unwrap(),
+    ]);
+    failure(&output, "cannot compile intent");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("NotInOntology"),
+        "rejection must name the unknown class:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("priora schema"),
+        "rejection must point to priora schema:\n{stderr}"
     );
 }
 
