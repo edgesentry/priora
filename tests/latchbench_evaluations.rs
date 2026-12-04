@@ -197,11 +197,11 @@ fn collector_reproduces_the_bundle_and_exact_recorded_cells() {
             &[
                 (
                     "environment_version",
-                    "isaaclab-so101 12a3ecc; IsaacLab-Arena aa36f19",
+                    "IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc",
                 ),
                 ("license", "Apache-2.0"),
                 ("metric", "telemetry-vs-oracle gap-closure"),
-                ("model_version", "GR00T N1.7 (v0 and v1 fine-tunes)"),
+                ("model_version", "GR00T N1.7 v0 and v1 fine-tunes"),
             ],
         ),
     ];
@@ -280,10 +280,34 @@ fn collector_refuses_unproven_records_without_writing() {
             "states a seed",
         ),
         (
-            "environment",
+            "environment-isaaclab",
             "12a3ecc",
             "deadbeef",
-            "pinned environment versions",
+            "environment version verbatim",
+        ),
+        (
+            "environment-arena",
+            "IsaacLab-Arena aa36f19",
+            "IsaacLab-Arena deadbeef",
+            "environment version verbatim",
+        ),
+        (
+            "relationship",
+            "GR00T N1.7 fine-tunes",
+            "GR00T N9 fine-tunes",
+            "evaluated_in",
+        ),
+        (
+            "metric-verbatim",
+            "telemetry-vs-oracle gap-closure",
+            "gap-closure",
+            "gap-closure metric verbatim",
+        ),
+        (
+            "score",
+            "\"seed\": {\n          \"present\": false\n        }",
+            "\"seed\": {\n          \"present\": false\n        },\n        \"score\": {\n          \"present\": true\n        }",
+            "states a score",
         ),
         (
             "revision",
@@ -305,16 +329,16 @@ fn collector_refuses_unproven_records_without_writing() {
         ),
         (
             "model",
-            "GR00T N1.7",
+            "GR00T N1.7 v0 and v1 fine-tunes",
             "GR00T N9",
-            "does not state GR00T N1.7",
+            "model version verbatim",
         ),
         ("license", "Apache-2.0", "MIT", "does not state Apache-2.0"),
         (
-            "metric",
-            "gap-closure metric",
+            "metric-missing",
+            "telemetry-vs-oracle gap-closure",
             "gap metric",
-            "does not state the gap-closure metric",
+            "gap-closure metric verbatim",
         ),
         (
             "url",

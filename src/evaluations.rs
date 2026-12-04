@@ -11,6 +11,24 @@ const RECORD_ID: &str = "latchbench-github";
 const RECORD_URL: &str = "https://github.com/UD-Y/latchbench";
 const INTENT: &str = "evaluations_on_robot_environment";
 
+const MODEL_VERSION: &str = "GR00T N1.7 v0 and v1 fine-tunes";
+const ENVIRONMENT_VERSION: &str = "IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc";
+const LICENSE_VALUE: &str = "Apache-2.0";
+const METRIC: &str = "telemetry-vs-oracle gap-closure";
+
+// Each emitted edge relation must be justified by every phrase appearing in the record corpus.
+const DOCUMENTED_RELATIONSHIPS: &[(&str, &[&str])] = &[
+    (
+        "evaluated_in",
+        &["GR00T N1.7 fine-tunes", "Isaac Lab-Arena benchmark"],
+    ),
+    ("run_on", &["isaaclab-so101 12a3ecc", "RJ45 insertion"]),
+    (
+        "describes",
+        &["SO-101 RJ45 insertion", "isaaclab-so101 12a3ecc"],
+    ),
+];
+
 fn field<'a>(value: &'a Json, path: &[&str]) -> Option<&'a Json> {
     path.iter().try_fold(value, |value, key| value.get(key))
 }
@@ -25,6 +43,61 @@ fn require(condition: bool, cause: &str) -> Result<(), String> {
     } else {
         Err(format!("error: {RECORD_ID} {cause}"))
     }
+}
+
+fn record_corpus(record: &Json) -> String {
+    [
+        page_text(record, &["contains"]),
+        page_text(record, &["license", "as_on_page"]),
+        page_text(
+            record,
+            &["provenance_fields", "model_version", "as_on_page"],
+        ),
+        page_text(
+            record,
+            &[
+                "provenance_fields",
+                "environment_or_asset_version",
+                "as_on_page",
+            ],
+        ),
+    ]
+    .join("\n")
+}
+
+fn require_stated(corpus: &str, value: &str, cause: &str) -> Result<(), String> {
+    require(corpus.contains(value), cause)
+}
+
+fn require_documented_relationships(corpus: &str) -> Result<(), String> {
+    for (relation, phrases) in DOCUMENTED_RELATIONSHIPS {
+        for phrase in *phrases {
+            require_stated(
+                corpus,
+                phrase,
+                &format!("does not document the '{relation}' relationship"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_unmodeled_provenance_flags(record: &Json) -> Result<(), String> {
+    for (name, message) in [
+        ("seed", "states a seed, which this collector does not model"),
+        (
+            "score",
+            "states a score, which this collector does not model",
+        ),
+    ] {
+        if matches!(
+            field(record, &["provenance_fields", name]).and_then(|field| field.get("present")),
+            Some(Json::Bool(true))
+        ) {
+            return Err(format!("error: {RECORD_ID} {message}"));
+        }
+    }
+    Ok(())
 }
 
 fn checked_source(record: &Json) -> Result<(&str, String), String> {
@@ -42,43 +115,20 @@ fn checked_source(record: &Json) -> Result<(&str, String), String> {
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
         "has no 40-character lowercase hex pinned revision",
     )?;
-    require(
-        page_text(
-            record,
-            &["provenance_fields", "model_version", "as_on_page"],
-        )
-        .contains("GR00T N1.7"),
-        "does not state GR00T N1.7",
-    )?;
-    let environment = page_text(
-        record,
-        &[
-            "provenance_fields",
-            "environment_or_asset_version",
-            "as_on_page",
-        ],
-    );
-    require(
-        environment.contains("isaaclab-so101 12a3ecc")
-            && environment.contains("IsaacLab-Arena aa36f19"),
-        "does not state both pinned environment versions",
-    )?;
-    require(
-        page_text(record, &["license", "as_on_page"]).contains("Apache-2.0"),
-        "does not state Apache-2.0",
-    )?;
-    require(
-        page_text(record, &["contains"]).contains("gap-closure metric"),
-        "does not state the gap-closure metric",
-    )?;
-    // A stated seed is outside this increment; never discard or invent one.
-    require(
-        matches!(
-            field(record, &["provenance_fields", "seed"]).and_then(|seed| seed.get("present")),
-            Some(Json::Bool(false))
+    let corpus = record_corpus(record);
+    for (value, cause) in [
+        (MODEL_VERSION, "does not state the model version verbatim"),
+        (
+            ENVIRONMENT_VERSION,
+            "does not state the environment version verbatim",
         ),
-        "states a seed, which this collector does not model",
-    )?;
+        (LICENSE_VALUE, "does not state Apache-2.0"),
+        (METRIC, "does not state the gap-closure metric verbatim"),
+    ] {
+        require_stated(&corpus, value, cause)?;
+    }
+    require_documented_relationships(&corpus)?;
+    refuse_unmodeled_provenance_flags(record)?;
     let retrieved_at = text(record, "retrieved_at", "latchbench-github record")
         .map_err(|error| format!("error: {error}"))?;
     Ok((retrieved_at, format!("{url}/tree/{revision}")))
@@ -142,16 +192,10 @@ fn latchbench_document(record: &Json) -> Result<Json, String> {
             retrieved,
             &source,
             vec![
-                (
-                    "model_version",
-                    string_value("GR00T N1.7 (v0 and v1 fine-tunes)"),
-                ),
-                (
-                    "environment_version",
-                    string_value("isaaclab-so101 12a3ecc; IsaacLab-Arena aa36f19"),
-                ),
-                ("license", string_value("Apache-2.0")),
-                ("metric", string_value("telemetry-vs-oracle gap-closure")),
+                ("model_version", string_value(MODEL_VERSION)),
+                ("environment_version", string_value(ENVIRONMENT_VERSION)),
+                ("license", string_value(LICENSE_VALUE)),
+                ("metric", string_value(METRIC)),
                 ("score", Json::Null),
                 ("seed", Json::Null),
             ],
@@ -197,18 +241,27 @@ pub(crate) fn collect_latchbench(records_path: &str, out_dir: &str) -> Result<St
     ))
 }
 
-fn value(row: &[Value], index: usize) -> &str {
+fn row_text_by_column<'a>(row: &'a [Value], columns: &[String], name: &str) -> &'a str {
+    let index = columns
+        .iter()
+        .position(|column| column == name)
+        .unwrap_or_else(|| panic!("missing return column '{name}'"));
     row.get(index).and_then(Value::as_string).unwrap_or("")
 }
 
-fn provenance(row: &[Value], index: usize) -> &str {
-    match value(row, index) {
+fn provenance<'a>(row: &'a [Value], columns: &[String], name: &str) -> &'a str {
+    match row_text_by_column(row, columns, name) {
         "" => "missing",
         value => value,
     }
 }
 
-fn render_answer(robot_id: &str, snapshot_id: &str, rows: &[Vec<Value>]) -> String {
+fn render_answer(
+    robot_id: &str,
+    snapshot_id: &str,
+    columns: &[String],
+    rows: &[Vec<Value>],
+) -> String {
     let heading = format!(
         "Simulation evaluations linked to {robot_id} (Ontographia intent on Relate, bundle {snapshot_id})"
     );
@@ -217,20 +270,33 @@ fn render_answer(robot_id: &str, snapshot_id: &str, rows: &[Vec<Value>]) -> Stri
     }
     let mut out = format!("{heading}:\n");
     for row in rows {
-        out.push_str(&format!("  {}  {}\n", value(row, 0), value(row, 1)));
-        out.push_str(&format!("    evaluation: {}\n", value(row, 2)));
-        out.push_str(&format!("    environment: {}\n", value(row, 9)));
-        for (name, index) in [
-            ("model_version", 3),
-            ("environment_version", 4),
-            ("license", 5),
-            ("metric", 7),
-            ("seed", 6),
-            ("score", 8),
+        out.push_str(&format!(
+            "  {}  {}\n",
+            row_text_by_column(row, columns, "model"),
+            row_text_by_column(row, columns, "model_label")
+        ));
+        out.push_str(&format!(
+            "    evaluation: {}\n",
+            row_text_by_column(row, columns, "evaluation")
+        ));
+        out.push_str(&format!(
+            "    environment: {}\n",
+            row_text_by_column(row, columns, "environment")
+        ));
+        for name in [
+            "model_version",
+            "environment_version",
+            "license",
+            "metric",
+            "seed",
+            "score",
         ] {
-            out.push_str(&format!("    {name}: {}\n", provenance(row, index)));
+            out.push_str(&format!("    {name}: {}\n", provenance(row, columns, name)));
         }
-        out.push_str(&format!("    asserting_source: {}\n", value(row, 10)));
+        out.push_str(&format!(
+            "    asserting_source: {}\n",
+            row_text_by_column(row, columns, "source")
+        ));
     }
     out
 }
@@ -246,7 +312,12 @@ fn answer_rows(
     let returned = graph
         .query_with_params(&intent.query, intent.params.clone())
         .map_err(|error| format!("error: the evaluation intent query failed: {error}"))?;
-    Ok(render_answer(&intent.robot_id, snapshot_id, &returned.rows))
+    Ok(render_answer(
+        &intent.robot_id,
+        snapshot_id,
+        &returned.header.columns,
+        &returned.rows,
+    ))
 }
 
 pub(crate) fn ask_evaluations(bundle_dir: &str) -> Result<String, String> {
@@ -351,7 +422,7 @@ mod tests {
             "{out}"
         );
         assert_eq!(
-            out.matches("    model_version: GR00T N1.7 (v0 and v1 fine-tunes)\n")
+            out.matches(&format!("    model_version: {MODEL_VERSION}\n"))
                 .count(),
             2
         );
@@ -416,6 +487,205 @@ mod tests {
         }
         assert!(intent.query.contains("-[link:evaluated_in]->"));
         assert!(intent.query.contains("link.asserting_source AS source"));
+    }
+
+    fn load_evaluation_records() -> Json {
+        let raw = fs::read_to_string(format!(
+            "{}/fixtures/evaluation-candidate-records.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("evaluation records fixture");
+        Parser::new(&raw)
+            .parse()
+            .expect("evaluation records fixture parses")
+    }
+
+    fn latchbench_fixture_record(records: &Json) -> &Json {
+        records
+            .get("records")
+            .and_then(Json::as_arr)
+            .expect("records array")
+            .iter()
+            .find(|record| record.get("id").and_then(Json::as_str) == Some(RECORD_ID))
+            .expect("latchbench-github record")
+    }
+
+    const EVALUATION_PROVENANCE_KEYS: &[&str] =
+        &["model_version", "environment_version", "license", "metric"];
+
+    fn evaluation_provenance_strings(doc: &Json) -> Vec<(&'static str, String)> {
+        let evaluation = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes")
+            .iter()
+            .find(|node| node.get("kind").and_then(Json::as_str) == Some("SimulationEvaluation"))
+            .expect("evaluation node");
+        EVALUATION_PROVENANCE_KEYS
+            .iter()
+            .filter_map(|key| {
+                evaluation
+                    .get(key)
+                    .and_then(Json::as_str)
+                    .map(|value| (*key, value.to_owned()))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_emitted_evaluation_provenance_value_is_verbatim_in_the_record() {
+        let records = load_evaluation_records();
+        let record = latchbench_fixture_record(&records);
+        let corpus = record_corpus(record);
+        let doc = latchbench_document(record).expect("latchbench document");
+        for (key, value) in evaluation_provenance_strings(&doc) {
+            assert!(
+                corpus.contains(&value),
+                "{key} value {value:?} is not stated verbatim in the record corpus"
+            );
+        }
+    }
+
+    fn edit_latchbench_record(raw: &str, old: &str, new: &str) -> String {
+        let start = raw
+            .find("\"id\": \"latchbench-github\"")
+            .expect("LatchBench record");
+        let end = start + raw[start..].find("\n    }").expect("record end");
+        assert!(raw[start..end].contains(old), "record must contain {old:?}");
+        format!(
+            "{}{}{}",
+            &raw[..start],
+            raw[start..end].replace(old, new),
+            &raw[end..]
+        )
+    }
+
+    #[test]
+    fn every_emitted_edge_relationship_is_documented_in_the_record() {
+        let records = load_evaluation_records();
+        let record = latchbench_fixture_record(&records);
+        let corpus = record_corpus(record);
+        for (relation, phrases) in DOCUMENTED_RELATIONSHIPS {
+            for phrase in *phrases {
+                assert!(
+                    corpus.contains(phrase),
+                    "relation {relation} requires phrase {phrase:?} in the record corpus"
+                );
+            }
+        }
+        let doc = latchbench_document(record).expect("document");
+        let edges = doc.get("edges").and_then(Json::as_arr).expect("edges");
+        assert_eq!(edges.len(), DOCUMENTED_RELATIONSHIPS.len());
+        for (relation, _) in DOCUMENTED_RELATIONSHIPS {
+            assert!(
+                edges
+                    .iter()
+                    .any(|edge| { edge.get("relation").and_then(Json::as_str) == Some(*relation) }),
+                "missing {relation} edge"
+            );
+        }
+    }
+
+    #[test]
+    fn collector_refuses_when_a_documented_relationship_is_not_stated() {
+        let raw = fs::read_to_string(format!(
+            "{}/fixtures/evaluation-candidate-records.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("evaluation records fixture");
+        let phrase = DOCUMENTED_RELATIONSHIPS[0].1[0];
+        let edited = edit_latchbench_record(&raw, phrase, "");
+        let records = Parser::new(&edited).parse().expect("edited records");
+        let record = latchbench_fixture_record(&records);
+        assert!(latchbench_document(record).is_err());
+    }
+
+    #[test]
+    fn collector_refuses_evaluation_provenance_not_stated_verbatim() {
+        let raw = fs::read_to_string(format!(
+            "{}/fixtures/evaluation-candidate-records.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("evaluation records fixture");
+        let edited = edit_latchbench_record(&raw, "telemetry-vs-oracle gap-closure", "gap-closure");
+        let records = Parser::new(&edited).parse().expect("edited records");
+        let record = latchbench_fixture_record(&records);
+        assert!(latchbench_document(record).is_err());
+    }
+
+    #[test]
+    fn collector_refuses_a_stated_score() {
+        let raw = fs::read_to_string(format!(
+            "{}/fixtures/evaluation-candidate-records.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("evaluation records fixture");
+        let edited = edit_latchbench_record(
+            &raw,
+            "\"seed\": {\n          \"present\": false\n        }",
+            "\"seed\": {\n          \"present\": false\n        },\n        \"score\": {\n          \"present\": true\n        }",
+        );
+        let records = Parser::new(&edited).parse().expect("edited records");
+        let record = latchbench_fixture_record(&records);
+        let err = latchbench_document(record).expect_err("score present true must be refused");
+        assert!(err.contains("states a score"));
+    }
+
+    #[test]
+    fn render_answer_reads_return_columns_by_name() {
+        let columns = [
+            "model",
+            "model_label",
+            "evaluation",
+            "model_version",
+            "environment_version",
+            "license",
+            "seed",
+            "metric",
+            "score",
+            "environment",
+            "source",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let row: Vec<Value> = columns
+            .iter()
+            .map(|name| Value::String(format!("col-{name}").into()))
+            .collect();
+        let expected = render_answer("SO-101", "snap", &columns, std::slice::from_ref(&row));
+        let mut shuffled_columns = columns.clone();
+        let mut shuffled_row = row.clone();
+        shuffled_columns.swap(0, 9);
+        shuffled_row.swap(0, 9);
+        shuffled_columns.swap(3, 7);
+        shuffled_row.swap(3, 7);
+        assert_eq!(
+            render_answer("SO-101", "snap", &shuffled_columns, &[shuffled_row]),
+            expected,
+            "render_answer must map rows by column name, not position"
+        );
+    }
+
+    #[test]
+    fn evaluation_query_result_columns_match_intent_return_aliases() {
+        let intent = compile_intent(INTENT).expect("compiled intent");
+        let golden: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/intents/evaluations_on_robot_environment.json"
+        )))
+        .expect("intent json");
+        let expected: Vec<String> = golden["return"]
+            .as_array()
+            .expect("return array")
+            .iter()
+            .map(|column| column["as_name"].as_str().expect("as_name").to_owned())
+            .collect();
+        let rows = recorded();
+        let mut graph = load_graph(&rows.0, &rows.1).expect("graph");
+        let returned = graph
+            .query_with_params(&intent.query, intent.params.clone())
+            .expect("query");
+        assert_eq!(returned.header.columns, expected);
     }
 
     #[test]
