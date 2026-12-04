@@ -1,5 +1,6 @@
 use crate::ask::ask_parquet_dir;
 use crate::ask_search::ask_search_parquet_dir;
+use crate::bundle::bundle;
 use crate::live::live_fetch_and_answer;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
@@ -20,6 +21,7 @@ Usage: priora [OPTIONS]
        priora ask <PARQUET_DIR>
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
+       priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -47,6 +49,8 @@ Commands:
                                         unlinked-with-conflict intents, and print each link's
                                         asserting source, the unlinked-but-named-SO-101 rows,
                                         and the unresolved conflicts
+  bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
+                                        Package recorded tables as a versioned static bundle
 
 Options:
   -h, --help     Print usage and exit
@@ -133,6 +137,14 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             ask_search_parquet_dir(&args[1])
+        }
+        Some("bundle") => {
+            if args.len() != 4 {
+                return Err(format!(
+                    "error: 'bundle' needs exactly three arguments: a Parquet directory, a bundle directory, and a snapshot id\n\n{USAGE}"
+                ));
+            }
+            bundle(&args[1], &args[2], &args[3])
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
