@@ -8,6 +8,9 @@ pub(crate) const SCHEMA_JSON: &str = include_str!("../schema.json");
 
 pub(crate) const SEARCH_SO101_JSON: &str = include_str!("../searches/so101.json");
 
+/// Intent JSON body printed at the end of `priora query --help`.
+pub const QUERY_HELP_INTENT_EXAMPLE: &str = include_str!("../intents/datasets_using_robot.json");
+
 /// Absolute path to committed `fixtures/` at build time; used only to refuse writes into
 /// the repository's recordings during development (no filesystem access required).
 pub(crate) const COMMITTED_FIXTURES_ABS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");

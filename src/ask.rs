@@ -239,6 +239,13 @@ pub(crate) struct CompiledQuery {
     pub(crate) params: BTreeMap<String, Value>,
 }
 
+fn intent_compile_error(intent_path: &str, error: &dyn std::fmt::Display) -> String {
+    format!(
+        "error: cannot compile intent '{intent_path}': {error}\n\
+         Hint: run `priora schema` for allowed node kinds, edge kinds, and properties."
+    )
+}
+
 pub(crate) fn compile_intent_file(intent_path: &str) -> Result<CompiledQuery, String> {
     let ontology = load_committed_ontology()?;
     let engine = ontographia_core::engine::Engine::new(ontology);
@@ -248,7 +255,7 @@ pub(crate) fn compile_intent_file(intent_path: &str) -> Result<CompiledQuery, St
         .map_err(|error| format!("error: invalid intent '{intent_path}': {error}"))?;
     let emitted = engine
         .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
-        .map_err(|error| format!("error: cannot compile intent '{intent_path}': {error}"))?;
+        .map_err(|error| intent_compile_error(intent_path, &error))?;
     let params = emitted
         .params
         .iter()

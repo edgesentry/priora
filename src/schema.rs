@@ -365,10 +365,13 @@ pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String
     Err(message)
 }
 
+/// Committed ontology schema JSON (also printed by `priora schema`).
+pub const COMMITTED_SCHEMA_JSON: &str = crate::embedded::SCHEMA_JSON;
+
 pub(crate) fn print_committed_lineage_schema() -> Result<String, String> {
-    serde_json::from_str::<serde_json::Value>(crate::embedded::SCHEMA_JSON)
+    serde_json::from_str::<serde_json::Value>(COMMITTED_SCHEMA_JSON)
         .map_err(|error| format!("error: committed schema.json is invalid JSON: {error}"))?;
-    Ok(format!("{}\n", crate::embedded::SCHEMA_JSON))
+    Ok(format!("{COMMITTED_SCHEMA_JSON}\n"))
 }
 
 pub(crate) fn check_snapshot(snapshot_path: &str, schema_path: &str) -> Result<String, String> {

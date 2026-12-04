@@ -118,6 +118,43 @@ fn dir_file_names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
+fn live_collected_bundle_preflight_prints_readable_asset_ids_not_numeric_indexes() {
+    let bundle = fixture("bundles/live-collected-mixed");
+    let overlay = fixture("overlays/so101-mjcf-pin.json");
+    let out = success(priora(&[
+        "preflight",
+        &bundle.display().to_string(),
+        &overlay.display().to_string(),
+    ]));
+    assert!(
+        out.contains("uses arash2060/so101-generalist-pretrain-v1  arash2060/so101-generalist-pretrain-v1 dataset"),
+        "{out}"
+    );
+    assert!(
+        out.contains(
+            "uses youliangtan/so101-table-cleanup  youliangtan/so101-table-cleanup dataset"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("derived_from: youliangtan/so101-table-cleanup"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("\n  uses 2 "),
+        "numeric manifest indexes must not appear as link targets:\n{out}"
+    );
+    assert!(
+        !out.contains("\n  uses 3 "),
+        "numeric manifest indexes must not appear as link targets:\n{out}"
+    );
+    assert!(
+        !out.contains("derived_from: 3\n"),
+        "derived_from must name the dataset repo id:\n{out}"
+    );
+}
+
+#[test]
 fn golden_cli_matches_committed_expected_output() {
     let bundle = fixture("bundles/so101-search");
     let overlay = fixture("overlays/so101-mjcf-pin.json");
