@@ -167,6 +167,9 @@ mod tests {
                     Some("https://example.com/v".to_owned()),
                 ))
             }),
+            ("forbidden local overlay prefix", |rows| {
+                set(&mut rows[0][0], "id", "local:probe")
+            }),
             ("not recorded on either endpoint", |rows| {
                 set(
                     &mut rows[1][0],

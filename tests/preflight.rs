@@ -474,6 +474,14 @@ fn dataset_revision_overlay_does_not_leak_into_any_documented_export_path() {
             .to_string(),
         &latchbench_out.display().to_string(),
     ]));
+    let evaluations_out = temp.path().join("collect-evaluations-out");
+    success(priora(&[
+        "collect-evaluations",
+        &fixture("evaluation-candidate-records.json")
+            .display()
+            .to_string(),
+        &evaluations_out.display().to_string(),
+    ]));
 
     let needles = ["zz-dataset-probe", "local:", "bbbbbbbbbbbbbbbb"];
     for target in [
@@ -482,6 +490,7 @@ fn dataset_revision_overlay_does_not_leak_into_any_documented_export_path() {
         &emit_out,
         &rebuild_out,
         &latchbench_out,
+        &evaluations_out,
     ] {
         assert_no_needles_in_path(target, &needles);
     }
