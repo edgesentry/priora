@@ -124,16 +124,21 @@ fn golden_cli_matches_committed_expected_output() {
 }
 
 #[test]
-fn so101_pinned_bundle_cli_succeeds_without_1006labs_row() {
+fn so101_pinned_bundle_cli_matches_committed_golden_output() {
     let bundle = fixture("bundles/so101-pinned");
     let overlay = fixture("overlays/so101-mjcf-pin.json");
-    let out = success(priora(&[
-        "preflight",
-        &bundle.display().to_string(),
-        &overlay.display().to_string(),
-    ]));
-    assert!(out.contains("on bundle so101-pinned "), "{out}");
-    assert!(!out.contains("1006labs/so101-table-clean-mujoco"), "{out}");
+    let expected = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/overlays/preflight-expected-pinned.txt"
+    ));
+    assert_eq!(
+        success(priora(&[
+            "preflight",
+            &bundle.display().to_string(),
+            &overlay.display().to_string(),
+        ])),
+        expected
+    );
 }
 
 #[test]

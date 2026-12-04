@@ -416,6 +416,18 @@ mod tests {
     }
 
     #[test]
+    fn so101_mjcf_pin_overlay_fixture_has_single_trailing_newline() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ));
+        assert!(
+            bytes.ends_with(b"}\n"),
+            "overlay fixture must end with a single trailing newline"
+        );
+    }
+
+    #[test]
     fn golden_matches_committed_expected_output() {
         let dir = format!(
             "{}/fixtures/bundles/so101-search",
@@ -435,26 +447,173 @@ mod tests {
         assert_eq!(again, expected);
     }
 
-    #[test]
-    fn production_code_makes_no_network_calls() {
+    /// Every `src/*.rs` module linked into the binary except the live fetch commands.
+    const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
+        ("ask.rs", include_str!("ask.rs")),
+        ("ask_search.rs", include_str!("ask_search.rs")),
+        ("bundle.rs", include_str!("bundle.rs")),
+        ("cli.rs", include_str!("cli.rs")),
+        ("compare.rs", include_str!("compare.rs")),
+        ("front_matter.rs", include_str!("front_matter.rs")),
+        ("json.rs", include_str!("json.rs")),
+        ("parquet.rs", include_str!("parquet.rs")),
+        ("preflight.rs", include_str!("preflight.rs")),
+        ("rebuild.rs", include_str!("rebuild.rs")),
+        ("render.rs", include_str!("render.rs")),
+        ("schema.rs", include_str!("schema.rs")),
+        ("search.rs", include_str!("search.rs")),
+        ("traverse.rs", include_str!("traverse.rs")),
+    ];
+
+    const NETWORK_API_NEEDLES: &[&str] = &[
+        concat!("std", "::net"),
+        concat!("std", "::process::Command"),
+        "Command::new",
+    ];
+
+    const ALLOWED_MANIFEST_DEPS: &[&str] = &[
+        "relate",
+        "ontographia-core",
+        "ontographia-adapters",
+        "parquet",
+        "serde_json",
+    ];
+
+    const FORBIDDEN_MANIFEST_DEPS: &[&str] = &[
+        "reqwest",
+        "ureq",
+        "hyper",
+        "curl",
+        "surf",
+        "isahc",
+        "attohttpc",
+        "tokio",
+    ];
+
+    fn production_rust_before_tests(source: &str) -> &str {
         #[allow(clippy::useless_concat)]
         let marker = concat!("#[cfg(test)]");
-        let source = include_str!("preflight.rs");
-        let Some(end) = source.find(marker) else {
-            panic!("test module marker not found");
-        };
-        let production = &source[..end];
-        for needle in [
-            concat!("std", "::net"),
-            "curl",
-            "Command",
-            concat!("http", "://"),
-        ] {
+        source.find(marker).map_or(source, |end| &source[..end])
+    }
+
+    fn assert_offline_module_has_no_network_api(source: &str, module: &str) {
+        let production = production_rust_before_tests(source);
+        for needle in NETWORK_API_NEEDLES {
             assert!(
                 !production.contains(needle),
-                "production preflight.rs must not contain {needle:?}"
+                "offline module {module} must not use network API {needle:?}"
             );
         }
+    }
+
+    #[test]
+    fn offline_production_modules_make_no_network_api_usage() {
+        assert!(
+            OFFLINE_PRODUCTION_SOURCES.len() >= 10,
+            "the offline scan must cover the preflight dependency graph, not only preflight.rs"
+        );
+        let names: Vec<_> = OFFLINE_PRODUCTION_SOURCES
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        for required in [
+            "ask.rs",
+            "ask_search.rs",
+            "bundle.rs",
+            "compare.rs",
+            "schema.rs",
+        ] {
+            assert!(
+                names.contains(&required),
+                "offline scan must include {required} so preflight-path network use is caught"
+            );
+        }
+        assert!(
+            !names.contains(&"live.rs"),
+            "live fetch belongs outside the offline module scan"
+        );
+        for (module, source) in OFFLINE_PRODUCTION_SOURCES {
+            assert_offline_module_has_no_network_api(source, module);
+        }
+    }
+
+    #[test]
+    fn manifest_direct_dependencies_are_offline_friendly() {
+        let manifest = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        let mut in_deps = false;
+        for line in manifest.lines() {
+            let trimmed = line.trim();
+            if trimmed == "[dependencies]" {
+                in_deps = true;
+                continue;
+            }
+            if trimmed.starts_with('[') {
+                if in_deps {
+                    break;
+                }
+                continue;
+            }
+            if !in_deps || trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let name = trimmed.split('=').next().unwrap().trim();
+            assert!(
+                ALLOWED_MANIFEST_DEPS.contains(&name),
+                "unexpected [dependencies] entry '{name}' for the offline preflight path"
+            );
+            assert!(
+                !FORBIDDEN_MANIFEST_DEPS.contains(&name),
+                "forbidden network-oriented dependency '{name}' in Cargo.toml"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_top_level_overlay_field_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ))
+        .replace(
+            "\"overlay_id\": \"so101-mjcf-pin-example\"",
+            "\"overlay_id\": \"so101-mjcf-pin-example\",\n  \"mystery\": \"x\"",
+        );
+        let tmp = std::env::temp_dir().join(format!(
+            "priora-overlay-top-level-extra-{}",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, raw).expect("temp overlay");
+        let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("extra top-level");
+        assert!(err.contains("unexpected field"), "{err}");
+        assert!(err.contains("mystery"), "{err}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn unknown_pin_overlay_field_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ))
+        .replace(
+            "\"commit\": \"608122e9ac330a753735f2e18aee73338e9ac407\"",
+            "\"commit\": \"608122e9ac330a753735f2e18aee73338e9ac407\",\n    \"extra\": \"x\"",
+        );
+        let tmp =
+            std::env::temp_dir().join(format!("priora-overlay-pin-extra-{}", std::process::id()));
+        std::fs::write(&tmp, raw).expect("temp overlay");
+        let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("extra pin field");
+        assert!(err.contains("unexpected field"), "{err}");
+        assert!(err.contains("pin"), "{err}");
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]
@@ -601,11 +760,7 @@ mod tests {
     }
 
     #[test]
-    fn so101_pinned_bundle_conflicts_match_search_except_golden_differs() {
-        let search_dir = format!(
-            "{}/fixtures/bundles/so101-search",
-            env!("CARGO_MANIFEST_DIR")
-        );
+    fn so101_pinned_bundle_matches_committed_golden_output() {
         let pinned_dir = format!(
             "{}/fixtures/bundles/so101-pinned",
             env!("CARGO_MANIFEST_DIR")
@@ -614,44 +769,13 @@ mod tests {
             "{}/fixtures/overlays/so101-mjcf-pin.json",
             env!("CARGO_MANIFEST_DIR")
         );
-        let search_out = preflight_bundle(&search_dir, &overlay_path).expect("search preflight");
-        let pinned_out = preflight_bundle(&pinned_dir, &overlay_path).expect("pinned preflight");
-        assert!(
-            pinned_out.contains("on bundle so101-pinned "),
-            "{pinned_out}"
-        );
-        assert!(
-            !pinned_out.contains("1006labs/so101-table-clean-mujoco"),
-            "{pinned_out}"
-        );
-        for id in ["menagerie-upstream-commit", "dataset-robot-type"] {
-            assert!(search_out.contains(&format!("[{id}]")), "{search_out}");
-            assert!(pinned_out.contains(&format!("[{id}]")), "{pinned_out}");
-        }
-        assert!(
-            search_out.contains(
-                "Unresolved public conflicts on affected assets:\n  [menagerie-upstream-commit]"
-            ),
-            "{search_out}"
-        );
-        assert!(
-            search_out.contains(
-                "Other unresolved public conflicts (not attached to an affected asset):\n  [dataset-robot-type]"
-            ),
-            "{search_out}"
-        );
-        assert!(
-            pinned_out.contains(
-                "Unresolved public conflicts on affected assets:\n  [menagerie-upstream-commit]"
-            ),
-            "{pinned_out}"
-        );
-        assert!(
-            pinned_out.contains(
-                "Other unresolved public conflicts (not attached to an affected asset):\n  [dataset-robot-type]"
-            ),
-            "{pinned_out}"
-        );
+        let expected = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/preflight-expected-pinned.txt"
+        ));
+        let out = preflight_bundle(&pinned_dir, &overlay_path).expect("pinned preflight");
+        assert_eq!(out, expected);
+        assert!(!out.contains("1006labs/so101-table-clean-mujoco"), "{out}");
     }
 
     #[test]
