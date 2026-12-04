@@ -9,8 +9,16 @@ pub(crate) const SCHEMA_JSON: &str = include_str!("../schema.json");
 
 pub(crate) const SEARCH_SO101_JSON: &str = include_str!("../searches/so101.json");
 
-/// Intent JSON body printed at the end of `priora query --help`.
-pub const QUERY_HELP_INTENT_EXAMPLE: &str = include_str!("../intents/datasets_using_robot.json");
+/// Intent JSON with `traverse`, printed in `priora query --help`.
+pub const QUERY_HELP_TRAVERSE_INTENT_EXAMPLE: &str =
+    include_str!("../intents/datasets_using_robot.json");
+
+/// Intent JSON without `traverse`, printed in `priora query --help`.
+pub const QUERY_HELP_UNLINKED_INTENT_EXAMPLE: &str =
+    include_str!("../intents/query_help_all_datasets.json");
+
+/// Back-compat alias: the traverse example from `query --help`.
+pub const QUERY_HELP_INTENT_EXAMPLE: &str = QUERY_HELP_TRAVERSE_INTENT_EXAMPLE;
 
 pub(crate) fn load_committed_ontology() -> Result<ontographia_core::com::CanonicalOntology, String>
 {

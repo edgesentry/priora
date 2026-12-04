@@ -109,6 +109,48 @@ fn schema_json_includes_robot_kind_uses_edge_and_id_property() {
 }
 
 #[test]
+fn schema_json_lists_asserting_source_on_uses_relationship() {
+    let stdout = success(priora(&["schema"]));
+    let doc: Value = serde_json::from_str(stdout.trim()).expect("schema JSON");
+    let uses = doc
+        .get("relationship_types")
+        .and_then(Value::as_object)
+        .and_then(|rels| rels.get("uses"))
+        .and_then(Value::as_object)
+        .expect("uses relationship");
+    assert_eq!(
+        uses.get("properties")
+            .and_then(Value::as_object)
+            .and_then(|props| props.get("asserting_source"))
+            .and_then(Value::as_str),
+        Some("iri"),
+        "uses must list asserting_source as an edge property"
+    );
+}
+
+#[test]
+fn schema_json_lists_conflict_claim_properties() {
+    let stdout = success(priora(&["schema"]));
+    let doc: Value = serde_json::from_str(stdout.trim()).expect("schema JSON");
+    let conflict = doc
+        .get("labels")
+        .and_then(Value::as_object)
+        .and_then(|labels| labels.get("Conflict"))
+        .and_then(Value::as_object)
+        .and_then(|body| body.get("properties"))
+        .and_then(Value::as_object)
+        .expect("Conflict label");
+    assert_eq!(
+        conflict.get("claim_value").and_then(Value::as_str),
+        Some("string")
+    );
+    assert_eq!(
+        conflict.get("claim_source_url").and_then(Value::as_str),
+        Some("iri")
+    );
+}
+
+#[test]
 fn root_help_documents_collect_search_then_schema_then_query() {
     let help = success(priora(&["--help"]));
     let collect = help
@@ -140,8 +182,8 @@ fn query_help_documents_workflow_and_includes_executable_intent_example() {
     let example = priora::cli::query_help_intent_example_from_help(&help)
         .expect("query --help must end with an Intent JSON example");
     assert_eq!(
-        example,
-        priora::cli::QUERY_HELP_INTENT_EXAMPLE,
+        example.trim_end(),
+        priora::cli::QUERY_HELP_INTENT_EXAMPLE.trim_end(),
         "help example must match the committed include_str! source"
     );
 }
@@ -161,12 +203,49 @@ fn query_help_intent_example_runs_on_live_fixture() {
     );
     for row in &rows {
         assert!(
-            row.get("asserting_source")
-                .and_then(Value::as_str)
-                .is_some(),
-            "each row must include asserting_source: {row}"
+            row.get("source").and_then(Value::as_str).is_some(),
+            "each row must include source from as_name: {row}"
+        );
+        assert!(
+            row.get("asserting_source").is_none(),
+            "rows must not add asserting_source when as_name is source: {row}"
         );
     }
+}
+
+#[test]
+fn query_help_documents_intents_without_traverse() {
+    let help = success(priora(&["query", "--help"]));
+    assert!(
+        help.contains("without `traverse`"),
+        "query --help must say traverse is optional:\n{help}"
+    );
+    assert!(
+        help.contains("with or without edges"),
+        "query --help must describe unlinked nodes:\n{help}"
+    );
+    let unlinked = priora::cli::query_help_unlinked_intent_example_from_help(&help)
+        .expect("query --help must include an unlinked Intent example");
+    assert_eq!(
+        unlinked,
+        priora::embedded::QUERY_HELP_UNLINKED_INTENT_EXAMPLE,
+        "unlinked help example must match the committed include_str source"
+    );
+}
+
+#[test]
+fn query_help_unlinked_intent_example_runs_on_live_fixture() {
+    let dir = fixture("live");
+    let help = success(priora(&["query", "--help"]));
+    let example =
+        priora::cli::query_help_unlinked_intent_example_from_help(&help).expect("unlinked example");
+    let intent = TempIntent::write("from-query-help-unlinked", example);
+    let stdout = success(priora(&["query", dir.as_str(), intent.0.to_str().unwrap()]));
+    let rows: Vec<Value> = serde_json::from_str(stdout.trim()).expect("JSON rows");
+    assert!(
+        !rows.is_empty(),
+        "unlinked help example must return rows on fixtures/live"
+    );
 }
 
 #[test]

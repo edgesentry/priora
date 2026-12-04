@@ -4,7 +4,7 @@
 
 ## How it works
 
-Collect steps write a **bundle directory** of Parquet tables (`nodes.parquet`, `edges.parquet`, `conflicts.parquet`) plus a manifest. A committed **ontology** defines allowed node kinds, edge kinds, and properties. You write **Intent JSON** against that schema; the CLI compiles it to parameter-bound Cypher with Ontographia, runs it in-process on Relate over the bundle, and prints **JSON rows**. Each row can carry `asserting_source` for the relationship it traversed; result ids and URLs are only those present in the bundle.
+Collect steps write a **bundle directory** of Parquet tables (`nodes.parquet`, `edges.parquet`, `conflicts.parquet`) plus a manifest. A committed **ontology** defines allowed node kinds, edge kinds, and properties. You write **Intent JSON** against that schema; the CLI compiles it to parameter-bound Cypher with Ontographia, runs it in-process on Relate over the bundle, and prints **JSON rows**. Each row uses the Intent return `as_name` keys (for a traversed edge, `source` holds `asserting_source`); ids and URLs are only those present in the bundle.
 
 ```mermaid
 flowchart LR

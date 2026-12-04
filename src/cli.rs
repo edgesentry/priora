@@ -18,11 +18,9 @@ use crate::traverse::traverse_snapshot;
 pub const QUERY_HELP_INTENT_EXAMPLE: &str = crate::embedded::QUERY_HELP_INTENT_EXAMPLE;
 
 pub(crate) const AGENT_PATH: &str = "\
-Coding-agent path (JSON in, JSON out): `collect-search live <OUT> <SNAPSHOT_ID>` or any recorded \
-bundle directory, then `priora schema`, then a caller-written Intent JSON, then \
-`priora query <PARQUET_DIR> <INTENT.json>`. Result rows contain only ids and URLs present in \
-that bundle. Run `priora query --help` for a minimal Intent example; invalid kinds, edges, or \
-properties are rejected with a pointer to `priora schema`.
+Coding-agent path (JSON in, JSON out): recorded bundle directory, then `priora schema`, then \
+caller-written Intent JSON, then `priora query <PARQUET_DIR> <INTENT.json>`. Rows use return \
+`as_name` keys and only bundle ids and URLs. Run `priora query --help` for Intent examples.
 ";
 
 pub(crate) const SCHEMA_HELP: &str = "\
@@ -30,9 +28,8 @@ priora schema — print committed node kinds, edge kinds, and properties as JSON
 
 Usage: priora schema
 
-No arguments. Reads the committed schema derived from ontology/lineage.native.yaml and prints one \
-JSON object with `labels` (node kinds and their properties) and `relationship_types` (edge kinds \
-and endpoints). Output is deterministic and matches the repository schema.json bytes.
+No arguments. Prints one JSON object with `labels` (node kinds and properties) and \
+`relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source).
 
 Use this before writing Intent JSON for `priora query`.
 ";
@@ -42,12 +39,17 @@ priora query — compile a caller Intent and print JSON rows
 
 Usage: priora query <PARQUET_DIR> <INTENT.json>
 
-Workflow: fetch or open a bundle (`collect-search live …` or a recorded Parquet directory), run \
-`priora schema` to list allowed node kinds, edge kinds, and properties, write Intent JSON against \
-that schema, then run this command. Printed rows contain only ids and URLs present in the bundle; \
-each row includes `asserting_source` when the Intent returns relationship `source`.
+Workflow: open a bundle directory, run `priora schema`, write Intent JSON, then run this command. \
+Rows contain only ids and URLs present in the bundle. Return keys use each field's `as_name` \
+(including relationship `source` for asserting_source). An Intent without `traverse` is valid and \
+returns matching nodes whether or not they have edges.
 
-Minimal Intent JSON example (runs on fixtures/live with robot id SO-101):
+Intent with traverse (fixtures/live, robot id SO-101):
+
+";
+
+pub(crate) const QUERY_HELP_UNLINKED_INTRO: &str = "\
+Intent without traverse (returns nodes with or without edges):
 
 ";
 
@@ -151,7 +153,7 @@ Commands:
   query <PARQUET_DIR> <INTENT.json>     Compile a caller-supplied Intent JSON against the committed
                                         ontology, execute it in-process on Relate over the directory's
                                         Parquet tables, and print JSON rows (each carrying
-                                        asserting_source when the intent returns one)
+                                        return as_name keys from the Intent)
 
 Options:
   -h, --help     Print usage and exit
@@ -164,17 +166,33 @@ pub(crate) fn usage_text() -> String {
 }
 
 pub(crate) fn query_help_text() -> String {
-    format!("{QUERY_HELP}{QUERY_HELP_INTENT_EXAMPLE}\n")
+    format!(
+        "{QUERY_HELP}{}{QUERY_HELP_UNLINKED_INTRO}{}\n",
+        QUERY_HELP_INTENT_EXAMPLE,
+        crate::embedded::QUERY_HELP_UNLINKED_INTENT_EXAMPLE
+    )
 }
 
-/// Intent JSON body printed at the end of `priora query --help` (after the fixed preamble).
+/// Traverse Intent JSON from `priora query --help` (after the fixed preamble).
 pub fn query_help_intent_example_from_help(help: &str) -> Option<&str> {
     let body = help.strip_prefix(QUERY_HELP)?;
-    let body = body.strip_suffix('\n').unwrap_or(body);
-    if body.is_empty() {
+    let (traverse, _) = body.split_once(QUERY_HELP_UNLINKED_INTRO)?;
+    let traverse = traverse.strip_suffix('\n').unwrap_or(traverse);
+    if traverse.is_empty() {
         return None;
     }
-    Some(body)
+    Some(traverse)
+}
+
+/// Unlinked Intent JSON from `priora query --help`.
+pub fn query_help_unlinked_intent_example_from_help(help: &str) -> Option<&str> {
+    let body = help.strip_prefix(QUERY_HELP)?;
+    let (_, unlinked) = body.split_once(QUERY_HELP_UNLINKED_INTRO)?;
+    let unlinked = unlinked.strip_suffix('\n').unwrap_or(unlinked);
+    if unlinked.is_empty() {
+        return None;
+    }
+    Some(unlinked)
 }
 
 fn help_for(args: &[String]) -> String {
