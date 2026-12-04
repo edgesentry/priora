@@ -1,12 +1,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::json::{obj, serialize_snapshot, string_value, Json};
+use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{read_table, TableRow};
 use crate::schema::check_texts;
 
 const FORMAT: &str = "priora-static-bundle";
 const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
+
+pub(crate) struct Bundle {
+    pub(crate) snapshot_id: String,
+    pub(crate) nodes: Vec<TableRow>,
+    pub(crate) edges: Vec<TableRow>,
+    pub(crate) conflicts: Vec<TableRow>,
+}
 
 fn cell(row: &TableRow, column: &str) -> Json {
     row.iter()
@@ -222,6 +229,79 @@ pub(crate) fn bundle(
         "Bundled {snapshot_id}: nodes {}, edges {}, conflicts {} -> {bundle_dir}\n",
         counts[0], counts[1], counts[2]
     ))
+}
+
+fn manifest_text<'a>(doc: &'a Json, key: &str, path: &str) -> Result<&'a str, String> {
+    doc.get(key)
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: manifest '{path}' has no '{key}' string"))
+}
+
+fn expected_rows(doc: &Json, table: &str, path: &str) -> Result<usize, String> {
+    let value = doc
+        .get("tables")
+        .and_then(|tables| tables.get(table))
+        .and_then(|entry| entry.get("rows"));
+    match value {
+        Some(Json::Num(count)) => count.parse::<usize>().map_err(|_| {
+            format!("error: manifest '{path}' has an invalid row count for '{table}'")
+        }),
+        _ => Err(format!(
+            "error: manifest '{path}' has no row count for '{table}'"
+        )),
+    }
+}
+
+fn read_checked_table(
+    dir: &str,
+    table: &str,
+    manifest: &Json,
+    manifest_path: &str,
+) -> Result<Vec<TableRow>, String> {
+    let expected = expected_rows(manifest, table, manifest_path)?;
+    let path = bundle_path(dir, table);
+    let rows = read_table(&path.to_string_lossy())?;
+    if rows.len() != expected {
+        return Err(format!(
+            "error: table '{}' row count mismatch: manifest rows {expected}, parquet rows {}",
+            path.display(),
+            rows.len()
+        ));
+    }
+    Ok(rows)
+}
+
+pub(crate) fn load_bundle(dir: &str) -> Result<Bundle, String> {
+    let path = bundle_path(dir, "manifest.json");
+    let path_text = path.display().to_string();
+    let raw = fs::read_to_string(&path)
+        .map_err(|error| format!("error: cannot read manifest '{path_text}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid manifest '{path_text}': {error}"))?;
+    let format = manifest_text(&doc, "format", &path_text)?;
+    if format != FORMAT {
+        return Err(format!(
+            "error: manifest '{path_text}' has format '{format}', expected '{FORMAT}'"
+        ));
+    }
+    let version = manifest_text(&doc, "format_version", &path_text)?;
+    if version != "1" {
+        return Err(format!(
+            "error: manifest '{path_text}' has format_version '{version}', expected '1'"
+        ));
+    }
+    let snapshot_id = manifest_text(&doc, "snapshot_id", &path_text)?.to_owned();
+    let nodes = read_checked_table(dir, TABLES[0], &doc, &path_text)?;
+    let edges = read_checked_table(dir, TABLES[1], &doc, &path_text)?;
+    let conflicts = read_checked_table(dir, TABLES[2], &doc, &path_text)?;
+    ensure_valid(dir, &nodes, &edges, &conflicts)?;
+    Ok(Bundle {
+        snapshot_id,
+        nodes,
+        edges,
+        conflicts,
+    })
 }
 
 #[cfg(test)]

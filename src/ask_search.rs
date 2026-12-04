@@ -216,17 +216,17 @@ pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, 
 
 // One recorded conflict as the graph carries it: the (id, subject) pair the
 // claims are grouped under, the status, and the claims in table order.
-struct ConflictGroup {
-    id: String,
-    subject: String,
+pub(crate) struct ConflictGroup {
+    pub(crate) id: String,
+    pub(crate) subject: String,
     status: String,
-    claims: Vec<(String, String)>,
+    pub(crate) claims: Vec<(String, String)>,
 }
 
 // The conflicts table grouped by (conflict_id, subject): the table is
 // sorted, so the groups come out in sorted order and each group's claims
 // keep the table's row order.
-fn conflict_groups(rows: &[TableRow]) -> Result<Vec<ConflictGroup>, String> {
+pub(crate) fn conflict_groups(rows: &[TableRow]) -> Result<Vec<ConflictGroup>, String> {
     let mut groups: Vec<ConflictGroup> = Vec::new();
     for (index, row) in rows.iter().enumerate() {
         let name = format!("conflict row {}", index + 1);

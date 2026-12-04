@@ -1,6 +1,7 @@
 use crate::ask::ask_parquet_dir;
 use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
+use crate::compare::compare_bundles;
 use crate::live::live_fetch_and_answer;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
@@ -22,6 +23,7 @@ Usage: priora [OPTIONS]
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
+       priora compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -51,6 +53,8 @@ Commands:
                                         and the unresolved conflicts
   bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
                                         Package recorded tables as a versioned static bundle
+  compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
+                                        Compare two static bundles in-process with no network
 
 Options:
   -h, --help     Print usage and exit
@@ -145,6 +149,14 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             bundle(&args[1], &args[2], &args[3])
+        }
+        Some("compare") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'compare' needs exactly two arguments: an old bundle directory and a new bundle directory\n\n{USAGE}"
+                ));
+            }
+            compare_bundles(&args[1], &args[2])
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
