@@ -1,0 +1,29 @@
+# Manual push only: copy this file to `.github/workflows/collect-search-schedule.yml`
+# in your fork or downstream deployment repo (paths: paste under `.github/workflows/`).
+# Automated agents must not edit files under `.github/workflows/`.
+#
+# Scheduled refresh of the committed SO-101 public search bundle. The job runs
+# `priora collect-search live` within the unauthenticated limits recorded in
+# the repository (#43, #46), then uploads the bundle directory as an artifact.
+name: collect-search-schedule
+
+on:
+  schedule:
+  - cron: '0 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: dtolnay/rust-toolchain@stable
+    - name: Emit static bundle
+      run: cargo run -- collect-search live /tmp/so101-bundle so101-scheduled
+    - uses: actions/upload-artifact@v4
+      with:
+        name: so101-static-bundle
+        path: /tmp/so101-bundle

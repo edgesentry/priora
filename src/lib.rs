@@ -4,6 +4,7 @@ pub mod ask;
 pub mod ask_search;
 pub mod bundle;
 pub mod cli;
+pub mod collect_search;
 pub mod compare;
 pub mod evaluations;
 pub mod front_matter;

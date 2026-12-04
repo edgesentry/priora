@@ -1,6 +1,7 @@
 use crate::ask::ask_parquet_dir;
 use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
+use crate::collect_search::collect_search;
 use crate::compare::compare_bundles;
 use crate::evaluations::{ask_evaluations, collect_evaluations, collect_latchbench};
 use crate::live::live_fetch_and_answer;
@@ -29,6 +30,7 @@ Usage: priora [OPTIONS]
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
+       priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
 
 Commands:
@@ -67,6 +69,9 @@ Commands:
                                         Package recorded tables as a versioned static bundle
   compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
                                         Compare two static bundles in-process with no network
+  collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
+                                        Emit a versioned static bundle from recorded search tables
+                                        or from the committed public search (network)
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, and conflicts
@@ -197,6 +202,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             compare_bundles(&args[1], &args[2])
         }
+        Some("collect-search") => collect_search(args),
         Some("preflight") => {
             if args.len() != 3 {
                 return Err(format!(

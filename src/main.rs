@@ -4,8 +4,9 @@
 //! the in-memory Relate engine, `live` fetches the pinned public sources' metadata
 //! into Parquet tables, `ask` answers the committed Ontographia intents on them,
 //! `live-search` widens that slice per the named committed public search, and
-//! `ask-search` answers the widened questions. `bundle` packages the tables and
-//! `compare` diffs two static bundles on Relate, and `preflight` joins a bundle with a local overlay.
+//! `ask-search` answers the widened questions. `bundle` packages the tables,
+//! `compare` diffs two static bundles on Relate, `collect-search` emits a scheduled static bundle,
+//! and `preflight` joins a bundle with a local overlay.
 //! `collect-latchbench` and `collect-evaluations` record opened evaluation tables
 //! and `ask-evaluations` answers their committed intents from a static bundle.
 //! The binary name `priora` is provisional: the product name is undecided.
