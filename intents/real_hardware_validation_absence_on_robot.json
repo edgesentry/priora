@@ -1,0 +1,57 @@
+{
+  "start": {
+    "class": "RealHardwareValidationAbsence",
+    "alias": "absence"
+  },
+  "traverse": [
+    {
+      "relationship": "documents_absence_for",
+      "direction": "out",
+      "alias": "link",
+      "to": {
+        "class": "Robot",
+        "alias": "robot"
+      }
+    }
+  ],
+  "filter": [
+    {
+      "alias": "robot",
+      "property": "id",
+      "op": "eq",
+      "value": "SO-101"
+    }
+  ],
+  "return": [
+    {
+      "alias": "absence",
+      "property": "id",
+      "as_name": "id"
+    },
+    {
+      "alias": "absence",
+      "property": "label",
+      "as_name": "label"
+    },
+    {
+      "alias": "absence",
+      "property": "statement",
+      "as_name": "statement"
+    },
+    {
+      "alias": "absence",
+      "property": "checked_source_count",
+      "as_name": "checked_source_count"
+    },
+    {
+      "alias": "link",
+      "property": "asserting_source",
+      "as_name": "source"
+    }
+  ],
+  "order_by": {
+    "alias": "absence",
+    "property": "id",
+    "descending": false
+  }
+}

@@ -435,6 +435,7 @@ mod tests {
             "so101-search",
             "latchbench-so101",
             "so101-evaluation-sources",
+            "so101-hardware-validations",
         ] {
             let rows = rows(name);
             assert_eq!(

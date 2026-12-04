@@ -3,6 +3,7 @@ use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
 use crate::collect_search::collect_search;
 use crate::evaluations::{ask_evaluations, collect_evaluations, collect_latchbench};
+use crate::hardware_validations::{ask_hardware_validations, collect_hardware_validations};
 use crate::http_bundle::compare_bundle_sources;
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
@@ -25,7 +26,9 @@ Usage: priora [OPTIONS]
        priora ask <PARQUET_DIR>
        priora collect-latchbench <RECORDS.json> <OUT_DIR>
        priora collect-evaluations <RECORDS.json> <OUT_DIR>
+       priora collect-hardware-validations <RECORDS.json> <OUT_DIR>
        priora ask-evaluations <BUNDLE_DIR>
+       priora ask-hardware-validations <BUNDLE_DIR>
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
@@ -54,7 +57,11 @@ Commands:
   collect-evaluations <RECORDS.json> <OUT_DIR>
                                         Collect every recorded opened evaluation source;
                                         only LatchBench is linked without guessing
+  collect-hardware-validations <RECORDS.json> <OUT_DIR>
+                                        Collect opened hardware validation sources;
+                                        link only when a record asserts model and hardware
   ask-evaluations <BUNDLE_DIR>          Answer the committed simulation evaluation intent
+  ask-hardware-validations <BUNDLE_DIR> Answer real-hardware validation and absence intents
   live-search <OUT_DIR>                 Fetch metadata only, live and unauthenticated, per the
                                         named committed public search, widening the pinned
                                         sources' slice, write OUT_DIR's three Parquet tables,
@@ -169,6 +176,22 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             ask_evaluations(&args[1])
+        }
+        Some("collect-hardware-validations") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'collect-hardware-validations' needs exactly two arguments: a records JSON and an output directory\n\n{USAGE}"
+                ));
+            }
+            collect_hardware_validations(&args[1], &args[2])
+        }
+        Some("ask-hardware-validations") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'ask-hardware-validations' needs exactly one argument: a bundle directory\n\n{USAGE}"
+                ));
+            }
+            ask_hardware_validations(&args[1])
         }
         Some("live-search") => {
             if args.len() != 2 {

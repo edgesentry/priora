@@ -1,0 +1,6 @@
+{
+  "query": "CYPHER 25\nMATCH (model:Model)-[link:validated_in]->(validation:RealHardwareValidation)-[:performed_on]->(robot:Robot)\nFILTER robot.id = $param_0\nRETURN model.id AS model, model.label AS model_label, validation.id AS validation, validation.model_version AS model_version, validation.hardware_version AS hardware_version, validation.license AS license, validation.seed AS seed, validation.metric AS metric, validation.score AS score, link.asserting_source AS source\nORDER BY model ASC",
+  "params": {
+    "param_0": "SO-101"
+  }
+}
