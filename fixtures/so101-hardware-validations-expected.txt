@@ -3,7 +3,7 @@ Real-hardware validation absence (Ontographia intent on Relate, bundle so101-har
   so101-real-hardware-validation-absence  No opened public source in the recorded run asserts a linkable real-hardware validation
     statement: Checked eight opened public evaluation-candidate pages; none asserts both a model version and a robot-specific hardware version for a real-hardware validation result.
     checked_source_count: 8
-    asserting_source: https://github.com/edgesentry/priora/blob/abf1dd9/fixtures/evaluation-candidate-records.json
+    asserting_source: https://github.com/edgesentry/priora/blob/main/fixtures/evaluation-candidate-records.json
 Unlinked opened hardware validation sources (Ontographia intent on Relate, bundle so101-hardware-validations):
   davidlinjiahao-so101-mujoco-pickplace  Hugging Face model card for davidlinjiahao/lerobot_so101_base_sim_pickplace, headed "SO-101 Pick & Place - 50K Checkp…
     source_url: https://huggingface.co/davidlinjiahao/lerobot_so101_base_sim_pickplace/tree/6ad4dcb49d9350ca0da352ab044c26f264bf13a7

@@ -43,9 +43,11 @@ const ABSENCE_INTENT: &str = "real_hardware_validation_absence_on_robot";
 const UNLINKED_INTENT: &str = "unlinked_opened_hardware_validation_sources";
 const ROBOT_ID: &str = "SO-101";
 
-/// Public URL that documents which opened records were checked in the recorded run.
-const RECORDED_RUN_SOURCE: &str =
-    "https://github.com/edgesentry/priora/blob/abf1dd9/fixtures/evaluation-candidate-records.json";
+/// Public URL for the committed evaluation-candidate records fixture (main branch path).
+pub const RECORDED_RUN_SOURCE: &str = concat!(
+    "https://github.com/edgesentry/priora/blob/main/",
+    "fixtures/evaluation-candidate-records.json"
+);
 
 const OPENED_HARDWARE_VALIDATION_SOURCE_IDS: &[&str] = &[
     "davidlinjiahao-so101-mujoco-pickplace",
@@ -967,19 +969,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn collector_links_when_model_and_robot_hardware_versions_are_asserted() {
-        let raw = r#"{
-  "records": [
-    {
-      "id": "synthetic-so101-hardware-validation",
-      "url": "https://example.com/so101-hardware-validation",
+    const RECORDS_FIXTURE_REL: &str = "fixtures/evaluation-candidate-records.json";
+
+    fn linkable_leaderboard_records_json() -> String {
+        let raw = fs::read_to_string(format!(
+            "{}/{RECORDS_FIXTURE_REL}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("records fixture");
+        let start = raw
+            .find("\"id\": \"so101-bench-leaderboard\"")
+            .expect("leaderboard record");
+        let end = start + raw[start..].find("\n    }").expect("record end");
+        let linkable = r#"      "id": "so101-bench-leaderboard",
+      "url": "https://so101-bench.github.io/leaderboard/",
       "opened": true,
       "http_status": 200,
-      "retrieved_at": "2026-12-02T12:00:00Z",
-      "effective_url": "https://example.com/so101-hardware-validation",
+      "retrieved_at": "2026-12-02T09:50:16Z",
+      "effective_url": "https://so101-bench.github.io/leaderboard/",
       "pinned_revision": null,
-      "contains": "Example page documenting a real-hardware pick-and-place validation on an SO-101 follower arm hardware revision 2.1 using policy checkpoint act-so101-v3.",
+      "contains": "Leaderboard page documenting a real-hardware pick-and-place validation on an SO-101 follower arm hardware revision 2.1 using policy checkpoint act-so101-v3.",
       "license": { "present": true, "as_on_page": "Apache-2.0" },
       "provenance_fields": {
         "model_version": {
@@ -997,34 +1006,84 @@ mod tests {
         },
         "seed": { "present": false },
         "license": { "present": true, "as_on_page": "Apache-2.0" }
-      }
+      }"#;
+        format!("{}{}{}", &raw[..start], linkable, &raw[end..])
     }
-  ]
-}"#
-        .to_owned();
-        let path =
-            std::env::temp_dir().join(format!("priora-hardware-asserted-{}", std::process::id()));
-        fs::write(&path, raw).expect("write");
-        let mut by_id: BTreeMap<&str, &Json> = BTreeMap::new();
-        let records = Parser::new(&fs::read_to_string(&path).expect("read"))
-            .parse()
-            .expect("parse");
-        for record in records
+
+    #[test]
+    fn recorded_run_source_matches_committed_evaluation_records_fixture() {
+        assert!(
+            RECORDED_RUN_SOURCE.ends_with(RECORDS_FIXTURE_REL),
+            "RECORDED_RUN_SOURCE must name the evaluation records fixture"
+        );
+        assert!(
+            !RECORDED_RUN_SOURCE.contains("/abf1dd9/"),
+            "RECORDED_RUN_SOURCE must not pin a stale commit whose fixture lacks hardware fields"
+        );
+        let raw = fs::read_to_string(format!(
+            "{}/{RECORDS_FIXTURE_REL}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .expect("records fixture");
+        assert!(
+            raw.contains("hardware_version"),
+            "committed records fixture must document hardware_version"
+        );
+        assert!(
+            raw.contains("real_hardware_validation_result"),
+            "committed records fixture must document real_hardware_validation_result"
+        );
+        let root = Parser::new(&raw).parse().expect("records parse");
+        for record in root
             .get("records")
             .and_then(Json::as_arr)
-            .expect("records")
+            .expect("records array")
         {
-            by_id.insert(record_id(record).expect("id"), record);
+            let id = record_id(record).expect("id");
+            for name in ["hardware_version", "real_hardware_validation_result"] {
+                assert!(
+                    field(record, &["provenance_fields", name]).is_some(),
+                    "fixture record {id} must define provenance_fields.{name}"
+                );
+            }
         }
-        let record = by_id["synthetic-so101-hardware-validation"];
-        let doc = validation_document(record).expect("validation document");
-        let nodes = doc.get("nodes").and_then(Json::as_arr).expect("nodes");
+    }
+
+    #[test]
+    fn collector_tables_emit_linked_validation_edges_for_assertable_record() {
+        let path = std::env::temp_dir().join(format!(
+            "priora-hardware-linked-tables-{}",
+            std::process::id()
+        ));
+        fs::write(&path, linkable_leaderboard_records_json()).expect("write records");
+        let path = path.to_str().expect("path");
+        let (nodes, edges, _, _, _) =
+            hardware_validation_tables_from_records(path).expect("tables from linkable record");
+        let node_rows = table_rows(&nodes);
+        let edge_rows = table_rows(&edges);
         assert!(
-            nodes
+            node_rows
                 .iter()
-                .any(|node| node.get("kind").and_then(Json::as_str)
-                    == Some(REAL_HARDWARE_VALIDATION_KIND)),
-            "expected RealHardwareValidation node"
+                .any(|row| column(row, "kind") == Some(REAL_HARDWARE_VALIDATION_KIND)),
+            "expected RealHardwareValidation node in collector output"
+        );
+        assert!(
+            !node_rows
+                .iter()
+                .any(|row| { column(row, "kind") == Some(REAL_HARDWARE_VALIDATION_ABSENCE_KIND) }),
+            "linkable record must not emit an absence node"
+        );
+        assert!(
+            edge_rows
+                .iter()
+                .any(|row| column(row, "relation") == Some("validated_in")),
+            "expected validated_in edge"
+        );
+        assert!(
+            edge_rows
+                .iter()
+                .any(|row| column(row, "relation") == Some("performed_on")),
+            "expected performed_on edge"
         );
     }
 
