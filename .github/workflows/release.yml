@@ -20,8 +20,11 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ inputs.version }}
+      tag: v${{ inputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,7 +91,6 @@ jobs:
             git push origin "refs/tags/${TAG}"
             echo "created and pushed annotated tag ${TAG} at ${HEAD}"
           fi
-          printf '%s\n' "${TAG}" > "${RUNNER_TEMP}/tag-name"
 
       - name: Create the GitHub Release
         env:
@@ -98,7 +100,7 @@ jobs:
           set -euo pipefail
           TAG="v${TAG_VERSION}"
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            echo "release ${TAG} already exists; leaving it unchanged"
+            echo "release ${TAG} already exists; leaving notes unchanged"
           else
             gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
@@ -107,152 +109,167 @@ jobs:
               --verify-tag
           fi
 
-      - name: Download the tag tarball and compute sha256
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: macos-arm64
+            arch: arm64
+          - os: ubuntu-latest
+            platform: linux-x86_64
+            arch: x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Check runner architecture
         env:
-          TAG_VERSION: ${{ inputs.version }}
+          EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          TAG="v${TAG_VERSION}"
-          URL="https://github.com/${GITHUB_REPOSITORY}/archive/refs/tags/${TAG}.tar.gz"
-          TARBALL="${RUNNER_TEMP}/priora-${TAG}.tar.gz"
-          ok=0
-          for _ in 1 2 3 4 5 6 7 8 9 10; do
-            if curl -fsSL --retry 5 --retry-delay 2 -o "${TARBALL}" "${URL}" && gzip -t "${TARBALL}"; then
-              ok=1
-              break
-            fi
-            sleep 5
-          done
-          if [[ "${ok}" -ne 1 ]]; then
-            echo "error: ${URL} is not a gzip archive yet; GitHub may still be publishing the tag tarball" >&2
+          got="$(uname -m)"
+          if [[ "${got}" != "${EXPECTED_ARCH}" ]]; then
+            echo "error: expected uname -m ${EXPECTED_ARCH} on ${{ matrix.os }}, got ${got}" >&2
             exit 1
           fi
-          SHA="$(sha256sum "${TARBALL}" | awk '{print $1}')"
+
+      - name: Install Rust 1.99 or later
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          python3 - <<'PY'
+          import re
+          import subprocess
+          import sys
+
+          out = subprocess.check_output(["rustc", "--version"], text=True).strip()
+          print(out)
+          match = re.search(r"rustc (\d+)\.(\d+)", out)
+          if not match or (int(match.group(1)), int(match.group(2))) < (1, 99):
+              sys.exit(f"error: rustc must be 1.99 or later, got {out}")
+          PY
+
+      - name: Build, package, and upload the archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          cargo build --release --locked
+          BIN="target/release/priora"
+          test -f "${BIN}"
+          strip "${BIN}" || true
+          ARCHIVE="priora-${VERSION}-${PLATFORM}.tar.gz"
+          export COPYFILE_DISABLE=1
+          tar -czf "${ARCHIVE}" -C target/release priora
+          gzip -t "${ARCHIVE}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "${ARCHIVE}" | tee "${ARCHIVE}.sha256"
+          else
+            shasum -a 256 "${ARCHIVE}" | tee "${ARCHIVE}.sha256"
+          fi
+          SHA="$(awk '{print $1}' "${ARCHIVE}.sha256")"
           if [[ ! "${SHA}" =~ ^[0-9a-fA-F]{64}$ ]]; then
             echo "error: unexpected sha256 value: ${SHA}" >&2
             exit 1
           fi
-          printf '%s\n' "${URL}" > "${RUNNER_TEMP}/tarball.url"
-          printf '%s\n' "${SHA}" > "${RUNNER_TEMP}/tarball.sha256"
-          echo "url ${URL}"
-          echo "sha256 ${SHA}"
+          gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --clobber
+
+  tap:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: priora
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: edgesentry/homebrew-tap
           token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           path: homebrew-tap
+          fetch-depth: 0
 
-      - name: Update the tap formula and README, then push
+      - name: Render the formula, push a branch, and open or reuse a pull request
         env:
-          TAG_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          PRIORA_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          TAG="v${TAG_VERSION}"
-          URL="$(cat "${RUNNER_TEMP}/tarball.url")"
-          SHA="$(cat "${RUNNER_TEMP}/tarball.sha256")"
-          python3 - "homebrew-tap/Formula/priora.rb" "homebrew-tap/README.md" "${URL}" "${SHA}" <<'PY'
-          import re
-          import sys
-          from pathlib import Path
+          TAP_PERMS="HOMEBREW_TAP_TOKEN needs Contents: write (to push branch release/priora-v${VERSION}, not main) and Pull requests: write (to open or reuse a pull request) on edgesentry/homebrew-tap."
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "error: HOMEBREW_TAP_TOKEN is missing. ${TAP_PERMS}" >&2
+            exit 1
+          fi
 
-          FORMULA_TEMPLATE = """class Priora < Formula
-            desc "Collect public robotics metadata into Parquet and query it as a local graph"
-            homepage "https://github.com/edgesentry/priora"
-            url "URL_PLACEHOLDER"
-            sha256 "SHA_PLACEHOLDER"
-            license "Apache-2.0"
+          STAGE="$(mktemp -d)"
+          if ! gh release download "${TAG}" \
+            --repo "${PRIORA_REPO}" \
+            --pattern "priora-${VERSION}-*.tar.gz.sha256" \
+            --dir "${STAGE}"; then
+            echo "error: failed to download sha256 sidecars for ${TAG} from ${PRIORA_REPO}" >&2
+            exit 1
+          fi
+          MACOS_SHA="$(awk '{print $1}' "${STAGE}/priora-${VERSION}-macos-arm64.tar.gz.sha256")"
+          LINUX_SHA="$(awk '{print $1}' "${STAGE}/priora-${VERSION}-linux-x86_64.tar.gz.sha256")"
+          MACOS_URL="https://github.com/${PRIORA_REPO}/releases/download/${TAG}/priora-${VERSION}-macos-arm64.tar.gz"
+          LINUX_URL="https://github.com/${PRIORA_REPO}/releases/download/${TAG}/priora-${VERSION}-linux-x86_64.tar.gz"
 
-            depends_on "rust" => :build
-
-            def install
-              system "cargo", "install", *std_cargo_args
-            end
-
-            test do
-              assert_match "schema", shell_output("#{bin}/priora --help")
-            end
-          end
-          """
-          README_ROW = (
-              "| [`priora`](Formula/priora.rb) | "
-              "Collect public robotics metadata into Parquet and query it as a local graph "
-              "([priora](https://github.com/edgesentry/priora)) |\n"
-          )
-
-          def replace_exactly_once(text, pattern, replacement, label, path):
-              updated, count = re.subn(pattern, replacement, text, flags=re.M)
-              if count != 1:
-                  sys.exit(
-                      f"error: expected exactly one {label} to replace in {path}, found {count}"
-                  )
-              return updated
-
-          def write_or_update_formula(path, url, sha):
-              if not path.exists():
-                  text = FORMULA_TEMPLATE
-                  text = replace_exactly_once(
-                      text, r"URL_PLACEHOLDER", url, "URL_PLACEHOLDER", path
-                  )
-                  text = replace_exactly_once(
-                      text, r"SHA_PLACEHOLDER", sha, "SHA_PLACEHOLDER", path
-                  )
-                  path.parent.mkdir(parents=True, exist_ok=True)
-                  path.write_text(text, encoding="utf-8")
-                  print(f"wrote {path}")
-                  return
-              text = path.read_text(encoding="utf-8")
-              text = replace_exactly_once(
-                  text, r'^(\s*url )"[^"]*"', r'\1"' + url + '"', "url line", path
-              )
-              text = replace_exactly_once(
-                  text, r'^(\s*sha256 )"[^"]*"', r'\1"' + sha + '"', "sha256 line", path
-              )
-              path.write_text(text, encoding="utf-8")
-              print(f"updated {path}")
-
-          def ensure_readme_row(path):
-              text = path.read_text(encoding="utf-8")
-              if re.search(r"\[`priora`\]|\(Formula/priora\.rb\)", text):
-                  print(f"README already has a priora row; leaving {path} unchanged")
-                  return
-              matches = list(
-                  re.finditer(r"(^\| \[`ontographia`\].*\n)", text, flags=re.M)
-              )
-              if len(matches) != 1:
-                  sys.exit(
-                      f"error: expected exactly one ontographia table row in {path}, found {len(matches)}"
-                  )
-              match = matches[0]
-              path.write_text(
-                  text[: match.end()] + README_ROW + text[match.end() :],
-                  encoding="utf-8",
-              )
-              print(f"inserted priora README row in {path}")
-
-          formula_path = Path(sys.argv[1])
-          readme_path = Path(sys.argv[2])
-          url = sys.argv[3]
-          sha = sys.argv[4]
-          write_or_update_formula(formula_path, url, sha)
-          ensure_readme_row(readme_path)
-          print(f"url {url}")
-          print(f"sha256 {sha}")
-          PY
-
-          git -C homebrew-tap config user.name "Yohei Onishi"
-          git -C homebrew-tap config user.email "407811+yohei1126@users.noreply.github.com"
-          git -C homebrew-tap add Formula/priora.rb README.md
-          if git -C homebrew-tap diff --cached --quiet; then
-            echo "tap already up to date"
+          BRANCH="release/priora-v${VERSION}"
+          cd homebrew-tap
+          git config user.name "Yohei Onishi"
+          git config user.email "407811+yohei1126@users.noreply.github.com"
+          git fetch origin
+          if git ls-remote --exit-code origin "refs/heads/${BRANCH}" >/dev/null; then
+            git checkout -B "${BRANCH}" "origin/${BRANCH}"
           else
-            if [[ -z "$(git -C homebrew-tap diff --cached --name-only -- Formula/priora.rb)" ]]; then
-              MESSAGE="Add priora to the tap README."
-            elif git -C homebrew-tap show HEAD:Formula/priora.rb >/dev/null 2>&1; then
-              MESSAGE="Update priora to ${TAG}."
-            else
-              MESSAGE="Add priora ${TAG_VERSION} formula."
+            git checkout -b "${BRANCH}" origin/main
+          fi
+
+          python3 ../priora/scripts/render-tap-formula.py \
+            --formula Formula/priora.rb \
+            --readme README.md \
+            --version "${VERSION}" \
+            --macos-url "${MACOS_URL}" \
+            --macos-sha256 "${MACOS_SHA}" \
+            --linux-url "${LINUX_URL}" \
+            --linux-sha256 "${LINUX_SHA}"
+
+          git add Formula/priora.rb README.md
+          if git diff --cached --quiet; then
+            echo "tap already up to date on ${BRANCH}"
+          else
+            git commit -m "Update priora to ${TAG}."
+            if ! git push -u origin "HEAD:${BRANCH}"; then
+              echo "error: failed to push ${BRANCH} to edgesentry/homebrew-tap. ${TAP_PERMS}" >&2
+              exit 1
             fi
-            git -C homebrew-tap commit -m "${MESSAGE}"
-            git -C homebrew-tap push
+          fi
+
+          PR_URL="$(GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr list --repo edgesentry/homebrew-tap --head "${BRANCH}" --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "${PR_URL}" ]]; then
+            echo "reusing ${PR_URL}"
+          elif git diff --quiet origin/main...HEAD; then
+            echo "tap main already has this formula; no pull request needed"
+          else
+            if ! GH_TOKEN="${HOMEBREW_TAP_TOKEN}" gh pr create \
+              --repo edgesentry/homebrew-tap \
+              --base main \
+              --head "${BRANCH}" \
+              --title "Update priora to ${TAG}." \
+              --body "Install priora ${TAG} from the macOS Apple Silicon and Linux x86_64 release archives. The formula has no rust build dependency."; then
+              echo "error: failed to open a pull request on edgesentry/homebrew-tap. ${TAP_PERMS}" >&2
+              exit 1
+            fi
           fi
