@@ -55,10 +55,10 @@ pub(crate) type ModelRow = (String, String, String, String);
 // asserts the edge it arrived on.
 pub(crate) struct CompiledIntent {
     relation: String,
-    robot_id: String,
+    pub(crate) robot_id: String,
     dataset: Option<usize>,
     pub(crate) query: String,
-    params: BTreeMap<String, Value>,
+    pub(crate) params: BTreeMap<String, Value>,
 }
 
 // A compiled parameter as a Relate value: the committed intents bind only
@@ -85,7 +85,7 @@ pub(crate) fn relate_value(value: &serde_json::Value) -> Result<Value, String> {
 // Compile the committed intents in-process against the committed ontology.
 // The intents and the ontology are committed with the repository, resolved
 // relative to the manifest directory so the command runs from anywhere.
-pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
+fn compile_named_intents(names: &[&str]) -> Result<Vec<CompiledIntent>, String> {
     let ontology_path = format!(
         "{}/ontology/lineage.native.yaml",
         env!("CARGO_MANIFEST_DIR")
@@ -93,7 +93,7 @@ pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
     let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
         .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
     let engine = ontographia_core::engine::Engine::new(ontology);
-    INTENTS
+    names
         .iter()
         .map(|name| {
             let path = format!("{}/intents/{name}.json", env!("CARGO_MANIFEST_DIR"));
@@ -224,6 +224,18 @@ pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
             })
         })
         .collect()
+}
+
+// Compile one committed intent through exactly the same validation as `ask`.
+pub(crate) fn compile_intent(name: &str) -> Result<CompiledIntent, String> {
+    compile_named_intents(&[name])?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("error: intent '{name}' did not compile"))
+}
+
+pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
+    compile_named_intents(&INTENTS)
 }
 
 // The conflicts table rendered in the `render_conflicts` style: one block

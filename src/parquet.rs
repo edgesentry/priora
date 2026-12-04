@@ -45,6 +45,9 @@ pub(crate) fn row_text<'a>(
         .ok_or_else(|| format!("error: {name} is missing a '{column}' string"))
 }
 
+// One node before it becomes a row: id, kind, and each property (null kept as `None`).
+type NodeRow = (String, Option<String>, BTreeMap<String, Option<String>>);
+
 // The snapshot's nodes as a table: id and kind first, then every other
 // property the nodes carry as one sorted column, rows sorted by id. Only
 // string properties are carried, which is all the rebuild ever writes.
@@ -53,7 +56,7 @@ pub(crate) fn nodes_table(doc: &Json) -> Result<Table, String> {
         .get("nodes")
         .and_then(Json::as_arr)
         .ok_or("error: the snapshot is missing a 'nodes' array")?;
-    let mut rows: Vec<(String, Option<String>, BTreeMap<String, String>)> = Vec::new();
+    let mut rows: Vec<NodeRow> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let name = match node.get("id").and_then(Json::as_str) {
             Some(id) => format!("node '{id}'"),
@@ -69,7 +72,10 @@ pub(crate) fn nodes_table(doc: &Json) -> Result<Table, String> {
                 }
                 match value {
                     Json::Str(value) => {
-                        props.insert(key.clone(), value.clone());
+                        props.insert(key.clone(), Some(value.clone()));
+                    }
+                    Json::Null => {
+                        props.insert(key.clone(), None);
                     }
                     _ => {
                         return Err(format!(
@@ -104,7 +110,7 @@ pub(crate) fn nodes_table(doc: &Json) -> Result<Table, String> {
         columns.push((
             name.clone(),
             rows.iter()
-                .map(|(_, _, props)| props.get(name).cloned())
+                .map(|(_, _, props)| props.get(name).cloned().unwrap_or(None))
                 .collect(),
         ));
     }

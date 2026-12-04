@@ -1,0 +1,102 @@
+{
+  "start": {
+    "class": "Model",
+    "alias": "model"
+  },
+  "traverse": [
+    {
+      "relationship": "evaluated_in",
+      "direction": "out",
+      "alias": "link",
+      "to": {
+        "class": "SimulationEvaluation",
+        "alias": "evaluation"
+      }
+    },
+    {
+      "relationship": "run_on",
+      "direction": "out",
+      "to": {
+        "class": "SimulationAsset",
+        "alias": "environment"
+      }
+    },
+    {
+      "relationship": "describes",
+      "direction": "out",
+      "to": {
+        "class": "Robot",
+        "alias": "robot"
+      }
+    }
+  ],
+  "filter": [
+    {
+      "alias": "robot",
+      "property": "id",
+      "op": "eq",
+      "value": "SO-101"
+    }
+  ],
+  "return": [
+    {
+      "alias": "model",
+      "property": "id",
+      "as_name": "model"
+    },
+    {
+      "alias": "model",
+      "property": "label",
+      "as_name": "model_label"
+    },
+    {
+      "alias": "evaluation",
+      "property": "id",
+      "as_name": "evaluation"
+    },
+    {
+      "alias": "evaluation",
+      "property": "model_version",
+      "as_name": "model_version"
+    },
+    {
+      "alias": "evaluation",
+      "property": "environment_version",
+      "as_name": "environment_version"
+    },
+    {
+      "alias": "evaluation",
+      "property": "license",
+      "as_name": "license"
+    },
+    {
+      "alias": "evaluation",
+      "property": "seed",
+      "as_name": "seed"
+    },
+    {
+      "alias": "evaluation",
+      "property": "metric",
+      "as_name": "metric"
+    },
+    {
+      "alias": "evaluation",
+      "property": "score",
+      "as_name": "score"
+    },
+    {
+      "alias": "environment",
+      "property": "id",
+      "as_name": "environment"
+    },
+    {
+      "alias": "link",
+      "property": "asserting_source",
+      "as_name": "source"
+    }
+  ],
+  "order_by": {
+    "alias": "model",
+    "descending": false
+  }
+}

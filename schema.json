@@ -43,6 +43,21 @@
       },
       "unique_properties": []
     },
+    "SimulationEvaluation": {
+      "properties": {
+        "id": "string",
+        "label": "string",
+        "source_url": "iri",
+        "retrieved_at": "datetime",
+        "license": "string",
+        "model_version": "string",
+        "environment_version": "string",
+        "seed": "string",
+        "metric": "string",
+        "score": "string"
+      },
+      "unique_properties": []
+    },
     "Conflict": {
       "properties": {
         "id": "string",
@@ -64,6 +79,14 @@
     "describes": {
       "from_class": "SimulationAsset",
       "to_class": "Robot"
+    },
+    "evaluated_in": {
+      "from_class": "Model",
+      "to_class": "SimulationEvaluation"
+    },
+    "run_on": {
+      "from_class": "SimulationEvaluation",
+      "to_class": "SimulationAsset"
     },
     "disputes_dataset": {
       "from_class": "Conflict",
