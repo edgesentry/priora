@@ -14,6 +14,7 @@ pub mod json;
 pub mod live;
 pub mod parquet;
 pub mod preflight;
+pub mod query;
 pub mod rebuild;
 pub mod render;
 pub mod schema;

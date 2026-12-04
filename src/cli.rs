@@ -7,6 +7,7 @@ use crate::hardware_validations::{ask_hardware_validations, collect_hardware_val
 use crate::http_bundle::compare_bundle_sources;
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
+use crate::query::query_parquet_dir;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
 use crate::schema::check_snapshot;
@@ -35,6 +36,7 @@ Usage: priora [OPTIONS]
        priora compare <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
+       priora query <PARQUET_DIR> <INTENT.json>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -82,6 +84,10 @@ Commands:
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, evaluation links, and conflicts
+  query <PARQUET_DIR> <INTENT.json>     Compile a caller-supplied Intent JSON against the committed
+                                        ontology, execute it in-process on Relate over the directory's
+                                        Parquet tables, and print JSON rows (each carrying
+                                        asserting_source when the intent returns one)
 
 Options:
   -h, --help     Print usage and exit
@@ -233,6 +239,14 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             preflight_bundle(&args[1], &args[2])
+        }
+        Some("query") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'query' needs exactly two arguments: a Parquet directory and an intent JSON file\n\n{USAGE}"
+                ));
+            }
+            query_parquet_dir(&args[1], &args[2])
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
