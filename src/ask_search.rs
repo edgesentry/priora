@@ -309,7 +309,7 @@ pub(crate) fn disputed_node<'a>(
 // Nothing here records a new claim, resolves a conflict, or hides one:
 // every conflict stays in the table and prints in the conflicts section,
 // whatever this edge does.
-fn load_conflicts(
+pub(crate) fn load_conflicts(
     conn: &mut Connection,
     nodes: &[TableRow],
     rows: &[TableRow],

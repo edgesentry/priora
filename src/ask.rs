@@ -234,6 +234,41 @@ pub(crate) fn compile_intent(name: &str) -> Result<CompiledIntent, String> {
         .ok_or_else(|| format!("error: intent '{name}' did not compile"))
 }
 
+// A caller-supplied Intent JSON compiled against the committed ontology:
+// parameter-bound Cypher only, with no ask-specific shape validation.
+pub(crate) struct CompiledQuery {
+    pub(crate) intent: serde_json::Value,
+    pub(crate) query: String,
+    pub(crate) params: BTreeMap<String, Value>,
+}
+
+pub(crate) fn compile_intent_file(intent_path: &str) -> Result<CompiledQuery, String> {
+    let ontology_path = format!(
+        "{}/ontology/lineage.native.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
+        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let engine = ontographia_core::engine::Engine::new(ontology);
+    let raw = fs::read_to_string(intent_path)
+        .map_err(|error| format!("error: cannot read intent '{intent_path}': {error}"))?;
+    let intent: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("error: invalid intent '{intent_path}': {error}"))?;
+    let emitted = engine
+        .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
+        .map_err(|error| format!("error: cannot compile intent '{intent_path}': {error}"))?;
+    let params = emitted
+        .params
+        .iter()
+        .map(|(name, value)| relate_value(value).map(|value| (name.clone(), value)))
+        .collect::<Result<BTreeMap<String, Value>, String>>()?;
+    Ok(CompiledQuery {
+        intent,
+        query: emitted.query,
+        params,
+    })
+}
+
 pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
     compile_named_intents(&INTENTS)
 }
