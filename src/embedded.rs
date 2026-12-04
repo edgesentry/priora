@@ -59,6 +59,7 @@ pub(crate) fn committed_intent_json(name: &str) -> Result<&'static str, String> 
         "real_hardware_validation_absence_on_robot" => {
             include_str!("../intents/real_hardware_validation_absence_on_robot.json")
         }
+        "query_help_all_datasets" => include_str!("../intents/query_help_all_datasets.json"),
         other => {
             return Err(format!(
                 "error: no embedded committed intent named '{other}'"

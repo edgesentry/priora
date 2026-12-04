@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use ontographia_adapters::load_ontology_from_path;
 use parquet::file::reader::SerializedFileReader;
 use parquet::record::reader::RowIter;
 use parquet::record::Field;
@@ -882,6 +883,49 @@ fn query_real_hardware_validation_absence_matches_ask_hardware_on_bundle() {
         })
         .unwrap_or_default();
     assert_eq!(checked, "8");
+}
+
+/// The query-help example intent without `traverse` must compile like the other
+/// committed intents and stay aligned with its release-binary golden file.
+#[test]
+fn the_in_process_compile_equals_golden_query_help_all_datasets() {
+    const NAME: &str = "query_help_all_datasets";
+    let ontology_path = Path::new(MANIFEST).join("ontology/lineage.native.yaml");
+    let ontology =
+        load_ontology_from_path(&ontology_path).expect("the committed ontology should load");
+    let engine = ontographia_core::engine::Engine::new(ontology);
+    let raw = fs::read_to_string(intent_path(NAME)).expect("query_help intent should be readable");
+    let intent: Value = serde_json::from_str(&raw).expect("query_help intent should be JSON");
+    let emitted = engine
+        .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
+        .expect("query_help intent should compile");
+    let compiled = serde_json::json!({"query": emitted.query, "params": emitted.params});
+    let golden_path = Path::new(MANIFEST)
+        .join("tests/golden/intents")
+        .join(format!("{NAME}.compiled.json"));
+    let golden_raw = fs::read_to_string(&golden_path)
+        .expect("query_help golden should be readable and non-empty");
+    assert!(
+        !golden_raw.trim().is_empty(),
+        "query_help golden must contain a real compile snapshot"
+    );
+    let golden: Value =
+        serde_json::from_str(&golden_raw).expect("query_help golden should be valid JSON");
+    assert_eq!(
+        compiled, golden,
+        "the in-process compile must equal the golden file"
+    );
+    let query = golden["query"]
+        .as_str()
+        .expect("query_help golden should carry a query string");
+    assert!(
+        query.contains("MATCH (dataset:Dataset)"),
+        "query_help must match Dataset nodes without traverse:\n{query}"
+    );
+    assert!(
+        !query.contains("traverse"),
+        "query_help must not invent a traverse step:\n{query}"
+    );
 }
 
 #[test]

@@ -1,1 +1,4 @@
-
+{
+  "params": {},
+  "query": "CYPHER 25\nMATCH (dataset:Dataset)\nRETURN dataset.id AS id, dataset.label AS label\nORDER BY id ASC"
+}
