@@ -1,0 +1,16 @@
+{
+  "format": "priora-static-bundle",
+  "format_version": "1",
+  "snapshot_id": "so101-search",
+  "tables": {
+    "nodes.parquet": {
+      "rows": 13
+    },
+    "edges.parquet": {
+      "rows": 5
+    },
+    "conflicts.parquet": {
+      "rows": 4
+    }
+  }
+}

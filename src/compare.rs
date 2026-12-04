@@ -1,0 +1,381 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::ask::{
+    compile_intents, load_graph, pinned_robot_id, run_intents, CompiledIntent, LinkRow, ModelRow,
+};
+use crate::ask_search::{conflict_groups, ConflictGroup};
+use crate::bundle::load_bundle;
+use crate::parquet::TableRow;
+
+struct DerivedRows {
+    links: Vec<LinkRow>,
+    models: Vec<ModelRow>,
+    conflicts: Vec<ConflictGroup>,
+}
+
+fn derive_rows(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
+    intents: &[CompiledIntent],
+) -> Result<DerivedRows, String> {
+    let mut graph = load_graph(nodes, edges)?;
+    let (links, models) = run_intents(&mut graph, intents)?;
+    Ok(DerivedRows {
+        links,
+        models,
+        conflicts: conflict_groups(conflicts)?,
+    })
+}
+
+type Key = (String, String);
+
+struct Item {
+    label: String,
+    sources: BTreeSet<String>,
+}
+
+type Items = BTreeMap<Key, Item>;
+
+fn insert(items: &mut Items, key: Key, label: &str, source: &str) {
+    items
+        .entry(key)
+        .or_insert_with(|| Item {
+            label: label.to_owned(),
+            sources: BTreeSet::new(),
+        })
+        .sources
+        .insert(source.to_owned());
+}
+
+fn link_items(rows: &[LinkRow]) -> Items {
+    let mut items = Items::new();
+    for (relation, id, label, source) in rows {
+        insert(&mut items, (relation.clone(), id.clone()), label, source);
+    }
+    items
+}
+
+fn model_items(rows: &[ModelRow]) -> Items {
+    let mut items = Items::new();
+    for (model, label, dataset, source) in rows {
+        insert(&mut items, (model.clone(), dataset.clone()), label, source);
+    }
+    items
+}
+
+fn push_sources(out: &mut String, sources: &BTreeSet<String>, prefix: &str) {
+    for source in sources {
+        out.push_str(&format!("    {prefix}: {source}\n"));
+    }
+}
+
+fn item_entry(key: &Key, item: &Item, model: bool, old: Option<&Item>) -> String {
+    let name = if model {
+        key.0.clone()
+    } else {
+        format!("{} {}", key.0, key.1)
+    };
+    let mut out = if item.label.is_empty() {
+        format!("  {name}\n")
+    } else {
+        format!("  {name}  {}\n", item.label)
+    };
+    if model {
+        out.push_str(&format!("    derived_from: {}\n", key.1));
+    }
+    if let Some(old) = old {
+        push_sources(&mut out, &old.sources, "old asserting_source");
+        push_sources(&mut out, &item.sources, "new asserting_source");
+    } else {
+        push_sources(&mut out, &item.sources, "asserting_source");
+    }
+    out
+}
+
+// A changed key keeps its new label but prints both complete source sets.
+fn diff_items(old: &Items, new: &Items, model: bool) -> [Vec<String>; 3] {
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    let mut removed = Vec::new();
+    for (key, item) in new {
+        match old.get(key) {
+            None => added.push(item_entry(key, item, model, None)),
+            Some(previous) if previous.sources != item.sources => {
+                changed.push(item_entry(key, item, model, Some(previous)))
+            }
+            _ => {}
+        }
+    }
+    for (key, item) in old {
+        if !new.contains_key(key) {
+            removed.push(item_entry(key, item, model, None));
+        }
+    }
+    [added, changed, removed]
+}
+
+type Conflicts = BTreeMap<Key, Vec<(String, String)>>;
+
+fn conflict_items(groups: &[ConflictGroup]) -> Conflicts {
+    let mut items = Conflicts::new();
+    for group in groups {
+        let mut claims = group.claims.clone();
+        claims.sort();
+        items.insert((group.id.clone(), group.subject.clone()), claims);
+    }
+    items
+}
+
+fn conflict_entry(key: &Key, claims: &[(String, String)]) -> String {
+    let mut out = format!("  [{}] {}\n", key.0, key.1);
+    for (value, source) in claims {
+        out.push_str(&format!("    claim: {value}\n      source_url: {source}\n"));
+    }
+    out
+}
+
+fn diff_conflicts(old: &Conflicts, new: &Conflicts) -> [Vec<String>; 3] {
+    let mut introduced = Vec::new();
+    let mut persistent = Vec::new();
+    let mut gone = Vec::new();
+    for (key, claims) in new {
+        if old.contains_key(key) {
+            persistent.push(conflict_entry(key, claims));
+        } else {
+            introduced.push(conflict_entry(key, claims));
+        }
+    }
+    for (key, claims) in old {
+        if !new.contains_key(key) {
+            gone.push(conflict_entry(key, claims));
+        }
+    }
+    [introduced, persistent, gone]
+}
+
+fn section(out: &mut String, heading: &str, entries: &[String]) {
+    if entries.is_empty() {
+        out.push_str(&format!("{heading}: none\n"));
+        return;
+    }
+    out.push_str(&format!("{heading}:\n"));
+    for entry in entries {
+        out.push_str(entry);
+    }
+}
+
+fn render_compare(
+    old_id: &str,
+    new_id: &str,
+    robot_id: &str,
+    old: &DerivedRows,
+    new: &DerivedRows,
+) -> String {
+    let old_links = link_items(&old.links);
+    let new_links = link_items(&new.links);
+    let old_models = model_items(&old.models);
+    let new_models = model_items(&new.models);
+    let old_conflicts = conflict_items(&old.conflicts);
+    let new_conflicts = conflict_items(&new.conflicts);
+    let [links_added, links_changed, links_removed] = diff_items(&old_links, &new_links, false);
+    let [models_added, models_changed, models_removed] = diff_items(&old_models, &new_models, true);
+    let [conflicts_new, conflicts_persistent, conflicts_gone] =
+        diff_conflicts(&old_conflicts, &new_conflicts);
+
+    let mut out =
+        format!("Compare {old_id} -> {new_id} for {robot_id} (Ontographia intents on Relate)\n");
+    section(&mut out, "Added linked assets", &links_added);
+    section(&mut out, "Revision-changed linked assets", &links_changed);
+    section(&mut out, "Removed linked assets", &links_removed);
+    section(&mut out, "Added models", &models_added);
+    section(&mut out, "Revision-changed models", &models_changed);
+    section(&mut out, "Removed models", &models_removed);
+    section(&mut out, "New unresolved conflicts", &conflicts_new);
+    section(
+        &mut out,
+        "Persistent unresolved conflicts",
+        &conflicts_persistent,
+    );
+    section(&mut out, "No longer recorded conflicts", &conflicts_gone);
+    out
+}
+
+pub(crate) fn compare_bundles(old_dir: &str, new_dir: &str) -> Result<String, String> {
+    let old = load_bundle(old_dir)?;
+    let new = load_bundle(new_dir)?;
+    let intents = compile_intents()?;
+    let robot_id = pinned_robot_id(&intents)?;
+    let old_rows = derive_rows(&old.nodes, &old.edges, &old.conflicts, &intents)?;
+    let new_rows = derive_rows(&new.nodes, &new.edges, &new.conflicts, &intents)?;
+    Ok(render_compare(
+        &old.snapshot_id,
+        &new.snapshot_id,
+        &robot_id,
+        &old_rows,
+        &new_rows,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::parquet::read_table;
+
+    type Rows = (Vec<TableRow>, Vec<TableRow>, Vec<TableRow>);
+
+    fn recorded() -> Rows {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-pinned",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let read = |table| read_table(&format!("{dir}/{table}.parquet")).expect("recorded table");
+        (read("nodes"), read("edges"), read("conflicts"))
+    }
+
+    fn column<'a>(row: &'a TableRow, name: &str) -> Option<&'a str> {
+        row.iter()
+            .find(|(key, _)| key == name)
+            .and_then(|(_, value)| value.as_deref())
+    }
+
+    fn set(row: &mut TableRow, name: &str, value: &str) {
+        row.iter_mut()
+            .find(|(key, _)| key == name)
+            .expect("recorded column")
+            .1 = Some(value.to_owned());
+    }
+
+    fn revise(row: &mut TableRow, old_sha: &str) -> (String, String) {
+        let old = column(row, "asserting_source").expect("source").to_owned();
+        let new = old.replace(old_sha, &"0".repeat(40));
+        assert_ne!(old, new, "the recorded source must contain {old_sha}");
+        set(row, "asserting_source", &new);
+        (old, new)
+    }
+
+    fn changed(mutate: impl FnOnce(&mut Rows)) -> String {
+        let old = recorded();
+        let mut new = (old.0.clone(), old.1.clone(), old.2.clone());
+        mutate(&mut new);
+        let intents = compile_intents().expect("committed intents");
+        let old = derive_rows(&old.0, &old.1, &old.2, &intents).expect("old derived rows");
+        let new = derive_rows(&new.0, &new.1, &new.2, &intents).expect("new derived rows");
+        render_compare("old", "new", "SO-101", &old, &new)
+    }
+
+    #[test]
+    fn revision_change_prints_both_link_sources() {
+        let mut urls = (String::new(), String::new());
+        let out = changed(|new| {
+            let edge = new
+                .1
+                .iter_mut()
+                .find(|row| {
+                    column(row, "relation") == Some("uses") && column(row, "from") == Some("2")
+                })
+                .expect("recorded link");
+            urls = revise(edge, "d9fd943b692b8c10ad07017377f65162a9d3d661");
+        });
+        assert!(
+            out.contains("Revision-changed linked assets:\n  uses 2"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("    old asserting_source: {}\n", urls.0)),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("    new asserting_source: {}\n", urls.1)),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn removed_link_is_reported() {
+        let out = changed(|new| {
+            new.1.retain(|row| {
+                !(column(row, "relation") == Some("uses") && column(row, "from") == Some("2"))
+            });
+        });
+        assert!(
+            out.contains("Removed linked assets:\n  uses 2  arash2060/"),
+            "{out}"
+        );
+        assert!(out.contains("Added linked assets: none\n"), "{out}");
+    }
+
+    #[test]
+    fn model_source_change_prints_both_sources() {
+        let mut urls = (String::new(), String::new());
+        let out = changed(|new| {
+            let edge = new
+                .1
+                .iter_mut()
+                .find(|row| column(row, "relation") == Some("derived_from"))
+                .expect("recorded derivation");
+            urls = revise(edge, "cf30e8f10940fcc0dd63c40b0fa15db21f878b91");
+        });
+        assert!(
+            out.contains("Revision-changed models:\n  DozenDucc/smolvla3"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("    old asserting_source: {}\n", urls.0)),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("    new asserting_source: {}\n", urls.1)),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn copied_conflict_under_a_new_id_is_new() {
+        let out = changed(|new| {
+            let copied = new
+                .2
+                .iter()
+                .filter(|row| column(row, "conflict_id") == Some("dataset-robot-type"))
+                .cloned()
+                .map(|mut row| {
+                    set(&mut row, "conflict_id", "copied-conflict");
+                    row
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(copied.len(), 2);
+            new.2.extend(copied);
+        });
+        assert!(
+            out.contains("New unresolved conflicts:\n  [copied-conflict]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn conflict_only_in_old_rows_is_no_longer_recorded() {
+        let out = changed(|new| {
+            new.2
+                .retain(|row| column(row, "conflict_id") != Some("dataset-robot-type"));
+        });
+        assert!(
+            out.contains("No longer recorded conflicts:\n  [dataset-robot-type]"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn unchanged_conflicts_are_persistent() {
+        let out = changed(|_| {});
+        assert!(
+            out.contains("Persistent unresolved conflicts:\n  [dataset-robot-type]"),
+            "{out}"
+        );
+        assert!(out.contains("  [menagerie-upstream-commit]"), "{out}");
+        assert!(out.contains("New unresolved conflicts: none\n"), "{out}");
+        assert!(
+            out.contains("No longer recorded conflicts: none\n"),
+            "{out}"
+        );
+    }
+}

@@ -1,0 +1,22 @@
+Compare so101-pinned -> so101-search for SO-101 (Ontographia intents on Relate)
+Added linked assets:
+  uses 1006labs/so101-table-clean-mujoco  1006labs/so101-table-clean-mujoco dataset
+    asserting_source: https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco/blob/32491ac9aa4953fa031dce03bd3764ccad203518/meta/info.json
+Revision-changed linked assets: none
+Removed linked assets: none
+Added models: none
+Revision-changed models: none
+Removed models: none
+New unresolved conflicts: none
+Persistent unresolved conflicts:
+  [dataset-robot-type] robot type of lerobot/svla_so101_pickplace
+    claim: SO-101 (repository name implies SO-101)
+      source_url: https://huggingface.co/datasets/lerobot/svla_so101_pickplace
+    claim: so100_follower (meta/info.json declares robot_type so100_follower)
+      source_url: https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF
+    claim: 608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+    claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+No longer recorded conflicts: none
