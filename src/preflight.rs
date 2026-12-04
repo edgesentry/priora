@@ -996,7 +996,7 @@ mod tests {
             .iter()
             .map(|(name, _)| *name)
             .collect();
-        let excluded = ["live.rs", "tests.rs", "helper_tests.rs"];
+        let excluded = ["live.rs", "http_bundle.rs", "tests.rs", "helper_tests.rs"];
         for relative in production_src_rs_files() {
             if excluded.contains(&relative.as_str()) {
                 continue;

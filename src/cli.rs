@@ -2,9 +2,9 @@ use crate::ask::ask_parquet_dir;
 use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
 use crate::collect_search::collect_search;
-use crate::compare::compare_bundles;
 use crate::evaluations::{ask_evaluations, collect_evaluations, collect_latchbench};
 use crate::hardware_validations::{ask_hardware_validations, collect_hardware_validations};
+use crate::http_bundle::compare_bundle_sources;
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
 use crate::rebuild::rebuild_snapshot;
@@ -32,7 +32,7 @@ Usage: priora [OPTIONS]
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
-       priora compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
+       priora compare <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
 
@@ -74,8 +74,8 @@ Commands:
                                         and the unresolved conflicts
   bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
                                         Package recorded tables as a versioned static bundle
-  compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
-                                        Compare two static bundles in-process with no network
+  compare <OLD_BUNDLE> <NEW_BUNDLE>     Compare two static bundles (local directories or
+                                        static HTTP URLs) in-process with no query server
   collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
                                         Emit a versioned static bundle from recorded search tables
                                         or from the committed public search (network)
@@ -220,10 +220,10 @@ pub fn run(args: &[String]) -> Result<String, String> {
         Some("compare") => {
             if args.len() != 3 {
                 return Err(format!(
-                    "error: 'compare' needs exactly two arguments: an old bundle directory and a new bundle directory\n\n{USAGE}"
+                    "error: 'compare' needs exactly two arguments: an old bundle directory or HTTP URL and a new bundle directory or HTTP URL\n\n{USAGE}"
                 ));
             }
-            compare_bundles(&args[1], &args[2])
+            compare_bundle_sources(&args[1], &args[2])
         }
         Some("collect-search") => collect_search(args),
         Some("preflight") => {

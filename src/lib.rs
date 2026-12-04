@@ -9,6 +9,7 @@ pub mod compare;
 pub mod evaluations;
 pub mod front_matter;
 pub mod hardware_validations;
+pub mod http_bundle;
 pub mod json;
 pub mod live;
 pub mod parquet;
