@@ -1,6 +1,19 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
+
+use parquet::basic::Compression;
+use parquet::data_type::{ByteArray, ByteArrayType};
+use parquet::file::properties::WriterProperties;
+use parquet::file::reader::SerializedFileReader;
+use parquet::file::writer::SerializedFileWriter;
+use parquet::record::reader::RowIter;
+use parquet::record::Field;
+use parquet::schema::parser::parse_message_type;
+
+type TableRow = Vec<(String, Option<String>)>;
 
 struct TempDir(PathBuf);
 
@@ -71,6 +84,91 @@ fn collect_live(bundle_dir: &Path, snapshot_id: &str) -> Output {
     ])
 }
 
+fn copy_live_search_tables(dest: &Path) {
+    fs::create_dir(dest).expect("parquet directory");
+    for table in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        fs::copy(fixture("live-search").join(table), dest.join(table)).expect("parquet copy");
+    }
+}
+
+fn read_parquet_rows(path: &Path) -> Vec<TableRow> {
+    let file = fs::File::open(path).expect("open parquet");
+    let reader = SerializedFileReader::new(file).expect("read parquet");
+    let mut rows = Vec::new();
+    for row in RowIter::from_file_into(Box::new(reader)) {
+        let row = row.expect("parquet row");
+        rows.push(
+            row.get_column_iter()
+                .map(|(name, field)| {
+                    let value = match field {
+                        Field::Str(text) => Some(text.clone()),
+                        Field::Null => None,
+                        other => panic!("unexpected field {other:?}"),
+                    };
+                    (name.clone(), value)
+                })
+                .collect(),
+        );
+    }
+    rows
+}
+
+fn write_parquet_rows(path: &Path, rows: &[TableRow]) {
+    let mut columns: BTreeSet<String> = BTreeSet::new();
+    for row in rows {
+        for (name, _) in row {
+            columns.insert(name.clone());
+        }
+    }
+    let columns: Vec<String> = columns.into_iter().collect();
+    let fields: Vec<String> = columns
+        .iter()
+        .map(|name| format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"))
+        .collect();
+    let schema = parse_message_type(&format!("message priora {{ {} }}", fields.join(" ")))
+        .expect("parquet schema");
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let file = fs::File::create(path).expect("create parquet");
+    let mut writer =
+        SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props)).expect("writer");
+    let mut group = writer.next_row_group().expect("row group");
+    for column in &columns {
+        let mut column_writer = group.next_column().expect("column").expect("column slot");
+        let mut batch = Vec::new();
+        let mut levels = Vec::new();
+        for row in rows {
+            let value = row
+                .iter()
+                .find(|(name, _)| name == column)
+                .and_then(|(_, value)| value.as_ref());
+            match value {
+                Some(text) => {
+                    batch.push(ByteArray::from(text.as_str()));
+                    levels.push(1);
+                }
+                None => levels.push(0),
+            }
+        }
+        column_writer
+            .typed::<ByteArrayType>()
+            .write_batch(&batch, Some(&levels), None)
+            .expect("write batch");
+        column_writer.close().expect("close column");
+    }
+    group.close().expect("close group");
+    writer.close().expect("close writer");
+}
+
+fn set_column(row: &mut TableRow, column: &str, value: &str) {
+    if let Some((_, cell)) = row.iter_mut().find(|(name, _)| name == column) {
+        *cell = Some(value.to_owned());
+    } else {
+        row.push((column.to_owned(), Some(value.to_owned())));
+    }
+}
+
 #[test]
 fn recorded_collect_search_reproduces_committed_bundle() {
     let temp = TempDir::new("recorded");
@@ -114,6 +212,72 @@ fn compare_after_recorded_collect_matches_golden() {
         ])),
         expected
     );
+}
+
+#[test]
+fn collect_search_rejects_invented_ungrounded_edge() {
+    let temp = TempDir::new("ungrounded");
+    let parquet = temp.0.join("parquet");
+    copy_live_search_tables(&parquet);
+    let edges_path = parquet.join("edges.parquet");
+    let mut edges = read_parquet_rows(&edges_path);
+    set_column(
+        &mut edges[0],
+        "asserting_source",
+        "https://example.com/invented-ungrounded-assertion",
+    );
+    write_parquet_rows(&edges_path, &edges);
+    let out = temp.0.join("out");
+    failure(
+        &collect(&parquet, &out, "bad-edge"),
+        "not recorded on either endpoint",
+    );
+    assert!(
+        !out.exists(),
+        "invalid parquet must not create a bundle directory"
+    );
+}
+
+#[test]
+fn collect_search_rejects_invalid_parquet_before_writing_bundle() {
+    let temp = TempDir::new("invalid-parquet");
+    let parquet = temp.0.join("parquet");
+    copy_live_search_tables(&parquet);
+    let conflicts_path = parquet.join("conflicts.parquet");
+    let mut conflicts = read_parquet_rows(&conflicts_path);
+    set_column(&mut conflicts[0], "status", "resolved");
+    write_parquet_rows(&conflicts_path, &conflicts);
+    let out = temp.0.join("out");
+    failure(
+        &collect(&parquet, &out, "bad-conflict"),
+        "status must be exactly 'unresolved'",
+    );
+    assert!(
+        !out.exists(),
+        "invalid parquet must not create a bundle directory"
+    );
+}
+
+#[test]
+fn collected_bundle_keeps_known_unresolved_conflicts() {
+    let temp = TempDir::new("conflicts-out");
+    let out = temp.0.join("bundle");
+    success(collect(&fixture("live-search"), &out, "so101-search"));
+    let conflicts = read_parquet_rows(&out.join("conflicts.parquet"));
+    let ids: Vec<String> = conflicts
+        .iter()
+        .filter_map(|row| {
+            row.iter()
+                .find(|(name, _)| name == "conflict_id")
+                .and_then(|(_, value)| value.clone())
+        })
+        .collect();
+    for conflict_id in ["dataset-robot-type", "menagerie-upstream-commit"] {
+        assert!(
+            ids.iter().any(|id| id == conflict_id),
+            "collect-search output missing conflict {conflict_id}: {ids:?}"
+        );
+    }
 }
 
 #[test]
@@ -203,5 +367,9 @@ fn workflow_template_is_documented_for_manual_push() {
     assert!(
         text.contains("paths:") && text.contains(".github/workflows/"),
         "template must tell maintainers to push the workflow file themselves"
+    );
+    assert!(
+        text.ends_with('\n'),
+        "workflow template must end with a trailing newline"
     );
 }

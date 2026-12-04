@@ -167,6 +167,13 @@ mod tests {
                     Some("https://example.com/v".to_owned()),
                 ))
             }),
+            ("not recorded on either endpoint", |rows| {
+                set(
+                    &mut rows[1][0],
+                    "asserting_source",
+                    "https://example.com/invented-ungrounded-assertion",
+                )
+            }),
         ];
         for (needle, mutate) in cases {
             let mut rows = live_search_rows();
@@ -180,24 +187,5 @@ mod tests {
         let mut rows = rows("so101-pinned");
         set(&mut rows[1][0], "to", "missing-node");
         assert_refused(&rows, "'to' endpoint 'missing-node' not found");
-    }
-
-    #[test]
-    fn recorded_search_keeps_known_unresolved_conflicts() {
-        let rows = live_search_rows();
-        let ids: Vec<String> = rows[2]
-            .iter()
-            .filter_map(|row| {
-                row.iter()
-                    .find(|(key, _)| key == "conflict_id")
-                    .and_then(|(_, value)| value.clone())
-            })
-            .collect();
-        for conflict_id in ["dataset-robot-type", "menagerie-upstream-commit"] {
-            assert!(
-                ids.iter().any(|id| id == conflict_id),
-                "missing conflict {conflict_id}: {ids:?}"
-            );
-        }
     }
 }
