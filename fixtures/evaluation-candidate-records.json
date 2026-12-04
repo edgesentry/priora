@@ -1,5 +1,5 @@
 {
-  "comment": "Records from opening each URL in fixtures/evaluation-candidate-sources.json. Each record states what that page contained when it was opened, its license, and whether these provenance fields were present or absent on that page: model version, environment or asset version, seed, and license. Nothing is recorded as contents or as a field value that was not on the opened page. Public pages only. This file does not judge linkability and does not ingest evaluation results.",
+  "comment": "Records from opening each URL in fixtures/evaluation-candidate-sources.json. Each record states what that page contained when it was opened, its license, and whether these provenance fields were present or absent on that page: model version, environment or asset version, hardware version, a real-hardware validation result, seed, and license. Nothing is recorded as contents or as a field value that was not on the opened page. Public pages only. This file does not judge linkability and does not ingest evaluation or validation results.",
   "records": [
     {
       "id": "so101-bench-project",
@@ -9,16 +9,22 @@
       "retrieved_at": "2026-12-02T09:50:16Z",
       "effective_url": "https://so101-bench.github.io/",
       "pinned_revision": null,
-      "contains": "Public project page titled \"SO-101 Bench\". It describes a real2sim2real benchmark built on a digital twin of a real SO-101 setup, with four tasks, 138 objects in three generalization splits, and 916 evaluation episodes. The page includes policy-comparison figures and videos, names learned policies (including NVIDIA GR00T N1.6-3B, NVIDIA GR00T N1.7-3B, Physical Intelligence π0.5, Galaxea 0.5, MolmoAct2-SO101, and others), and links to a paper, code, a live leaderboard, data, digital-twin assets, and fine-tuned policy checkpoints. It also includes a BibTeX citation for Hickok, 2026. The page has no license statement.",
+      "contains": "Public project page titled \"SO-101 Bench\". It describes a real2sim2real benchmark built on a digital twin of a real SO-101 setup, with four tasks, 138 objects in three generalization splits, and 916 evaluation episodes. The page includes policy-comparison figures and videos, names learned policies (including NVIDIA GR00T N1.6-3B, NVIDIA GR00T N1.7-3B, Physical Intelligence \u03c00.5, Galaxea 0.5, MolmoAct2-SO101, and others), and links to a paper, code, a live leaderboard, data, digital-twin assets, and fine-tuned policy checkpoints. It also includes a BibTeX citation for Hickok, 2026. The page has no license statement.",
       "license": {
         "present": false
       },
       "provenance_fields": {
         "model_version": {
           "present": true,
-          "as_on_page": "The page names evaluated policies including NVIDIA GR00T N1.6-3B, NVIDIA GR00T N1.7-3B, Physical Intelligence π0.5, Galaxea 0.5, and MolmoAct2-SO101."
+          "as_on_page": "The page names evaluated policies including NVIDIA GR00T N1.6-3B, NVIDIA GR00T N1.7-3B, Physical Intelligence \u03c00.5, Galaxea 0.5, and MolmoAct2-SO101."
         },
         "environment_or_asset_version": {
+          "present": false
+        },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
           "present": false
         },
         "seed": {
@@ -37,7 +43,7 @@
       "retrieved_at": "2026-12-02T09:50:16Z",
       "effective_url": "https://so101-bench.github.io/leaderboard/",
       "pinned_revision": null,
-      "contains": "Page titled \"SO-101 Bench\" with the heading \"Live leaderboard\". It describes a live leaderboard covering 916 episodes, five task families, and three object splits, with columns for policy, fine-tuning hours, fine-tuning compute, score with a 95% CI, and subset rates (ROBUST, PLAN, MEM). The fetched HTML shows the placeholders \"Loading latest published results…\" and \"Loading paper results…\" and does not include the published policy names or scores. It explains the scoring rule (equal-weight mean over 15 task-family × object-split cells with a 95% within-cell bootstrap CI) and links to a results CSV, the project overview, and a paper. The page has no license statement.",
+      "contains": "Page titled \"SO-101 Bench\" with the heading \"Live leaderboard\". It describes a live leaderboard covering 916 episodes, five task families, and three object splits, with columns for policy, fine-tuning hours, fine-tuning compute, score with a 95% CI, and subset rates (ROBUST, PLAN, MEM). The fetched HTML shows the placeholders \"Loading latest published results\u2026\" and \"Loading paper results\u2026\" and does not include the published policy names or scores. It explains the scoring rule (equal-weight mean over 15 task-family \u00d7 object-split cells with a 95% within-cell bootstrap CI) and links to a results CSV, the project overview, and a paper. The page has no license statement.",
       "license": {
         "present": false
       },
@@ -46,6 +52,12 @@
           "present": false
         },
         "environment_or_asset_version": {
+          "present": false
+        },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
           "present": false
         },
         "seed": {
@@ -81,6 +93,12 @@
         "environment_or_asset_version": {
           "present": false
         },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
+          "present": false
+        },
         "seed": {
           "present": false
         },
@@ -103,7 +121,7 @@
         "source_url": "https://api.github.com/repos/5hadytru/so101_bench/commits/main",
         "source_retrieved_at": "2026-12-02T09:53:54Z"
       },
-      "contains": "GitHub repository page for 5hadytru/so101_bench, described as the official repository for \"SO-101 Bench: Accessible Spatial Manipulation\". The README describes a simulated language-conditioned spatial-manipulation benchmark on an Isaac Lab digital twin of a real SO-101 setup, install instructions, evaluation scripts, and a table of policy servers that names baselines including Galaxea 0.5, GR00T N1.7, π0.5, and MolmoAct2. The About sidebar and the file list show a LICENSE file and the text \"Apache-2.0 license\". The README license section states that the code is released under the Apache License 2.0, that files derived from the Isaac Lab extension template keep their BSD-3-Clause headers, that patches under scripts/*/patches/ follow those repositories' licenses, and that datasets, assets, and checkpoints on Hugging Face carry the terms on their cards.",
+      "contains": "GitHub repository page for 5hadytru/so101_bench, described as the official repository for \"SO-101 Bench: Accessible Spatial Manipulation\". The README describes a simulated language-conditioned spatial-manipulation benchmark on an Isaac Lab digital twin of a real SO-101 setup, install instructions, evaluation scripts, and a table of policy servers that names baselines including Galaxea 0.5, GR00T N1.7, \u03c00.5, and MolmoAct2. The About sidebar and the file list show a LICENSE file and the text \"Apache-2.0 license\". The README license section states that the code is released under the Apache License 2.0, that files derived from the Isaac Lab extension template keep their BSD-3-Clause headers, that patches under scripts/*/patches/ follow those repositories' licenses, and that datasets, assets, and checkpoints on Hugging Face carry the terms on their cards.",
       "license": {
         "present": true,
         "as_on_page": "About sidebar and file list: \"Apache-2.0 license\". README: \"The code is released under the Apache License 2.0 : use, modify and redistribute it however you like, commercially or not. Files derived from the Isaac Lab extension template keep their BSD-3-Clause headers, patches under scripts/*/patches/ apply to third-party repositories under those repositories' licenses, and the datasets, assets and checkpoints on Hugging Face carry the terms on their cards (fine-tuned checkpoints inherit their base model's license).\""
@@ -111,11 +129,17 @@
       "provenance_fields": {
         "model_version": {
           "present": true,
-          "as_on_page": "The README's policy-server table names baselines including Galaxea 0.5, GR00T N1.7, π0.5, and MolmoAct2."
+          "as_on_page": "The README's policy-server table names baselines including Galaxea 0.5, GR00T N1.7, \u03c00.5, and MolmoAct2."
         },
         "environment_or_asset_version": {
           "present": true,
           "as_on_page": "Requires Isaac Sim 5.1 and Isaac Lab (tested with Isaac Lab 0.54, Python 3.11, one RTX GPU)."
+        },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
+          "present": false
         },
         "seed": {
           "present": false
@@ -134,7 +158,7 @@
       "retrieved_at": "2026-12-02T09:50:16Z",
       "effective_url": "https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/11-sim-evaluation.html",
       "pinned_revision": null,
-      "contains": "NVIDIA documentation page titled \"Sim Evaluation — Train an SO-101 Robot From Sim-to-Real With NVIDIA Isaac\". It is a course session on running policy evaluation in Isaac Lab simulation with a GR00T server and client (Docker) setup, including commands to start a policy server and an evaluation rollout. It names GR00T N1.5 and GR00T N1.6 and gives an example model path. The footer includes \"Copyright © 2026 NVIDIA Corporation\" and a Terms of Service link; the page does not state a license for its contents.",
+      "contains": "NVIDIA documentation page titled \"Sim Evaluation \u2014 Train an SO-101 Robot From Sim-to-Real With NVIDIA Isaac\". It is a course session on running policy evaluation in Isaac Lab simulation with a GR00T server and client (Docker) setup, including commands to start a policy server and an evaluation rollout. It names GR00T N1.5 and GR00T N1.6 and gives an example model path. The footer includes \"Copyright \u00a9 2026 NVIDIA Corporation\" and a Terms of Service link; the page does not state a license for its contents.",
       "license": {
         "present": false
       },
@@ -144,6 +168,12 @@
           "as_on_page": "GR00T N1.5 models are natively supported and can be evaluated directly within the LeRobot framework. For GR00T N1.6, integration into LeRobot is still in progress. Example: export MODEL = aravindhs-NV/grootn16-finetune_sreetz-so101_teleop_vials_rack_left/checkpoint-10000"
         },
         "environment_or_asset_version": {
+          "present": false
+        },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
           "present": false
         },
         "seed": {
@@ -180,6 +210,12 @@
           "present": true,
           "as_on_page": "Usage commands pin lerobot/so101-tabletop-mujoco@4684f500b94d07194f2c860314c4e27cb9349e8c. The Licenses section states robotstudio_so101/ is MuJoCo Menagerie's SO-101 model (commit 0059d4335f8156206f63a35662313385f7ad6d74 )."
         },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
+          "present": false
+        },
         "seed": {
           "present": false
         },
@@ -213,6 +249,12 @@
           "as_on_page": "SO-101 Pick & Place - 50K Checkpoint. \"This is a 50,000-step checkpoint of an ACT (Action Chunking Transformer) policy trained for pick-and-place tasks using the SO-101 robot arm in MuJoCo simulation.\""
         },
         "environment_or_asset_version": {
+          "present": false
+        },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
           "present": false
         },
         "seed": {
@@ -250,6 +292,12 @@
         "environment_or_asset_version": {
           "present": true,
           "as_on_page": "Pinned versions: IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc. The README also mentions Newton 1.5 and \"Status v0.1 (21 Oct 2026)\"."
+        },
+        "hardware_version": {
+          "present": false
+        },
+        "real_hardware_validation_result": {
+          "present": false
         },
         "seed": {
           "present": false
