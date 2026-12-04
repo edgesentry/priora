@@ -137,41 +137,54 @@ fn local_node_id(overlay_id: &str) -> String {
     format!("local:{overlay_id}")
 }
 
-fn describes_edge_source(
+fn pin_edge_source(
     edges: &[TableRow],
     asset: &str,
+    relation: &str,
     robot_id: &str,
-) -> Result<String, String> {
+) -> Option<String> {
     for (index, row) in edges.iter().enumerate() {
         let name = format!("edge {}", index + 1);
         if column(row, "from") == Some(asset)
-            && column(row, "relation") == Some("describes")
+            && column(row, "relation") == Some(relation)
             && column(row, "to") == Some(robot_id)
         {
-            return row_text(row, "asserting_source", &name).map(str::to_owned);
+            return row_text(row, "asserting_source", &name)
+                .ok()
+                .map(str::to_owned);
         }
     }
-    Err(format!(
-        "error: pinned asset '{asset}' has no public 'describes' edge to robot '{robot_id}'"
-    ))
+    None
 }
 
-fn simulation_asset_template<'a>(
+fn pin_asset_template<'a>(
     nodes: &'a [TableRow],
     asset: &str,
-) -> Result<&'a TableRow, String> {
+) -> Result<(&'a TableRow, &'a str), String> {
     nodes
         .iter()
         .find(|row| column(row, "id") == Some(asset))
-        .filter(|row| node_kind(row) == Some("SimulationAsset"))
-        .ok_or_else(|| {
-            format!("error: overlay pin asset '{asset}' is not a SimulationAsset in the bundle")
+        .and_then(|row| {
+            let kind = node_kind(row)?;
+            matches!(kind, "SimulationAsset" | "Dataset").then_some((row, kind))
         })
+        .ok_or_else(|| {
+            format!(
+                "error: overlay pin asset '{asset}' is not a SimulationAsset or Dataset in the bundle"
+            )
+        })
+}
+
+fn dataset_is_disputed(nodes: &[TableRow], groups: &[ConflictGroup], asset: &str) -> bool {
+    groups.iter().any(|group| {
+        disputed_node(nodes, group).is_some_and(|(row, _)| column(row, "id") == Some(asset))
+    })
 }
 
 fn join_bundle(
     nodes: &[TableRow],
     edges: &[TableRow],
+    groups: &[ConflictGroup],
     overlay: &Overlay,
     robot_id: &str,
 ) -> Result<(Vec<TableRow>, Vec<TableRow>), String> {
@@ -184,8 +197,28 @@ fn join_bundle(
             "error: bundle already contains node id '{local_id}'"
         ));
     }
-    let template = simulation_asset_template(nodes, &overlay.pin.asset)?;
-    let asserting_source = describes_edge_source(edges, &overlay.pin.asset, robot_id)?;
+    let (template, kind) = pin_asset_template(nodes, &overlay.pin.asset)?;
+    let relation = if kind == "Dataset" {
+        "uses"
+    } else {
+        "describes"
+    };
+    let asserting_source = match pin_edge_source(edges, &overlay.pin.asset, relation, robot_id) {
+        Some(source) => Some(source),
+        None if kind == "Dataset" && dataset_is_disputed(nodes, groups, &overlay.pin.asset) => None,
+        None if kind == "Dataset" => {
+            return Err(format!(
+                "error: pinned dataset '{}' has no public 'uses' edge to robot '{robot_id}' and no unresolved public conflict",
+                overlay.pin.asset
+            ));
+        }
+        None => {
+            return Err(format!(
+                "error: pinned asset '{}' has no public 'describes' edge to robot '{robot_id}'",
+                overlay.pin.asset
+            ));
+        }
+    };
 
     let label = format!(
         "local pin of {} at {}",
@@ -195,45 +228,42 @@ fn join_bundle(
     for (key, value) in &mut local_row {
         match key.as_str() {
             "id" => *value = Some(local_id.clone()),
-            "kind" => *value = Some("SimulationAsset".to_owned()),
+            "kind" => *value = Some(kind.to_owned()),
             "label" => *value = Some(label.clone()),
             "source_url" => *value = Some(overlay.pin.source_url.clone()),
-            _ => {
-                if key != "id" && key != "kind" {
-                    *value = None;
-                }
-            }
-        }
-    }
-
-    let mut local_edge = edges
-        .iter()
-        .find(|row| {
-            column(row, "from") == Some(overlay.pin.asset.as_str())
-                && column(row, "relation") == Some("describes")
-                && column(row, "to") == Some(robot_id)
-        })
-        .ok_or_else(|| {
-            format!(
-                "error: pinned asset '{}' has no 'describes' edge to robot '{robot_id}'",
-                overlay.pin.asset
-            )
-        })?
-        .clone();
-    for (key, value) in &mut local_edge {
-        match key.as_str() {
-            "from" => *value = Some(local_id.clone()),
-            "to" => *value = Some(robot_id.to_owned()),
-            "relation" => *value = Some("describes".to_owned()),
-            "asserting_source" => *value = Some(asserting_source.clone()),
-            _ => {}
+            _ => *value = None,
         }
     }
 
     let mut joined_nodes = nodes.to_vec();
     joined_nodes.push(local_row);
     let mut joined_edges = edges.to_vec();
-    joined_edges.push(local_edge);
+    if let Some(asserting_source) = asserting_source {
+        let mut local_edge = edges
+            .iter()
+            .find(|row| {
+                column(row, "from") == Some(overlay.pin.asset.as_str())
+                    && column(row, "relation") == Some(relation)
+                    && column(row, "to") == Some(robot_id)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "error: pinned asset '{}' has no '{relation}' edge to robot '{robot_id}'",
+                    overlay.pin.asset
+                )
+            })?
+            .clone();
+        for (key, value) in &mut local_edge {
+            match key.as_str() {
+                "from" => *value = Some(local_id.clone()),
+                "to" => *value = Some(robot_id.to_owned()),
+                "relation" => *value = Some(relation.to_owned()),
+                "asserting_source" => *value = Some(asserting_source.clone()),
+                _ => {}
+            }
+        }
+        joined_edges.push(local_edge);
+    }
     Ok((joined_nodes, joined_edges))
 }
 
@@ -353,12 +383,10 @@ pub(crate) fn preflight_bundle(bundle_dir: &str, overlay_path: &str) -> Result<S
     let overlay = read_overlay(overlay_path)?;
     let intents = compile_intents()?;
     let robot_id = pinned_robot_id(&intents)?;
-    simulation_asset_template(&bundle.nodes, &overlay.pin.asset)?;
-    describes_edge_source(&bundle.edges, &overlay.pin.asset, &robot_id)?;
+    let groups = conflict_groups(&bundle.conflicts)?;
 
     let (joined_nodes, joined_edges) =
-        join_bundle(&bundle.nodes, &bundle.edges, &overlay, &robot_id)?;
-    let groups = conflict_groups(&bundle.conflicts)?;
+        join_bundle(&bundle.nodes, &bundle.edges, &groups, &overlay, &robot_id)?;
 
     let mut conn = load_graph(&joined_nodes, &joined_edges)?;
     let (links, models) = run_intents(&mut conn, &intents)?;
@@ -398,9 +426,9 @@ mod tests {
     fn run_preflight_on_joined(bundle: &crate::bundle::Bundle, overlay: &Overlay) -> String {
         let intents = compile_intents().expect("intents");
         let robot_id = pinned_robot_id(&intents).expect("robot");
-        let (joined_nodes, joined_edges) =
-            join_bundle(&bundle.nodes, &bundle.edges, overlay, &robot_id).expect("join");
         let groups = conflict_groups(&bundle.conflicts).expect("groups");
+        let (joined_nodes, joined_edges) =
+            join_bundle(&bundle.nodes, &bundle.edges, &groups, overlay, &robot_id).expect("join");
         let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");
         let (links, models) = run_intents(&mut conn, &intents).expect("intents run");
         render_preflight(
@@ -453,9 +481,13 @@ mod tests {
         ("ask_search.rs", include_str!("ask_search.rs")),
         ("bundle.rs", include_str!("bundle.rs")),
         ("cli.rs", include_str!("cli.rs")),
+        ("collect_search.rs", include_str!("collect_search.rs")),
         ("compare.rs", include_str!("compare.rs")),
+        ("evaluations.rs", include_str!("evaluations.rs")),
         ("front_matter.rs", include_str!("front_matter.rs")),
         ("json.rs", include_str!("json.rs")),
+        ("lib.rs", include_str!("lib.rs")),
+        ("main.rs", include_str!("main.rs")),
         ("parquet.rs", include_str!("parquet.rs")),
         ("preflight.rs", include_str!("preflight.rs")),
         ("rebuild.rs", include_str!("rebuild.rs")),
@@ -693,8 +725,9 @@ mod tests {
             })
             .cloned()
             .collect();
-        let err =
-            join_bundle(&bundle.nodes, &edges, &overlay, &robot_id).expect_err("no describes");
+        let groups = conflict_groups(&bundle.conflicts).expect("groups");
+        let err = join_bundle(&bundle.nodes, &edges, &groups, &overlay, &robot_id)
+            .expect_err("no describes");
         assert!(err.contains("describes"), "{err}");
     }
 
@@ -704,8 +737,9 @@ mod tests {
         let overlay = fixture_overlay();
         let intents = compile_intents().expect("intents");
         let robot_id = pinned_robot_id(&intents).expect("robot");
+        let groups = conflict_groups(&bundle.conflicts).expect("groups");
         let mut nodes = bundle.nodes.clone();
-        let template = simulation_asset_template(&nodes, &overlay.pin.asset).expect("asset");
+        let (template, _) = pin_asset_template(&nodes, &overlay.pin.asset).expect("asset");
         let mut row = template.clone();
         for (key, value) in &mut row {
             if key == "id" {
@@ -713,7 +747,7 @@ mod tests {
             }
         }
         nodes.push(row);
-        let err = join_bundle(&nodes, &bundle.edges, &overlay, &robot_id)
+        let err = join_bundle(&nodes, &bundle.edges, &groups, &overlay, &robot_id)
             .expect_err("duplicate local id");
         assert!(err.contains("already contains"), "{err}");
     }
@@ -785,21 +819,177 @@ mod tests {
         overlay.pin.asset = "missing-sim-asset".to_owned();
         let intents = compile_intents().expect("intents");
         let robot_id = pinned_robot_id(&intents).expect("robot");
-        let err =
-            join_bundle(&bundle.nodes, &bundle.edges, &overlay, &robot_id).expect_err("bad asset");
+        let groups = conflict_groups(&bundle.conflicts).expect("groups");
+        let err = join_bundle(&bundle.nodes, &bundle.edges, &groups, &overlay, &robot_id)
+            .expect_err("bad asset");
         assert!(err.contains("SimulationAsset"), "{err}");
     }
 
     #[test]
-    fn dataset_id_as_pin_asset_is_refused() {
-        let bundle = search_bundle();
-        let mut overlay = fixture_overlay();
-        overlay.pin.asset = "2".to_owned();
-        let intents = compile_intents().expect("intents");
-        let robot_id = pinned_robot_id(&intents).expect("robot");
-        let err =
-            join_bundle(&bundle.nodes, &bundle.edges, &overlay, &robot_id).expect_err("dataset");
-        assert!(err.contains("SimulationAsset"), "{err}");
+    fn non_asset_or_dataset_kind_as_pin_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let base = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-dataset-revision.json"
+        ));
+        for asset in ["DozenDucc/smolvla3", "SO-101"] {
+            let raw = base.replace("\"asset\": \"3\"", &format!("\"asset\": \"{asset}\""));
+            let tmp = std::env::temp_dir().join(format!(
+                "priora-overlay-kind-{}-{}",
+                asset.replace('/', "-"),
+                std::process::id()
+            ));
+            std::fs::write(&tmp, raw).expect("temp overlay");
+            let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("bad kind");
+            assert!(err.contains("SimulationAsset or Dataset"), "{err}");
+            let _ = std::fs::remove_file(&tmp);
+        }
+        let linked_two = base
+            .replace("\"asset\": \"3\"", "\"asset\": \"2\"")
+            .replace(
+                "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
+                "d9fd943b692b8c10ad07017377f65162a9d3d661",
+            );
+        let tmp = std::env::temp_dir().join(format!("priora-overlay-ds2-{}", std::process::id()));
+        std::fs::write(&tmp, linked_two).expect("temp overlay");
+        let out = preflight_bundle(&dir, tmp.to_str().unwrap()).expect("dataset 2 pin");
+        assert!(out.contains("pins 2 at d9fd943b692b8c10ad07017377f65162a9d3d661"));
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn dataset_revision_golden_matches_committed_expected_output() {
+        let bytes = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-dataset-revision.json"
+        ));
+        assert!(bytes.ends_with(b"}\n"), "single trailing newline");
+        let _no_net = crate::live::install_fetch_hook(|url| {
+            panic!("preflight must not call live fetch for {url}")
+        });
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let overlay = format!(
+            "{}/fixtures/overlays/so101-dataset-revision.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let expected = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/preflight-dataset-expected.txt"
+        ));
+        let out = preflight_bundle(&dir, &overlay).expect("dataset preflight");
+        assert_eq!(out, expected);
+        assert_eq!(preflight_bundle(&dir, &overlay).expect("again"), expected);
+        assert!(
+            !out.contains("derived_from: local:"),
+            "must not invent derived_from edge to local overlay"
+        );
+    }
+
+    #[test]
+    fn unlinked_disputed_dataset_pin_reports_conflict_without_inventing_uses_edge() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-dataset-revision.json"
+        ))
+        .replace(
+            "so101-dataset-revision-example",
+            "so101-disputed-dataset-example",
+        )
+        .replace("\"asset\": \"3\"", "\"asset\": \"1\"")
+        .replace(
+            "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
+            "f641879e22172be7e8161d5e6c1503c2d2feb657",
+        )
+        .replace(
+            "youliangtan/so101-table-cleanup",
+            "lerobot/svla_so101_pickplace",
+        );
+        let tmp =
+            std::env::temp_dir().join(format!("priora-overlay-disputed-{}", std::process::id()));
+        std::fs::write(&tmp, raw).expect("temp overlay");
+        let out = preflight_bundle(&dir, tmp.to_str().unwrap()).expect("disputed dataset pin");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(
+            !out.contains("  uses 1 "),
+            "must not invent a uses edge for disputed dataset 1:\n{out}"
+        );
+        let (_, conflicts) = out
+            .split_once("Unresolved public conflicts on affected assets:\n")
+            .expect("affected conflicts section");
+        let (affected, other) = conflicts
+            .split_once("Other unresolved public conflicts")
+            .expect("other conflicts section");
+        assert!(affected.contains("[dataset-robot-type]"), "{out}");
+        assert!(
+            affected.contains("so100_follower (meta/info.json declares robot_type so100_follower)"),
+            "{out}"
+        );
+        assert!(other.contains(": none\n"), "{out}");
+    }
+
+    #[test]
+    fn unlinked_undisputed_dataset_pin_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-dataset-revision.json"
+        ))
+        .replace(
+            "\"asset\": \"3\"",
+            "\"asset\": \"armnet/armnetbench_v01_lerobot_so101\"",
+        );
+        let tmp =
+            std::env::temp_dir().join(format!("priora-overlay-unlinked-{}", std::process::id()));
+        std::fs::write(&tmp, raw).expect("temp overlay");
+        let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("unlinked dataset");
+        let _ = std::fs::remove_file(&tmp);
+        assert!(err.contains("uses"), "{err}");
+    }
+
+    #[test]
+    fn offline_production_modules_cover_all_non_live_src_files() {
+        let src_dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
+        let scanned: BTreeSet<&str> = OFFLINE_PRODUCTION_SOURCES
+            .iter()
+            .map(|(name, _)| *name)
+            .collect();
+        let excluded = ["live.rs", "tests.rs", "helper_tests.rs"];
+        for entry in std::fs::read_dir(&src_dir).expect("read src") {
+            let name = entry.expect("entry").file_name();
+            let name = name.to_string_lossy();
+            if !name.ends_with(".rs") || excluded.contains(&name.as_ref()) {
+                continue;
+            }
+            assert!(
+                scanned.contains(name.as_ref()),
+                "OFFLINE_PRODUCTION_SOURCES must include src/{name}"
+            );
+        }
+        for (module, source) in OFFLINE_PRODUCTION_SOURCES {
+            if matches!(
+                *module,
+                "preflight.rs" | "ask.rs" | "ask_search.rs" | "bundle.rs" | "compare.rs"
+            ) {
+                let prod = production_rust_before_tests(source);
+                assert!(
+                    !prod.contains("crate::live") && !prod.contains("fetch_text"),
+                    "preflight path module {module} must not call live fetch"
+                );
+            }
+        }
     }
 
     #[test]

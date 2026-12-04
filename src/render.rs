@@ -102,6 +102,34 @@ pub(crate) fn list_snapshot(path: &str) -> Result<String, String> {
     render(&doc)
 }
 
+fn refuse_local_overlay_snapshot(doc: &Json, path: &str) -> Result<(), String> {
+    let check_field = |items: Option<&[Json]>, fields: &[&str], kind: &str| -> Result<(), String> {
+        for item in items.unwrap_or(&[]) {
+            for field in fields {
+                if let Some(val) = item.get(field).and_then(Json::as_str) {
+                    if val.starts_with("local:") {
+                        return Err(format!(
+                            "error: snapshot '{path}' {kind} '{field}' carries forbidden local overlay prefix 'local:'"
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    check_field(doc.get("nodes").and_then(Json::as_arr), &["id"], "node")?;
+    check_field(
+        doc.get("edges").and_then(Json::as_arr),
+        &["from", "to"],
+        "edge",
+    )?;
+    check_field(
+        doc.get("conflicts").and_then(Json::as_arr),
+        &["id"],
+        "conflict",
+    )
+}
+
 // `emit` reads a snapshot, parses it once, and writes the serializer's bytes
 // back out. It adds nothing, so two runs on the same input write equal files.
 pub(crate) fn emit_snapshot(input_path: &str, output_path: &str) -> Result<String, String> {
@@ -110,6 +138,7 @@ pub(crate) fn emit_snapshot(input_path: &str, output_path: &str) -> Result<Strin
     let doc = Parser::new(&raw)
         .parse()
         .map_err(|error| format!("error: invalid snapshot '{input_path}': {error}"))?;
+    refuse_local_overlay_snapshot(&doc, input_path)?;
     let out = serialize_snapshot(&doc);
     fs::write(output_path, out)
         .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
