@@ -1176,7 +1176,7 @@ mod tests {
             .iter()
             .map(|(name, _)| *name)
             .collect();
-        let excluded = ["live.rs", "tests.rs", "helper_tests.rs"];
+        let excluded = ["live.rs", "http_bundle.rs", "tests.rs", "helper_tests.rs"];
         for entry in std::fs::read_dir(&src_dir).expect("read src") {
             let name = entry.expect("entry").file_name();
             let name = name.to_string_lossy();
