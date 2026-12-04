@@ -4,7 +4,7 @@ use std::fs;
 use crate::ask::{compile_intents, load_graph, pinned_robot_id, run_intents, LinkRow, ModelRow};
 use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup};
 use crate::bundle::load_bundle;
-use crate::compare::{link_row_entry, model_row_entry, section, Key};
+use crate::compare::{preflight_link_row_entry, preflight_model_row_entry, section, Key};
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
 
@@ -334,7 +334,9 @@ fn render_preflight(
         .collect();
     let link_entries: Vec<String> = public_links
         .iter()
-        .map(|(relation, id, label, source)| link_row_entry(relation, id, label, source))
+        .map(|(relation, id, label, source)| {
+            preflight_link_row_entry(bundle_nodes, relation, id, label, source)
+        })
         .collect();
     section(
         &mut out,
@@ -344,7 +346,9 @@ fn render_preflight(
 
     let model_entries: Vec<String> = models
         .iter()
-        .map(|(model, label, dataset, source)| model_row_entry(model, label, dataset, source))
+        .map(|(model, label, dataset, source)| {
+            preflight_model_row_entry(bundle_nodes, model, label, dataset, source)
+        })
         .collect();
     section(
         &mut out,

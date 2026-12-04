@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::ask::{
     compile_intents, load_graph, pinned_robot_id, run_intents, CompiledIntent, LinkRow, ModelRow,
 };
-use crate::ask_search::{conflict_groups, ConflictGroup};
+use crate::ask_search::{column, conflict_groups, ConflictGroup};
 use crate::bundle::load_bundle;
 use crate::parquet::TableRow;
 
@@ -145,6 +145,74 @@ pub(crate) fn model_row_entry(model: &str, label: &str, dataset: &str, source: &
     item_entry(&key, &item, true, None)
 }
 
+fn huggingface_repo_name(source_url: &str) -> Option<String> {
+    let rest = source_url.strip_prefix("https://huggingface.co/")?;
+    let rest = rest.strip_prefix("datasets/").unwrap_or(rest);
+    let mut parts = rest.split('/');
+    let owner = parts.next().filter(|part| !part.is_empty())?;
+    let repo = parts.next().filter(|part| !part.is_empty())?;
+    Some(format!("{owner}/{repo}"))
+}
+
+fn github_tree_repo_name(source_url: &str) -> Option<String> {
+    let rest = source_url.strip_prefix("https://github.com/")?;
+    let repo = rest.split('/').take(2).collect::<Vec<_>>().join("/");
+    repo.contains('/').then_some(repo)
+}
+
+fn readable_id_from_label(label: &str) -> Option<String> {
+    label
+        .strip_suffix(" dataset")
+        .or_else(|| label.strip_suffix(" model"))
+        .filter(|name| name.contains('/'))
+        .map(str::to_owned)
+}
+
+// The stable repo-style id a node row names in source metadata when the graph
+// stores a numeric manifest index (pinned rebuild) rather than owner/name.
+pub(crate) fn readable_asset_id(nodes: &[TableRow], internal_id: &str) -> String {
+    if internal_id.starts_with("local:") || internal_id.contains('/') {
+        return internal_id.to_owned();
+    }
+    if !internal_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return internal_id.to_owned();
+    }
+    let Some(row) = nodes
+        .iter()
+        .find(|row| column(row, "id") == Some(internal_id))
+    else {
+        return internal_id.to_owned();
+    };
+    if let Some(url) = column(row, "source_url") {
+        if let Some(name) = huggingface_repo_name(url).or_else(|| github_tree_repo_name(url)) {
+            return name;
+        }
+    }
+    column(row, "label")
+        .and_then(readable_id_from_label)
+        .unwrap_or_else(|| internal_id.to_owned())
+}
+
+pub(crate) fn preflight_link_row_entry(
+    nodes: &[TableRow],
+    relation: &str,
+    id: &str,
+    label: &str,
+    source: &str,
+) -> String {
+    link_row_entry(relation, &readable_asset_id(nodes, id), label, source)
+}
+
+pub(crate) fn preflight_model_row_entry(
+    nodes: &[TableRow],
+    model: &str,
+    label: &str,
+    dataset: &str,
+    source: &str,
+) -> String {
+    model_row_entry(model, label, &readable_asset_id(nodes, dataset), source)
+}
+
 pub(crate) fn conflict_entry(key: &Key, claims: &[(String, String)]) -> String {
     let mut out = format!("  [{}] {}\n", key.0, key.1);
     for (value, source) in claims {
@@ -279,6 +347,27 @@ mod tests {
         assert_ne!(old, new, "the recorded source must contain {old_sha}");
         set(row, "asserting_source", &new);
         (old, new)
+    }
+
+    #[test]
+    fn readable_asset_id_maps_numeric_manifest_indexes_to_repo_names() {
+        let (nodes, _, _) = recorded();
+        assert_eq!(
+            readable_asset_id(&nodes, "2"),
+            "arash2060/so101-generalist-pretrain-v1"
+        );
+        assert_eq!(
+            readable_asset_id(&nodes, "3"),
+            "youliangtan/so101-table-cleanup"
+        );
+        assert_eq!(
+            readable_asset_id(&nodes, "robotstudio_so101"),
+            "robotstudio_so101"
+        );
+        assert_eq!(
+            readable_asset_id(&nodes, "DozenDucc/smolvla3"),
+            "DozenDucc/smolvla3"
+        );
     }
 
     // Synthetic by design: the recorded pinned rows are mutated in memory, never written.
