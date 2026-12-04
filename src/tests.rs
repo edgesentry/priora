@@ -4276,3 +4276,57 @@ fn a_hyphenated_so_101_dataset_gets_its_conflict_and_dispute_edge() {
         "the disagreement's own claim prints with the row:\n{unlinked}"
     );
 }
+
+#[test]
+fn collect_search_live_after_dataset_preflight_leaks_no_overlay() {
+    let dir = format!(
+        "{}/fixtures/bundles/so101-search",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let raw = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/overlays/so101-dataset-revision.json"
+    ))
+    .replace("so101-dataset-revision-example", "zz-live-probe")
+    .replace(
+        "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
+        "cccccccccccccccccccccccccccccccccccccccc",
+    );
+    let tmp_overlay = format!(
+        "{}/priora-live-probe-overlay-{}.json",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    fs::write(&tmp_overlay, raw).expect("write probe overlay");
+    let preflight_out =
+        crate::preflight::preflight_bundle(&dir, &tmp_overlay).expect("dataset preflight");
+    let _ = fs::remove_file(&tmp_overlay);
+    assert!(preflight_out.contains("local:zz-live-probe"));
+
+    let out_bundle = format!(
+        "{}/priora-collect-search-live-leak-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&out_bundle);
+    let _guard_dir = TempDirGuard(out_bundle.clone());
+    let recorded = Rc::new(RefCell::new(Vec::new()));
+    let _fetch = install_fetch_hook(offline_transport(offline_fetch_bodies(), recorded));
+    let summary = crate::collect_search::collect_search_live(&out_bundle, "offline-scheduled")
+        .expect("offline collect-search live");
+    assert!(
+        summary.contains("Collected offline-scheduled:"),
+        "{summary}"
+    );
+    for entry in fs::read_dir(&out_bundle).expect("read bundle dir") {
+        let path = entry.expect("entry").path();
+        let bytes = fs::read(&path).expect("read bundle file");
+        for needle in ["zz-live-probe", "local:", "cccccccccccccccc"] {
+            assert!(
+                !bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                "{} must not contain {needle:?}",
+                path.display()
+            );
+        }
+    }
+}

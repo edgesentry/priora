@@ -1,0 +1,23 @@
+Preflight so101-dataset-revision-example on bundle so101-pinned for SO-101 (Ontographia intents on Relate; local only, nothing written)
+Local pin:
+  local:so101-dataset-revision-example  pins 3 at f9b5e3f004d4dceee8bc8efbaf55cd013e46b707
+    pin source_url: https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json
+Public assets linked to SO-101:
+  describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/tree/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101
+  uses 2  arash2060/so101-generalist-pretrain-v1 dataset
+    asserting_source: https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json
+  uses 3  youliangtan/so101-table-cleanup dataset
+    asserting_source: https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json
+Public models derived from those datasets:
+  DozenDucc/smolvla3  DozenDucc/smolvla3 model
+    derived_from: 3
+    asserting_source: https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md
+Unresolved public conflicts on affected assets:
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF
+    claim: 608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+    claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+Other unresolved public conflicts (not attached to an affected asset):
+  [dataset-robot-type] robot type of lerobot/svla_so101_pickplace

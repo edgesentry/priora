@@ -6,6 +6,7 @@ use crate::parquet::{read_table, TableRow};
 use crate::schema::check_texts;
 
 const FORMAT: &str = "priora-static-bundle";
+const LOCAL_OVERLAY_PREFIX: &str = "local:";
 const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
 
 pub(crate) struct Bundle {
@@ -138,6 +139,12 @@ pub(crate) fn validate_bundle_rows(
         }
         let from = column_text(row, "from").unwrap_or("");
         let to = column_text(row, "to").unwrap_or("");
+        if from.starts_with(LOCAL_OVERLAY_PREFIX) || to.starts_with(LOCAL_OVERLAY_PREFIX) {
+            violations.push(format!(
+                "edge {}: endpoint carries forbidden local overlay prefix '{LOCAL_OVERLAY_PREFIX}'",
+                index + 1
+            ));
+        }
         let relation = column_text(row, "relation").unwrap_or("");
         let from_row = nodes
             .iter()
@@ -171,8 +178,24 @@ pub(crate) fn validate_bundle_rows(
                 ));
             }
         }
+        if let Some(id) = value("conflict_id") {
+            if id.starts_with(LOCAL_OVERLAY_PREFIX) {
+                violations.push(format!(
+                    "conflict row {}: conflict_id '{id}' carries forbidden local overlay prefix '{LOCAL_OVERLAY_PREFIX}'",
+                    index + 1
+                ));
+            }
+        }
     }
     for (index, row) in nodes.iter().enumerate() {
+        if let Some(id) = column_text(row, "id") {
+            if id.starts_with(LOCAL_OVERLAY_PREFIX) {
+                violations.push(format!(
+                    "node {}: id '{id}' carries forbidden local overlay prefix '{LOCAL_OVERLAY_PREFIX}'",
+                    index + 1
+                ));
+            }
+        }
         for (column, value) in row {
             if column == "id" || column == "kind" {
                 continue;
@@ -479,5 +502,20 @@ mod tests {
             Some("https://example.com/v".to_owned()),
         ));
         assert_bad(&rows, "forbidden video/weights metadata");
+    }
+
+    #[test]
+    fn local_overlay_rows_are_rejected() {
+        let mut node_rows = rows("so101-pinned");
+        set(&mut node_rows.0[0], "id", "local:probe");
+        assert_bad(&node_rows, "local:");
+
+        let mut edge_rows = rows("so101-pinned");
+        set(&mut edge_rows.1[0], "from", "local:probe");
+        assert_bad(&edge_rows, "local:");
+
+        let mut conflict_rows = rows("so101-pinned");
+        set(&mut conflict_rows.2[0], "conflict_id", "local:probe");
+        assert_bad(&conflict_rows, "local:");
     }
 }

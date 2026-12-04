@@ -30,9 +30,61 @@ pub(crate) struct Table {
     columns: Vec<(String, Vec<Option<String>>)>,
 }
 
+impl Table {
+    #[allow(dead_code)]
+    pub(crate) fn from_rows(rows: &[TableRow]) -> Self {
+        if rows.is_empty() {
+            return Self {
+                columns: Vec::new(),
+            };
+        }
+        let columns = rows[0]
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>();
+        let columns = columns
+            .into_iter()
+            .map(|name| {
+                let values = rows
+                    .iter()
+                    .map(|row| {
+                        row.iter()
+                            .find(|(column, _)| column == name)
+                            .and_then(|(_, value)| value.clone())
+                    })
+                    .collect();
+                (name.to_owned(), values)
+            })
+            .collect();
+        Self { columns }
+    }
+}
+
 // One Parquet row as read back: column name to nullable string value, in
 // file column order.
 pub(crate) type TableRow = Vec<(String, Option<String>)>;
+
+pub(crate) fn table_rows(table: &Table) -> Vec<TableRow> {
+    let row_count = table
+        .columns
+        .first()
+        .map(|(_, values)| values.len())
+        .unwrap_or(0);
+    (0..row_count)
+        .map(|row_index| {
+            table
+                .columns
+                .iter()
+                .map(|(name, values)| {
+                    (
+                        name.clone(),
+                        values.get(row_index).and_then(|value| value.clone()),
+                    )
+                })
+                .collect()
+        })
+        .collect()
+}
 
 // The value a table row's column carries, or an error naming the row: a
 // missing column or a null cell never reaches the graph or the answer.

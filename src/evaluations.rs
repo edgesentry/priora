@@ -4,9 +4,11 @@ use std::fs;
 use relate::Value;
 
 use crate::ask::{compile_intent, load_graph, relate_value, CompiledIntent};
-use crate::bundle::load_bundle;
+use crate::bundle::{load_bundle, validate_bundle_rows};
 use crate::json::{obj, string_value, text, Json, Parser};
-use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table, TableRow};
+use crate::parquet::{
+    conflicts_table, edges_table, nodes_table, table_rows, write_table, Table, TableRow,
+};
 
 const RECORD_ID: &str = "latchbench-github";
 const RECORD_URL: &str = "https://github.com/UD-Y/latchbench";
@@ -386,7 +388,26 @@ pub(crate) fn collect_latchbench(records_path: &str, out_dir: &str) -> Result<St
     ))
 }
 
-pub(crate) fn collect_evaluations(records_path: &str, out_dir: &str) -> Result<String, String> {
+fn refuse_invalid_collected_tables(
+    place: &str,
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
+) -> Result<(), String> {
+    let violations = validate_bundle_rows(nodes, edges, conflicts);
+    if violations.is_empty() {
+        return Ok(());
+    }
+    let mut message = format!("error: invalid bundle rows in '{place}'\n");
+    for violation in violations {
+        message.push_str(&format!("  {violation}\n"));
+    }
+    Err(message)
+}
+
+fn opened_evaluation_tables_from_records(
+    records_path: &str,
+) -> Result<(Table, Table, Table, usize, usize), String> {
     let raw = fs::read_to_string(records_path)
         .map_err(|error| format!("error: cannot read records '{records_path}': {error}"))?;
     let records = Parser::new(&raw)
@@ -446,15 +467,40 @@ pub(crate) fn collect_evaluations(records_path: &str, out_dir: &str) -> Result<S
     let nodes = nodes_table(&doc)?;
     let edges = edges_table(&doc)?;
     let conflicts = conflicts_table(&doc)?;
+    Ok((nodes, edges, conflicts, node_count, edge_count))
+}
 
+fn write_opened_evaluation_bundle(
+    out_dir: &str,
+    nodes: &Table,
+    edges: &Table,
+    conflicts: &Table,
+    node_count: usize,
+    edge_count: usize,
+) -> Result<String, String> {
+    let node_rows = table_rows(nodes);
+    let edge_rows = table_rows(edges);
+    let conflict_rows = table_rows(conflicts);
+    refuse_invalid_collected_tables(
+        "collect-evaluations",
+        &node_rows,
+        &edge_rows,
+        &conflict_rows,
+    )?;
     fs::create_dir_all(out_dir)
         .map_err(|error| format!("error: cannot create output directory '{out_dir}': {error}"))?;
-    write_table(&format!("{out_dir}/nodes.parquet"), &nodes)?;
-    write_table(&format!("{out_dir}/edges.parquet"), &edges)?;
-    write_table(&format!("{out_dir}/conflicts.parquet"), &conflicts)?;
+    write_table(&format!("{out_dir}/nodes.parquet"), nodes)?;
+    write_table(&format!("{out_dir}/edges.parquet"), edges)?;
+    write_table(&format!("{out_dir}/conflicts.parquet"), conflicts)?;
     Ok(format!(
         "Collected opened evaluation sources: nodes {node_count}, edges {edge_count}, conflicts 0 -> {out_dir}\n"
     ))
+}
+
+pub(crate) fn collect_evaluations(records_path: &str, out_dir: &str) -> Result<String, String> {
+    let (nodes, edges, conflicts, node_count, edge_count) =
+        opened_evaluation_tables_from_records(records_path)?;
+    write_opened_evaluation_bundle(out_dir, &nodes, &edges, &conflicts, node_count, edge_count)
 }
 
 pub(crate) struct CompiledUnlinkedEvaluationIntent {
@@ -1094,6 +1140,50 @@ mod tests {
             .query_with_params(&intent.query, intent.params.clone())
             .expect("query");
         assert_eq!(returned.header.columns, expected);
+    }
+
+    fn evaluation_fixture_tables() -> (Table, Table, Table, usize, usize) {
+        let records = format!(
+            "{}/fixtures/evaluation-candidate-records.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        opened_evaluation_tables_from_records(&records).expect("evaluation fixture tables")
+    }
+
+    #[test]
+    fn write_opened_evaluation_bundle_refuses_local_overlay_rows() {
+        let (nodes, edges, conflicts, node_count, edge_count) = evaluation_fixture_tables();
+        let mut node_rows = table_rows(&nodes);
+        let opened = node_rows
+            .iter_mut()
+            .find(|row| column(row, "kind") == Some(OPENED_EVALUATION_SOURCE_KIND))
+            .expect("opened evaluation source row");
+        for (name, value) in opened {
+            if name == "id" {
+                *value = Some("local:zz-dataset-probe".to_owned());
+            }
+        }
+        let out_dir = std::env::temp_dir().join(format!(
+            "priora-collect-evaluations-refuse-{}",
+            std::process::id()
+        ));
+        let out_path = out_dir.to_str().expect("temp path");
+        let _ = fs::remove_dir_all(&out_dir);
+        let poisoned_nodes = Table::from_rows(&node_rows);
+        let write_err = write_opened_evaluation_bundle(
+            out_path,
+            &poisoned_nodes,
+            &edges,
+            &conflicts,
+            node_count,
+            edge_count,
+        )
+        .expect_err("collect-evaluations must refuse local overlay rows before writing");
+        assert!(write_err.contains("local:"), "{write_err}");
+        assert!(
+            !out_dir.exists(),
+            "collect-evaluations must not create an output directory when validation fails"
+        );
     }
 
     #[test]
