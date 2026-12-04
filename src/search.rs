@@ -1,6 +1,7 @@
 use std::fs;
 
 use crate::ask_search::ask_search_parquet_dir;
+use crate::embedded::{guard_output_not_committed_fixtures, SEARCH_SO101_JSON};
 use crate::json::{obj, string_value, text, Json, Parser};
 use crate::live::{
     fetch_text, pinned_pins, pins_manifest, response_sha, utc_now_iso, write_pin, TempDirGuard,
@@ -125,10 +126,8 @@ pub(crate) fn load_search_definition(text: &str, path: &str) -> Result<SearchDef
 // The committed search, read from the repository so the run fetches exactly
 // what is committed, from anywhere the binary is invoked.
 pub(crate) fn load_committed_search() -> Result<SearchDefinition, String> {
-    let path = format!("{}/searches/{SEARCH_NAME}.json", env!("CARGO_MANIFEST_DIR"));
-    let raw = fs::read_to_string(&path)
-        .map_err(|error| format!("error: cannot read the committed search '{path}': {error}"))?;
-    load_search_definition(&raw, &path)
+    let path = format!("searches/{SEARCH_NAME}.json");
+    load_search_definition(SEARCH_SO101_JSON, &path)
 }
 
 // A query string as a URL parameter: spaces become `+`, every character
@@ -591,26 +590,7 @@ fn ensure_unique_ids(entries: &[Json]) -> Result<(), String> {
 // check is lexical and runs before the first fetch, so refusing costs no
 // network.
 fn guard_not_fixtures(out_dir: &str) -> Result<(), String> {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let target = std::env::current_dir()
-        .map(|cwd| cwd.join(out_dir))
-        .unwrap_or_else(|_| std::path::PathBuf::from(out_dir));
-    let mut normalized = std::path::PathBuf::new();
-    for component in target.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            std::path::Component::CurDir => {}
-            component => normalized.push(component.as_os_str()),
-        }
-    }
-    if normalized == fixtures || normalized.starts_with(&fixtures) {
-        return Err(format!(
-            "error: '{out_dir}' is inside the committed 'fixtures/' directory; live-search writes only to an output directory of its own"
-        ));
-    }
-    Ok(())
+    guard_output_not_committed_fixtures(out_dir, "live-search")
 }
 
 // Fetch the widened slice into a temp pins directory, rebuild through the

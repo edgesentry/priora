@@ -366,8 +366,7 @@ pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String
 }
 
 /// Committed ontology schema JSON (also printed by `priora schema`).
-pub const COMMITTED_SCHEMA_JSON: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json"));
+pub const COMMITTED_SCHEMA_JSON: &str = crate::embedded::SCHEMA_JSON;
 
 pub(crate) fn print_committed_lineage_schema() -> Result<String, String> {
     serde_json::from_str::<serde_json::Value>(COMMITTED_SCHEMA_JSON)

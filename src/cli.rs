@@ -15,10 +15,7 @@ use crate::search::live_search_fetch_and_answer;
 use crate::traverse::traverse_snapshot;
 
 /// Minimal Intent JSON printed in `priora query --help`; tests execute it on fixtures/live.
-pub const QUERY_HELP_INTENT_EXAMPLE: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/intents/datasets_using_robot.json"
-));
+pub const QUERY_HELP_INTENT_EXAMPLE: &str = crate::embedded::QUERY_HELP_INTENT_EXAMPLE;
 
 pub(crate) const AGENT_PATH: &str = "\
 Coding-agent path (JSON in, JSON out): `collect-search live <OUT> <SNAPSHOT_ID>` or any recorded \

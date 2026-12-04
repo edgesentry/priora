@@ -118,7 +118,7 @@ pub(crate) fn validate_bundle_rows(
     conflicts: &[TableRow],
 ) -> Vec<String> {
     let snapshot = serialize_snapshot(&snapshot_json(nodes, edges));
-    let schema = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json"));
+    let schema = crate::embedded::SCHEMA_JSON;
     let mut violations = match check_texts(&snapshot, schema) {
         Ok(_) => Vec::new(),
         Err(message) => message

@@ -26,6 +26,9 @@ use relate::Value;
 
 use crate::ask::{compile_intent, load_graph, relate_value};
 use crate::bundle::{load_bundle, validate_bundle_rows};
+use crate::embedded::{
+    committed_intent_json, committed_intent_path_label, load_committed_ontology,
+};
 use crate::json::{obj, string_value, text, Json, Parser};
 use crate::parquet::{
     conflicts_table, edges_table, nodes_table, table_rows, write_table, Table, TableRow,
@@ -605,20 +608,11 @@ pub(crate) struct CompiledUnlinkedHardwareIntent {
 
 pub(crate) fn compile_unlinked_opened_hardware_validation_intent(
 ) -> Result<CompiledUnlinkedHardwareIntent, String> {
-    let ontology_path = format!(
-        "{}/ontology/lineage.native.yaml",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
-        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let ontology = load_committed_ontology()?;
     let engine = ontographia_core::engine::Engine::new(ontology);
-    let path = format!(
-        "{}/intents/{UNLINKED_INTENT}.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let raw = fs::read_to_string(&path)
-        .map_err(|error| format!("error: cannot read intent '{path}': {error}"))?;
-    let intent: serde_json::Value = serde_json::from_str(&raw)
+    let path = committed_intent_path_label(UNLINKED_INTENT);
+    let raw = committed_intent_json(UNLINKED_INTENT)?;
+    let intent: serde_json::Value = serde_json::from_str(raw)
         .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
     if intent
         .get("start")
