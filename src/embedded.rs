@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 // ---- build-time embedded repository assets (no run-time reads from CARGO_MANIFEST_DIR) ----
@@ -18,10 +19,6 @@ pub const QUERY_HELP_UNLINKED_INTENT_EXAMPLE: &str =
 
 /// Back-compat alias: the traverse example from `query --help`.
 pub const QUERY_HELP_INTENT_EXAMPLE: &str = QUERY_HELP_TRAVERSE_INTENT_EXAMPLE;
-
-/// Absolute path to committed `fixtures/` at build time; used only to refuse writes into
-/// the repository's recordings during development (no filesystem access required).
-pub(crate) const COMMITTED_FIXTURES_ABS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures");
 
 pub(crate) fn load_committed_ontology() -> Result<ontographia_core::com::CanonicalOntology, String>
 {
@@ -62,6 +59,7 @@ pub(crate) fn committed_intent_json(name: &str) -> Result<&'static str, String> 
         "real_hardware_validation_absence_on_robot" => {
             include_str!("../intents/real_hardware_validation_absence_on_robot.json")
         }
+        "query_help_all_datasets" => include_str!("../intents/query_help_all_datasets.json"),
         other => {
             return Err(format!(
                 "error: no embedded committed intent named '{other}'"
@@ -100,17 +98,156 @@ pub(crate) fn output_target_path(out_dir: &str) -> PathBuf {
     normalize_lexical_path(&target)
 }
 
+fn cargo_toml_names_priora(path: &Path) -> bool {
+    fs::read_to_string(path)
+        .ok()
+        .is_some_and(|text| text.lines().any(|line| line.trim() == "name = \"priora\""))
+}
+
+/// The repository root when `dir` is the priora checkout (build-independent markers).
+pub(crate) fn is_priora_repository_root(dir: &Path) -> bool {
+    dir.join("fixtures").is_dir()
+        && dir.join("intents").is_dir()
+        && dir.join("Cargo.toml").is_file()
+        && cargo_toml_names_priora(&dir.join("Cargo.toml"))
+}
+
+/// Walk upward from `start` to find the priora repository root.
+pub(crate) fn priora_repository_root_from(start: &Path) -> Option<PathBuf> {
+    let mut cursor = Some(start);
+    while let Some(dir) = cursor {
+        if is_priora_repository_root(dir) {
+            return Some(dir.to_path_buf());
+        }
+        cursor = dir.parent();
+    }
+    None
+}
+
+pub(crate) fn normalized_output_under_fixtures(normalized_output: &Path, repo_root: &Path) -> bool {
+    let fixtures = repo_root.join("fixtures");
+    normalized_output == fixtures || normalized_output.starts_with(fixtures)
+}
+
 /// Refuse output directories inside the committed `fixtures/` tree.
 pub(crate) fn guard_output_not_committed_fixtures(
     out_dir: &str,
     command: &str,
 ) -> Result<(), String> {
-    let fixtures = Path::new(COMMITTED_FIXTURES_ABS);
     let normalized = output_target_path(out_dir);
-    if normalized == fixtures || normalized.starts_with(fixtures) {
+    let Some(repo_root) = priora_repository_root_from(&normalized) else {
+        return Ok(());
+    };
+    if normalized_output_under_fixtures(&normalized, &repo_root) {
         return Err(format!(
             "error: '{out_dir}' is inside the committed 'fixtures/' directory; {command} writes only to an output directory of its own"
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn discovers_priora_repository_root_from_cargo_manifest_dir() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        assert!(is_priora_repository_root(&manifest));
+        assert_eq!(
+            priora_repository_root_from(&manifest),
+            Some(manifest.clone())
+        );
+        assert_eq!(
+            priora_repository_root_from(&manifest.join("src")),
+            Some(manifest)
+        );
+    }
+
+    #[test]
+    fn refuses_fixtures_output_relative_to_discovered_repo_root() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        std::env::set_current_dir(&manifest).expect("cwd");
+        for inside in [
+            "fixtures",
+            "fixtures/live-search-guard-unit",
+            "./fixtures/x",
+        ] {
+            let err = guard_output_not_committed_fixtures(inside, "live-search")
+                .expect_err("fixtures output should be refused");
+            assert!(
+                err.contains("inside the committed 'fixtures/' directory"),
+                "{err}"
+            );
+        }
+        let probe = manifest.join("fixtures/live-search-guard-unit");
+        assert!(!probe.exists(), "refusal must leave no directory behind");
+    }
+
+    #[test]
+    fn refuses_absolute_fixtures_path_when_cwd_is_outside_any_checkout() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let outside =
+            std::env::temp_dir().join(format!("priora-outside-cwd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).expect("outside cwd");
+        std::env::set_current_dir(&outside).expect("cwd");
+        assert!(!is_priora_repository_root(&outside));
+
+        let probe = manifest.join(format!(
+            "fixtures/issue-94-absolute-outside-cwd-unit-probe-{}",
+            std::process::id()
+        ));
+        let probe_text = probe.to_str().expect("absolute probe path");
+        let _ = fs::remove_dir_all(&probe);
+        assert!(!probe.exists());
+
+        let err = guard_output_not_committed_fixtures(probe_text, "live-search")
+            .expect_err("absolute fixtures path must be refused");
+        assert!(
+            err.contains("inside the committed 'fixtures/' directory"),
+            "{err}"
+        );
+        assert!(!probe.exists());
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn allows_fixtures_segment_outside_priora_repository() {
+        let outside =
+            std::env::temp_dir().join(format!("priora-not-a-repo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(outside.join("fixtures")).expect("fixtures dir");
+        std::env::set_current_dir(&outside).expect("cwd");
+        assert!(!is_priora_repository_root(&outside));
+        guard_output_not_committed_fixtures("fixtures/anywhere", "live-search")
+            .expect("outside the priora repo, fixtures is an ordinary directory name");
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn every_committed_intent_json_file_is_embedded() {
+        let intents_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("intents");
+        let mut names = Vec::new();
+        for entry in fs::read_dir(&intents_dir).expect("read intents/") {
+            let path = entry.expect("intents entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .expect("intent file name");
+            names.push(stem.to_owned());
+            committed_intent_json(stem).unwrap_or_else(|error| {
+                panic!("intents/{stem}.json is committed but not embedded: {error}")
+            });
+        }
+        names.sort();
+        assert!(
+            names.len() >= 10,
+            "expected every intents/*.json file to be checked, found: {names:?}"
+        );
+    }
 }
