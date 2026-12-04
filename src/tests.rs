@@ -7,7 +7,7 @@ use relate::Value;
 
 use crate::ask::{compile_intents, INTENTS};
 use crate::ask_search::{compile_unlinked_intents, UNLINKED_INTENTS};
-use crate::cli::{run, USAGE};
+use crate::cli::{run, usage_text};
 use crate::json::{serialize_snapshot, text, Json, Parser};
 use crate::live::{
     fetch_hook_installed, install_fetch_hook, pins_manifest, TempDirGuard, PINNED_REPOSITORY_IDS,
@@ -146,18 +146,18 @@ fn help_prints_usage() {
     // Help wins over the rebuild arity check too.
     let output =
         run(&args(&["rebuild", "--help"])).expect("rebuild --help should print usage and succeed");
-    assert_eq!(output, USAGE);
+    assert_eq!(output, usage_text());
 }
 
 #[test]
 fn short_help_prints_usage() {
     let output = run(&args(&["-h"])).expect("-h should succeed");
-    assert_eq!(output, USAGE);
+    assert_eq!(output, usage_text());
 }
 
 #[test]
 fn no_args_prints_usage() {
-    assert_eq!(run(&[]).expect("no args should succeed"), USAGE);
+    assert_eq!(run(&[]).expect("no args should succeed"), usage_text());
 }
 
 #[test]
@@ -2022,7 +2022,7 @@ fn help_wins_over_an_unknown_argument() {
     // `--bogus --help` must stay a usage print (exit 0), not an error.
     let output =
         run(&args(&["--bogus", "--help"])).expect("--bogus --help should print usage and succeed");
-    assert_eq!(output, USAGE);
+    assert_eq!(output, usage_text());
 }
 
 #[test]

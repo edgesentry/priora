@@ -10,9 +10,73 @@ use crate::preflight::preflight_bundle;
 use crate::query::query_parquet_dir;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
-use crate::schema::check_snapshot;
+use crate::schema::{check_snapshot, print_committed_lineage_schema};
 use crate::search::live_search_fetch_and_answer;
 use crate::traverse::traverse_snapshot;
+
+/// Minimal Intent JSON printed in `priora query --help`; tests execute it on fixtures/live.
+pub const QUERY_HELP_INTENT_EXAMPLE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/intents/datasets_using_robot.json"
+));
+
+pub(crate) const AGENT_PATH: &str = "\
+Coding-agent path (JSON in, JSON out): `collect-search live <OUT> <SNAPSHOT_ID>` or any recorded \
+bundle directory, then `priora schema`, then a caller-written Intent JSON, then \
+`priora query <PARQUET_DIR> <INTENT.json>`. Result rows contain only ids and URLs present in \
+that bundle. Run `priora query --help` for a minimal Intent example; invalid kinds, edges, or \
+properties are rejected with a pointer to `priora schema`.
+";
+
+pub(crate) const SCHEMA_HELP: &str = "\
+priora schema — print committed node kinds, edge kinds, and properties as JSON
+
+Usage: priora schema
+
+No arguments. Reads the committed schema derived from ontology/lineage.native.yaml and prints one \
+JSON object with `labels` (node kinds and their properties) and `relationship_types` (edge kinds \
+and endpoints). Output is deterministic and matches the repository schema.json bytes.
+
+Use this before writing Intent JSON for `priora query`.
+";
+
+pub(crate) const QUERY_HELP: &str = "\
+priora query — compile a caller Intent and print JSON rows
+
+Usage: priora query <PARQUET_DIR> <INTENT.json>
+
+Workflow: fetch or open a bundle (`collect-search live …` or a recorded Parquet directory), run \
+`priora schema` to list allowed node kinds, edge kinds, and properties, write Intent JSON against \
+that schema, then run this command. Printed rows contain only ids and URLs present in the bundle; \
+each row includes `asserting_source` when the Intent returns relationship `source`.
+
+Minimal Intent JSON example (runs on fixtures/live with robot id SO-101):
+
+";
+
+/// Top-level subcommands accepted by `priora run` (offline guard for README examples).
+pub const SUBCOMMANDS: &[&str] = &[
+    "list",
+    "check",
+    "emit",
+    "rebuild",
+    "traverse",
+    "live",
+    "ask",
+    "collect-latchbench",
+    "collect-evaluations",
+    "collect-hardware-validations",
+    "ask-evaluations",
+    "ask-hardware-validations",
+    "live-search",
+    "ask-search",
+    "bundle",
+    "compare",
+    "collect-search",
+    "preflight",
+    "schema",
+    "query",
+];
 
 pub(crate) const USAGE: &str = "\
 priora (provisional CLI name; product name undecided)
@@ -36,6 +100,7 @@ Usage: priora [OPTIONS]
        priora compare <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
+       priora schema
        priora query <PARQUET_DIR> <INTENT.json>
 
 Commands:
@@ -84,6 +149,8 @@ Commands:
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, evaluation links, and conflicts
+  schema                                Print the committed ontology's node kinds, edge kinds, and
+                                        properties as JSON (deterministic; matches schema.json)
   query <PARQUET_DIR> <INTENT.json>     Compile a caller-supplied Intent JSON against the committed
                                         ontology, execute it in-process on Relate over the directory's
                                         Parquet tables, and print JSON rows (each carrying
@@ -92,17 +159,47 @@ Commands:
 Options:
   -h, --help     Print usage and exit
   -V, --version  Print version and exit
+
 ";
+
+pub(crate) fn usage_text() -> String {
+    format!("{USAGE}{AGENT_PATH}")
+}
+
+pub(crate) fn query_help_text() -> String {
+    format!("{QUERY_HELP}{QUERY_HELP_INTENT_EXAMPLE}\n")
+}
+
+/// Intent JSON body printed at the end of `priora query --help` (after the fixed preamble).
+pub fn query_help_intent_example_from_help(help: &str) -> Option<&str> {
+    let body = help.strip_prefix(QUERY_HELP)?;
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    if body.is_empty() {
+        return None;
+    }
+    Some(body)
+}
+
+fn help_for(args: &[String]) -> String {
+    if args.iter().any(|arg| arg == "-h" || arg == "--help") {
+        match args.first().map(String::as_str) {
+            Some("schema") => return SCHEMA_HELP.to_owned(),
+            Some("query") => return query_help_text(),
+            _ => {}
+        }
+    }
+    usage_text()
+}
 
 pub fn run(args: &[String]) -> Result<String, String> {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
-        return Ok(USAGE.to_owned());
+        return Ok(help_for(args));
     }
     if args.iter().any(|arg| arg == "-V" || arg == "--version") {
         return Ok(format!("priora {}\n", env!("CARGO_PKG_VERSION")));
     }
     match args.first().map(String::as_str) {
-        None => Ok(USAGE.to_owned()),
+        None => Ok(usage_text()),
         Some("list") => {
             if args.len() != 2 {
                 return Err(format!(
@@ -240,10 +337,20 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             preflight_bundle(&args[1], &args[2])
         }
+        Some("schema") => {
+            if args.len() != 1 {
+                return Err(format!(
+                    "error: 'schema' takes no arguments\n\n{}",
+                    SCHEMA_HELP
+                ));
+            }
+            print_committed_lineage_schema()
+        }
         Some("query") => {
             if args.len() != 3 {
                 return Err(format!(
-                    "error: 'query' needs exactly two arguments: a Parquet directory and an intent JSON file\n\n{USAGE}"
+                    "error: 'query' needs exactly two arguments: a Parquet directory and an intent JSON file\n\n{}",
+                    query_help_text()
                 ));
             }
             query_parquet_dir(&args[1], &args[2])

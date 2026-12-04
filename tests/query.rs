@@ -490,22 +490,67 @@ fn query_wrong_argument_count_exits_two() {
     );
 }
 
+fn assert_query_rejects_invalid_intent(intent_body: &str, offending_identifier: &str) {
+    let intent = TempIntent::write("invalid", intent_body);
+    let output = priora(&[
+        "query",
+        fixture_dir("live").as_str(),
+        intent.0.to_str().unwrap(),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "compile rejection must not write stdout"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("cannot compile intent"),
+        "stderr must report compile failure:\n{stderr}"
+    );
+    assert!(
+        stderr.contains(offending_identifier),
+        "rejection must name {offending_identifier:?}:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("priora schema"),
+        "rejection must point to priora schema:\n{stderr}"
+    );
+}
+
 #[test]
-fn query_rejects_intent_that_does_not_fit_the_ontology() {
-    let intent = TempIntent::write(
-        "invalid",
+fn query_rejects_unknown_node_kind_edge_and_property() {
+    assert_query_rejects_invalid_intent(
         r#"{
-  "start": {"class": "NotInOntology", "alias": "x"},
+  "start": {"class": "UnknownNodeKind", "alias": "x"},
   "return": [{"alias": "x", "property": "id", "as_name": "id"}]
 }"#,
+        "UnknownNodeKind",
     );
-    failure(
-        &priora(&[
-            "query",
-            fixture_dir("live").as_str(),
-            intent.0.to_str().unwrap(),
-        ]),
-        "cannot compile intent",
+    assert_query_rejects_invalid_intent(
+        r#"{
+  "start": {"class": "Dataset", "alias": "dataset"},
+  "traverse": [{
+    "relationship": "unknown_edge_kind",
+    "direction": "out",
+    "alias": "link",
+    "to": {"class": "Robot", "alias": "robot"}
+  }],
+  "return": [{"alias": "dataset", "property": "id", "as_name": "id"}]
+}"#,
+        "unknown_edge_kind",
+    );
+    assert_query_rejects_invalid_intent(
+        r#"{
+  "start": {"class": "Dataset", "alias": "dataset"},
+  "return": [{"alias": "dataset", "property": "unknown_property", "as_name": "id"}]
+}"#,
+        "unknown_property",
     );
 }
 
