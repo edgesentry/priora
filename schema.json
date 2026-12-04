@@ -42,6 +42,14 @@
         "license": "string"
       },
       "unique_properties": []
+    },
+    "Conflict": {
+      "properties": {
+        "id": "string",
+        "subject": "string",
+        "status": "string"
+      },
+      "unique_properties": []
     }
   },
   "relationship_types": {
@@ -56,6 +64,14 @@
     "describes": {
       "from_class": "SimulationAsset",
       "to_class": "Robot"
+    },
+    "disputes_dataset": {
+      "from_class": "Conflict",
+      "to_class": "Dataset"
+    },
+    "disputes_asset": {
+      "from_class": "Conflict",
+      "to_class": "SimulationAsset"
     }
   }
 }

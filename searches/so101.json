@@ -1,0 +1,10 @@
+{
+  "huggingface": {
+    "query": "so101",
+    "datasets": 10
+  },
+  "github": {
+    "query": "so101 urdf in:name,description,readme",
+    "repositories": 3
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "params": {
+    "param_0": "unresolved",
+    "param_1": "SO-101"
+  },
+  "query": "CYPHER 25\nMATCH (conflict:Conflict)-[:disputes_asset]->(asset:SimulationAsset)\nFILTER conflict.status = $param_0 AND NOT EXISTS { MATCH (asset)-[:describes]->(robot:Robot) FILTER robot.id = $param_1 }\nRETURN asset.id AS id, asset.label AS label, conflict.id AS conflict_id, conflict.subject AS conflict_subject\nORDER BY id ASC"
+}

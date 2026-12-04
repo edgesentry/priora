@@ -1,0 +1,76 @@
+{
+  "start": {
+    "class": "Conflict",
+    "alias": "conflict"
+  },
+  "traverse": [
+    {
+      "relationship": "disputes_asset",
+      "direction": "out",
+      "to": {
+        "class": "SimulationAsset",
+        "alias": "asset"
+      }
+    }
+  ],
+  "filter": [
+    {
+      "alias": "conflict",
+      "property": "status",
+      "op": "eq",
+      "value": "unresolved"
+    }
+  ],
+  "not_exists": [
+    {
+      "start": {
+        "class": "SimulationAsset",
+        "alias": "asset"
+      },
+      "traverse": [
+        {
+          "relationship": "describes",
+          "direction": "out",
+          "to": {
+            "class": "Robot",
+            "alias": "robot"
+          }
+        }
+      ],
+      "filter": [
+        {
+          "alias": "robot",
+          "property": "id",
+          "op": "eq",
+          "value": "SO-101"
+        }
+      ]
+    }
+  ],
+  "return": [
+    {
+      "alias": "asset",
+      "property": "id",
+      "as_name": "id"
+    },
+    {
+      "alias": "asset",
+      "property": "label",
+      "as_name": "label"
+    },
+    {
+      "alias": "conflict",
+      "property": "id",
+      "as_name": "conflict_id"
+    },
+    {
+      "alias": "conflict",
+      "property": "subject",
+      "as_name": "conflict_subject"
+    }
+  ],
+  "order_by": {
+    "alias": "id",
+    "descending": false
+  }
+}

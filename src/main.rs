@@ -2,10 +2,13 @@
 //! `emit` writes one back out with deterministic bytes, `rebuild` reconstructs one from
 //! local pins with no network, `traverse` walks the lineage graph of a robot id on
 //! the in-memory Relate engine, `live` fetches the pinned public sources' metadata
-//! into Parquet tables, and `ask` answers the committed Ontographia intents on them.
+//! into Parquet tables, `ask` answers the committed Ontographia intents on them,
+//! `live-search` widens that slice per the named committed public search, and
+//! `ask-search` answers the widened questions on the recorded tables.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 mod ask;
+mod ask_search;
 mod cli;
 mod front_matter;
 mod json;
@@ -14,6 +17,7 @@ mod parquet;
 mod rebuild;
 mod render;
 mod schema;
+mod search;
 mod traverse;
 
 #[cfg(test)]
