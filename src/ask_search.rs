@@ -252,7 +252,7 @@ pub(crate) fn conflict_groups(rows: &[TableRow]) -> Result<Vec<ConflictGroup>, S
 }
 
 // One column of a table row as a string, when the row carries it.
-fn column<'a>(row: &'a TableRow, name: &str) -> Option<&'a str> {
+pub(crate) fn column<'a>(row: &'a TableRow, name: &str) -> Option<&'a str> {
     row.iter()
         .find(|(key, _)| key == name)
         .and_then(|(_, value)| value.as_deref())
@@ -267,7 +267,7 @@ fn column<'a>(row: &'a TableRow, name: &str) -> Option<&'a str> {
 // "upstream commit of {repository} {id}" with the asset's format last).
 // None when no node matches: the conflict stays recorded and printed, with
 // no dispute edge to follow.
-fn disputed_node<'a>(
+pub(crate) fn disputed_node<'a>(
     nodes: &'a [TableRow],
     group: &ConflictGroup,
 ) -> Option<(&'a TableRow, &'a str)> {

@@ -1,0 +1,10 @@
+{
+  "format": "priora-local-overlay",
+  "format_version": "1",
+  "overlay_id": "so101-mjcf-pin-example",
+  "pin": {
+    "asset": "robotstudio_so101",
+    "commit": "608122e9ac330a753735f2e18aee73338e9ac407",
+    "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md"
+  }
+}

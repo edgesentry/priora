@@ -4,6 +4,7 @@ use crate::bundle::bundle;
 use crate::compare::compare_bundles;
 use crate::evaluations::{ask_evaluations, collect_latchbench};
 use crate::live::live_fetch_and_answer;
+use crate::preflight::preflight_bundle;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
 use crate::schema::check_snapshot;
@@ -27,6 +28,7 @@ Usage: priora [OPTIONS]
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
+       priora preflight <BUNDLE_DIR> <OVERLAY.json>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -61,6 +63,9 @@ Commands:
                                         Package recorded tables as a versioned static bundle
   compare <OLD_BUNDLE_DIR> <NEW_BUNDLE_DIR>
                                         Compare two static bundles in-process with no network
+  preflight <BUNDLE_DIR> <OVERLAY.json>
+                                        Join a bundle with a local overlay in-process and print
+                                        affected public assets, models, and conflicts
 
 Options:
   -h, --help     Print usage and exit
@@ -179,6 +184,14 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             compare_bundles(&args[1], &args[2])
+        }
+        Some("preflight") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'preflight' needs exactly two arguments: a bundle directory and an overlay JSON file\n\n{USAGE}"
+                ));
+            }
+            preflight_bundle(&args[1], &args[2])
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }

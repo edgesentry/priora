@@ -28,7 +28,7 @@ fn derive_rows(
     })
 }
 
-type Key = (String, String);
+pub(crate) type Key = (String, String);
 
 struct Item {
     label: String,
@@ -127,7 +127,25 @@ fn conflict_items(groups: &[ConflictGroup]) -> Conflicts {
     items
 }
 
-fn conflict_entry(key: &Key, claims: &[(String, String)]) -> String {
+pub(crate) fn link_row_entry(relation: &str, id: &str, label: &str, source: &str) -> String {
+    let key = (relation.to_owned(), id.to_owned());
+    let item = Item {
+        label: label.to_owned(),
+        sources: std::iter::once(source.to_owned()).collect(),
+    };
+    item_entry(&key, &item, false, None)
+}
+
+pub(crate) fn model_row_entry(model: &str, label: &str, dataset: &str, source: &str) -> String {
+    let key = (model.to_owned(), dataset.to_owned());
+    let item = Item {
+        label: label.to_owned(),
+        sources: std::iter::once(source.to_owned()).collect(),
+    };
+    item_entry(&key, &item, true, None)
+}
+
+pub(crate) fn conflict_entry(key: &Key, claims: &[(String, String)]) -> String {
     let mut out = format!("  [{}] {}\n", key.0, key.1);
     for (value, source) in claims {
         out.push_str(&format!("    claim: {value}\n      source_url: {source}\n"));
@@ -163,7 +181,7 @@ fn diff_conflicts(old: &Conflicts, new: &Conflicts) -> [Vec<String>; 3] {
     [introduced, persistent, gone]
 }
 
-fn section(out: &mut String, heading: &str, entries: &[String]) {
+pub(crate) fn section(out: &mut String, heading: &str, entries: &[String]) {
     if entries.is_empty() {
         out.push_str(&format!("{heading}: none\n"));
         return;
