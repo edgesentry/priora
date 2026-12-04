@@ -1,7 +1,7 @@
 //! Offline tests for `priora schema`, stable `query` JSON, and self-describing help (issue #84).
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use serde_json::Value;
@@ -41,6 +41,26 @@ fn fixture(name: &str) -> String {
 fn golden(path: &str) -> String {
     fs::read_to_string(Path::new(MANIFEST).join(path))
         .unwrap_or_else(|error| panic!("read golden '{path}': {error}"))
+}
+
+struct TempIntent(PathBuf);
+
+impl TempIntent {
+    fn write(name: &str, body: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "priora-agent-intent-{}-{}-{name}.json",
+            std::process::id(),
+            name
+        ));
+        fs::write(&path, body).expect("temp intent");
+        Self(path)
+    }
+}
+
+impl Drop for TempIntent {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 #[test]
@@ -117,18 +137,23 @@ fn query_help_documents_workflow_and_includes_executable_intent_example() {
         help.contains("ids and URLs present in the bundle"),
         "query --help must state rows are limited to bundle ids and URLs:\n{help}"
     );
-    let example = priora::cli::QUERY_HELP_INTENT_EXAMPLE;
-    assert!(
-        help.contains(example.trim()),
-        "query --help must include the committed help Intent example verbatim"
+    let example = priora::cli::query_help_intent_example_from_help(&help)
+        .expect("query --help must end with an Intent JSON example");
+    assert_eq!(
+        example,
+        priora::cli::QUERY_HELP_INTENT_EXAMPLE,
+        "help example must match the committed include_str! source"
     );
 }
 
 #[test]
 fn query_help_intent_example_runs_on_live_fixture() {
     let dir = fixture("live");
-    let path = Path::new(MANIFEST).join("intents/datasets_using_robot.json");
-    let stdout = success(priora(&["query", dir.as_str(), path.to_str().unwrap()]));
+    let help = success(priora(&["query", "--help"]));
+    let example = priora::cli::query_help_intent_example_from_help(&help)
+        .expect("query --help must include an Intent JSON example");
+    let intent = TempIntent::write("from-query-help", example);
+    let stdout = success(priora(&["query", dir.as_str(), intent.0.to_str().unwrap()]));
     let rows: Vec<Value> = serde_json::from_str(stdout.trim()).expect("JSON rows");
     assert!(
         !rows.is_empty(),
@@ -142,6 +167,23 @@ fn query_help_intent_example_runs_on_live_fixture() {
             "each row must include asserting_source: {row}"
         );
     }
+}
+
+#[test]
+fn schema_help_documents_agent_oriented_usage() {
+    let help = success(priora(&["schema", "--help"]));
+    assert!(
+        help.contains("priora schema"),
+        "schema --help must name the command:\n{help}"
+    );
+    assert!(
+        help.contains("labels") && help.contains("relationship_types"),
+        "schema --help must describe node and edge kinds:\n{help}"
+    );
+    assert!(
+        help.contains("priora query"),
+        "schema --help must point callers at priora query:\n{help}"
+    );
 }
 
 #[test]

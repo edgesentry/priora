@@ -142,8 +142,18 @@ pub(crate) fn usage_text() -> String {
     format!("{USAGE}{AGENT_PATH}")
 }
 
-fn query_help_text() -> String {
+pub(crate) fn query_help_text() -> String {
     format!("{QUERY_HELP}{QUERY_HELP_INTENT_EXAMPLE}\n")
+}
+
+/// Intent JSON body printed at the end of `priora query --help` (after the fixed preamble).
+pub fn query_help_intent_example_from_help(help: &str) -> Option<&str> {
+    let body = help.strip_prefix(QUERY_HELP)?;
+    let body = body.strip_suffix('\n').unwrap_or(body);
+    if body.is_empty() {
+        return None;
+    }
+    Some(body)
 }
 
 fn help_for(args: &[String]) -> String {
