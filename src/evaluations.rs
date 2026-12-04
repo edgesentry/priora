@@ -245,7 +245,7 @@ fn row_text_by_column<'a>(row: &'a [Value], columns: &[String], name: &str) -> &
     let index = columns
         .iter()
         .position(|column| column == name)
-        .unwrap_or_else(|| panic!("missing return column '{name}'"));
+        .unwrap_or(columns.len());
     row.get(index).and_then(Value::as_string).unwrap_or("")
 }
 
@@ -487,6 +487,34 @@ mod tests {
         }
         assert!(intent.query.contains("-[link:evaluated_in]->"));
         assert!(intent.query.contains("link.asserting_source AS source"));
+        const EVALUATION_RETURN_COLUMNS: [&str; 11] = [
+            "model",
+            "model_label",
+            "evaluation",
+            "model_version",
+            "environment_version",
+            "license",
+            "seed",
+            "metric",
+            "score",
+            "environment",
+            "source",
+        ];
+        let return_tail = intent
+            .query
+            .split("RETURN ")
+            .nth(1)
+            .and_then(|tail| tail.split("ORDER BY").next())
+            .expect("compiled RETURN");
+        let columns: Vec<&str> = return_tail
+            .split(',')
+            .map(|part| {
+                part.split_whitespace()
+                    .next_back()
+                    .expect("RETURN column alias")
+            })
+            .collect();
+        assert_eq!(columns, EVALUATION_RETURN_COLUMNS);
     }
 
     fn load_evaluation_records() -> Json {
