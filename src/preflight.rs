@@ -1,0 +1,754 @@
+use std::collections::BTreeSet;
+use std::fs;
+
+use crate::ask::{compile_intents, load_graph, pinned_robot_id, run_intents, LinkRow, ModelRow};
+use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup};
+use crate::bundle::load_bundle;
+use crate::compare::{link_row_entry, model_row_entry, section, Key};
+use crate::json::{Json, Parser};
+use crate::parquet::{row_text, TableRow};
+
+const OVERLAY_FORMAT: &str = "priora-local-overlay";
+
+struct Pin {
+    asset: String,
+    commit: String,
+    source_url: String,
+}
+
+struct Overlay {
+    overlay_id: String,
+    pin: Pin,
+}
+
+fn overlay_id_valid(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn commit_valid(commit: &str) -> bool {
+    commit.len() == 40
+        && commit
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn read_overlay(path: &str) -> Result<Overlay, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|error| format!("error: cannot read overlay '{path}': {error}"))?;
+    let doc = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid overlay '{path}': {error}"))?;
+    let entries = doc
+        .as_obj()
+        .ok_or_else(|| format!("error: overlay '{path}' must be a JSON object"))?;
+    let allowed = ["format", "format_version", "overlay_id", "pin"];
+    for (key, _) in entries {
+        if !allowed.contains(&key.as_str()) {
+            return Err(format!(
+                "error: overlay '{path}' has unexpected field '{key}'"
+            ));
+        }
+    }
+    let format = doc
+        .get("format")
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: overlay '{path}' has no 'format' string"))?;
+    if format != OVERLAY_FORMAT {
+        return Err(format!(
+            "error: overlay '{path}' has format '{format}', expected '{OVERLAY_FORMAT}'"
+        ));
+    }
+    let version = doc
+        .get("format_version")
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: overlay '{path}' has no 'format_version' string"))?;
+    if version != "1" {
+        return Err(format!(
+            "error: overlay '{path}' has format_version '{version}', expected '1'"
+        ));
+    }
+    let overlay_id = doc
+        .get("overlay_id")
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: overlay '{path}' has no 'overlay_id' string"))?;
+    if !overlay_id_valid(overlay_id) {
+        return Err(format!(
+            "error: invalid overlay_id '{overlay_id}': use only ASCII letters, digits, '.', '_', and '-'"
+        ));
+    }
+    let pin_doc = doc
+        .get("pin")
+        .and_then(Json::as_obj)
+        .ok_or_else(|| format!("error: overlay '{path}' has no 'pin' object"))?;
+    let pin_allowed = ["asset", "commit", "source_url"];
+    for (key, _) in pin_doc {
+        if !pin_allowed.contains(&key.as_str()) {
+            return Err(format!(
+                "error: overlay '{path}' pin has unexpected field '{key}'"
+            ));
+        }
+    }
+    let asset = doc
+        .get("pin")
+        .and_then(|pin| pin.get("asset"))
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: overlay '{path}' pin has no 'asset' string"))?
+        .to_owned();
+    let commit = doc
+        .get("pin")
+        .and_then(|pin| pin.get("commit"))
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: overlay '{path}' pin has no 'commit' string"))?
+        .to_owned();
+    if !commit_valid(&commit) {
+        return Err(format!(
+            "error: overlay '{path}' pin commit '{commit}' must be exactly 40 lowercase hex characters"
+        ));
+    }
+    let source_url = doc
+        .get("pin")
+        .and_then(|pin| pin.get("source_url"))
+        .and_then(Json::as_str)
+        .ok_or_else(|| format!("error: overlay '{path}' pin has no 'source_url' string"))?
+        .to_owned();
+    if !source_url.starts_with("https://") {
+        return Err(format!(
+            "error: overlay '{path}' pin source_url must start with https://"
+        ));
+    }
+    Ok(Overlay {
+        overlay_id: overlay_id.to_owned(),
+        pin: Pin {
+            asset,
+            commit,
+            source_url,
+        },
+    })
+}
+
+fn node_kind(row: &TableRow) -> Option<&str> {
+    column(row, "kind")
+}
+
+fn local_node_id(overlay_id: &str) -> String {
+    format!("local:{overlay_id}")
+}
+
+fn describes_edge_source(
+    edges: &[TableRow],
+    asset: &str,
+    robot_id: &str,
+) -> Result<String, String> {
+    for (index, row) in edges.iter().enumerate() {
+        let name = format!("edge {}", index + 1);
+        if column(row, "from") == Some(asset)
+            && column(row, "relation") == Some("describes")
+            && column(row, "to") == Some(robot_id)
+        {
+            return row_text(row, "asserting_source", &name).map(str::to_owned);
+        }
+    }
+    Err(format!(
+        "error: pinned asset '{asset}' has no public 'describes' edge to robot '{robot_id}'"
+    ))
+}
+
+fn simulation_asset_template<'a>(
+    nodes: &'a [TableRow],
+    asset: &str,
+) -> Result<&'a TableRow, String> {
+    nodes
+        .iter()
+        .find(|row| column(row, "id") == Some(asset))
+        .filter(|row| node_kind(row) == Some("SimulationAsset"))
+        .ok_or_else(|| {
+            format!("error: overlay pin asset '{asset}' is not a SimulationAsset in the bundle")
+        })
+}
+
+fn join_bundle(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    overlay: &Overlay,
+    robot_id: &str,
+) -> Result<(Vec<TableRow>, Vec<TableRow>), String> {
+    let local_id = local_node_id(&overlay.overlay_id);
+    if nodes
+        .iter()
+        .any(|row| column(row, "id") == Some(local_id.as_str()))
+    {
+        return Err(format!(
+            "error: bundle already contains node id '{local_id}'"
+        ));
+    }
+    let template = simulation_asset_template(nodes, &overlay.pin.asset)?;
+    let asserting_source = describes_edge_source(edges, &overlay.pin.asset, robot_id)?;
+
+    let label = format!(
+        "local pin of {} at {}",
+        overlay.pin.asset, overlay.pin.commit
+    );
+    let mut local_row = template.clone();
+    for (key, value) in &mut local_row {
+        match key.as_str() {
+            "id" => *value = Some(local_id.clone()),
+            "kind" => *value = Some("SimulationAsset".to_owned()),
+            "label" => *value = Some(label.clone()),
+            "source_url" => *value = Some(overlay.pin.source_url.clone()),
+            _ => {
+                if key != "id" && key != "kind" {
+                    *value = None;
+                }
+            }
+        }
+    }
+
+    let mut local_edge = edges
+        .iter()
+        .find(|row| {
+            column(row, "from") == Some(overlay.pin.asset.as_str())
+                && column(row, "relation") == Some("describes")
+                && column(row, "to") == Some(robot_id)
+        })
+        .ok_or_else(|| {
+            format!(
+                "error: pinned asset '{}' has no 'describes' edge to robot '{robot_id}'",
+                overlay.pin.asset
+            )
+        })?
+        .clone();
+    for (key, value) in &mut local_edge {
+        match key.as_str() {
+            "from" => *value = Some(local_id.clone()),
+            "to" => *value = Some(robot_id.to_owned()),
+            "relation" => *value = Some("describes".to_owned()),
+            "asserting_source" => *value = Some(asserting_source.clone()),
+            _ => {}
+        }
+    }
+
+    let mut joined_nodes = nodes.to_vec();
+    joined_nodes.push(local_row);
+    let mut joined_edges = edges.to_vec();
+    joined_edges.push(local_edge);
+    Ok((joined_nodes, joined_edges))
+}
+
+fn claim_matches_pin(value: &str, pin_commit: &str) -> bool {
+    if value == pin_commit {
+        return true;
+    }
+    value
+        .strip_prefix(pin_commit)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+}
+
+fn conflict_entry_pin(key: &Key, claims: &[(String, String)], pin_commit: &str) -> String {
+    let mut out = format!("  [{}] {}\n", key.0, key.1);
+    let mut sorted = claims.to_vec();
+    sorted.sort();
+    for (value, source) in sorted {
+        out.push_str(&format!("    claim: {value}\n      source_url: {source}\n"));
+        if claim_matches_pin(&value, pin_commit) {
+            out.push_str("      the pin commit equals this claim; the conflict stays unresolved\n");
+        }
+    }
+    out
+}
+
+fn affected_node_ids(
+    pin_asset: &str,
+    links: &[LinkRow],
+    models: &[ModelRow],
+    local_id: &str,
+) -> BTreeSet<String> {
+    let mut ids = BTreeSet::from([pin_asset.to_owned()]);
+    for (_, id, _, _) in links {
+        if id != local_id {
+            ids.insert(id.clone());
+        }
+    }
+    for (model, _, _, _) in models {
+        ids.insert(model.clone());
+    }
+    ids
+}
+
+fn render_preflight(
+    snapshot_id: &str,
+    robot_id: &str,
+    overlay: &Overlay,
+    bundle_nodes: &[TableRow],
+    links: &[LinkRow],
+    models: &[ModelRow],
+    groups: &[ConflictGroup],
+) -> Result<String, String> {
+    let local_id = local_node_id(&overlay.overlay_id);
+    let mut out = format!(
+        "Preflight {} on bundle {} for {robot_id} (Ontographia intents on Relate; local only, nothing written)\n",
+        overlay.overlay_id, snapshot_id
+    );
+    out.push_str("Local pin:\n");
+    out.push_str(&format!(
+        "  {local_id}  pins {} at {}\n",
+        overlay.pin.asset, overlay.pin.commit
+    ));
+    out.push_str(&format!("    pin source_url: {}\n", overlay.pin.source_url));
+
+    let public_links: Vec<_> = links
+        .iter()
+        .filter(|(_, id, _, _)| id != &local_id)
+        .collect();
+    let link_entries: Vec<String> = public_links
+        .iter()
+        .map(|(relation, id, label, source)| link_row_entry(relation, id, label, source))
+        .collect();
+    section(
+        &mut out,
+        &format!("Public assets linked to {robot_id}"),
+        &link_entries,
+    );
+
+    let model_entries: Vec<String> = models
+        .iter()
+        .map(|(model, label, dataset, source)| model_row_entry(model, label, dataset, source))
+        .collect();
+    section(
+        &mut out,
+        "Public models derived from those datasets",
+        &model_entries,
+    );
+
+    let affected = affected_node_ids(&overlay.pin.asset, links, models, &local_id);
+    let mut on_asset = Vec::new();
+    let mut other = Vec::new();
+    for group in groups {
+        let key = (group.id.clone(), group.subject.clone());
+        let disputed = disputed_node(bundle_nodes, group).and_then(|(row, _)| column(row, "id"));
+        let attached = disputed.is_some_and(|id| affected.contains(id));
+        if attached {
+            on_asset.push(conflict_entry_pin(&key, &group.claims, &overlay.pin.commit));
+        } else {
+            other.push(format!("  [{}] {}\n", group.id, group.subject));
+        }
+    }
+    section(
+        &mut out,
+        "Unresolved public conflicts on affected assets",
+        &on_asset,
+    );
+    section(
+        &mut out,
+        "Other unresolved public conflicts (not attached to an affected asset)",
+        &other,
+    );
+    Ok(out)
+}
+
+pub(crate) fn preflight_bundle(bundle_dir: &str, overlay_path: &str) -> Result<String, String> {
+    let bundle = load_bundle(bundle_dir)?;
+    let overlay = read_overlay(overlay_path)?;
+    let intents = compile_intents()?;
+    let robot_id = pinned_robot_id(&intents)?;
+    simulation_asset_template(&bundle.nodes, &overlay.pin.asset)?;
+    describes_edge_source(&bundle.edges, &overlay.pin.asset, &robot_id)?;
+
+    let (joined_nodes, joined_edges) =
+        join_bundle(&bundle.nodes, &bundle.edges, &overlay, &robot_id)?;
+    let groups = conflict_groups(&bundle.conflicts)?;
+
+    let mut conn = load_graph(&joined_nodes, &joined_edges)?;
+    let (links, models) = run_intents(&mut conn, &intents)?;
+
+    render_preflight(
+        &bundle.snapshot_id,
+        &robot_id,
+        &overlay,
+        &bundle.nodes,
+        &links,
+        &models,
+        &groups,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ask::compile_intents;
+    use crate::bundle::load_bundle;
+    fn fixture_overlay() -> Overlay {
+        let path = format!(
+            "{}/fixtures/overlays/so101-mjcf-pin.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        read_overlay(&path).expect("committed overlay fixture")
+    }
+
+    fn search_bundle() -> crate::bundle::Bundle {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        load_bundle(&dir).expect("so101-search bundle")
+    }
+
+    fn run_preflight_on_joined(bundle: &crate::bundle::Bundle, overlay: &Overlay) -> String {
+        let intents = compile_intents().expect("intents");
+        let robot_id = pinned_robot_id(&intents).expect("robot");
+        let (joined_nodes, joined_edges) =
+            join_bundle(&bundle.nodes, &bundle.edges, overlay, &robot_id).expect("join");
+        let groups = conflict_groups(&bundle.conflicts).expect("groups");
+        let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");
+        let (links, models) = run_intents(&mut conn, &intents).expect("intents run");
+        render_preflight(
+            &bundle.snapshot_id,
+            &robot_id,
+            overlay,
+            &bundle.nodes,
+            &links,
+            &models,
+            &groups,
+        )
+        .expect("render")
+    }
+
+    #[test]
+    fn golden_matches_committed_expected_output() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let overlay = format!(
+            "{}/fixtures/overlays/so101-mjcf-pin.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let expected = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/preflight-expected.txt"
+        ));
+        let out = preflight_bundle(&dir, &overlay).expect("preflight");
+        assert_eq!(out, expected);
+        let again = preflight_bundle(&dir, &overlay).expect("preflight again");
+        assert_eq!(again, expected);
+    }
+
+    #[test]
+    fn production_code_makes_no_network_calls() {
+        #[allow(clippy::useless_concat)]
+        let marker = concat!("#[cfg(test)]");
+        let source = include_str!("preflight.rs");
+        let Some(end) = source.find(marker) else {
+            panic!("test module marker not found");
+        };
+        let production = &source[..end];
+        for needle in [
+            concat!("std", "::net"),
+            "curl",
+            "Command",
+            concat!("http", "://"),
+        ] {
+            assert!(
+                !production.contains(needle),
+                "production preflight.rs must not contain {needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_overlay_file_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let err = preflight_bundle(&dir, "/no/such/overlay.json").expect_err("missing overlay");
+        assert!(err.starts_with("error:"), "{err}");
+        assert!(err.contains("overlay"), "{err}");
+    }
+
+    #[test]
+    fn malformed_overlay_json_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let tmp =
+            std::env::temp_dir().join(format!("priora-overlay-bad-json-{}", std::process::id()));
+        std::fs::write(&tmp, "{ not-json").expect("temp overlay");
+        let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("bad json");
+        assert!(err.contains("invalid overlay"), "{err}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn wrong_overlay_format_version_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ))
+        .replace("\"format_version\": \"1\"", "\"format_version\": \"2\"");
+        let tmp =
+            std::env::temp_dir().join(format!("priora-overlay-version-{}", std::process::id()));
+        std::fs::write(&tmp, raw).expect("temp overlay");
+        let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("wrong version");
+        assert!(err.contains("format_version"), "{err}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn wrong_overlay_format_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ))
+        .replace("priora-local-overlay", "priora-wrong-overlay");
+        let tmp = std::env::temp_dir().join(format!("priora-overlay-fmt-{}", std::process::id()));
+        std::fs::write(&tmp, raw).expect("temp overlay");
+        let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("wrong format");
+        assert!(err.contains("format"), "{err}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn removed_describes_edge_on_pinned_asset_is_refused() {
+        let bundle = search_bundle();
+        let overlay = fixture_overlay();
+        let intents = compile_intents().expect("intents");
+        let robot_id = pinned_robot_id(&intents).expect("robot");
+        let edges: Vec<_> = bundle
+            .edges
+            .iter()
+            .filter(|row| {
+                !(column(row, "from") == Some(overlay.pin.asset.as_str())
+                    && column(row, "relation") == Some("describes"))
+            })
+            .cloned()
+            .collect();
+        let err =
+            join_bundle(&bundle.nodes, &edges, &overlay, &robot_id).expect_err("no describes");
+        assert!(err.contains("describes"), "{err}");
+    }
+
+    #[test]
+    fn existing_local_overlay_id_node_is_refused() {
+        let bundle = search_bundle();
+        let overlay = fixture_overlay();
+        let intents = compile_intents().expect("intents");
+        let robot_id = pinned_robot_id(&intents).expect("robot");
+        let mut nodes = bundle.nodes.clone();
+        let template = simulation_asset_template(&nodes, &overlay.pin.asset).expect("asset");
+        let mut row = template.clone();
+        for (key, value) in &mut row {
+            if key == "id" {
+                *value = Some(local_node_id(&overlay.overlay_id));
+            }
+        }
+        nodes.push(row);
+        let err = join_bundle(&nodes, &bundle.edges, &overlay, &robot_id)
+            .expect_err("duplicate local id");
+        assert!(err.contains("already contains"), "{err}");
+    }
+
+    #[test]
+    fn pin_commit_equals_claim_line_only_on_matching_claim() {
+        let bundle = search_bundle();
+        let mut overlay = fixture_overlay();
+        overlay.pin.commit = "608122e9ac330a753735f2e18aee73338e9ac407".to_owned();
+        let out = run_preflight_on_joined(&bundle, &overlay);
+        assert_eq!(
+            out.matches("the pin commit equals this claim").count(),
+            1,
+            "{out}"
+        );
+        assert!(
+            out.contains("claim: 608122e9ac330a753735f2e18aee73338e9ac407 (Overview"),
+            "{out}"
+        );
+
+        overlay.pin.commit = "aec17bbc256d1a7342d53aaa4950595d4c30b40d".to_owned();
+        let out2 = run_preflight_on_joined(&bundle, &overlay);
+        assert_eq!(
+            out2.matches("the pin commit equals this claim").count(),
+            1,
+            "{out2}"
+        );
+        assert!(
+            out2.contains("claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF"),
+            "{out2}"
+        );
+        assert!(
+            !out2.contains(
+                "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)\n      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md\n      the pin commit equals this claim"
+            ),
+            "{out2}"
+        );
+        assert!(
+            out2.contains(
+                "claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)\n      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md\n      the pin commit equals this claim"
+            ),
+            "{out2}"
+        );
+    }
+
+    #[test]
+    fn so101_pinned_bundle_conflicts_match_search_except_golden_differs() {
+        let search_dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let pinned_dir = format!(
+            "{}/fixtures/bundles/so101-pinned",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let overlay_path = format!(
+            "{}/fixtures/overlays/so101-mjcf-pin.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let search_out = preflight_bundle(&search_dir, &overlay_path).expect("search preflight");
+        let pinned_out = preflight_bundle(&pinned_dir, &overlay_path).expect("pinned preflight");
+        assert!(
+            pinned_out.contains("on bundle so101-pinned "),
+            "{pinned_out}"
+        );
+        assert!(
+            !pinned_out.contains("1006labs/so101-table-clean-mujoco"),
+            "{pinned_out}"
+        );
+        for id in ["menagerie-upstream-commit", "dataset-robot-type"] {
+            assert!(search_out.contains(&format!("[{id}]")), "{search_out}");
+            assert!(pinned_out.contains(&format!("[{id}]")), "{pinned_out}");
+        }
+        assert!(
+            search_out.contains(
+                "Unresolved public conflicts on affected assets:\n  [menagerie-upstream-commit]"
+            ),
+            "{search_out}"
+        );
+        assert!(
+            search_out.contains(
+                "Other unresolved public conflicts (not attached to an affected asset):\n  [dataset-robot-type]"
+            ),
+            "{search_out}"
+        );
+        assert!(
+            pinned_out.contains(
+                "Unresolved public conflicts on affected assets:\n  [menagerie-upstream-commit]"
+            ),
+            "{pinned_out}"
+        );
+        assert!(
+            pinned_out.contains(
+                "Other unresolved public conflicts (not attached to an affected asset):\n  [dataset-robot-type]"
+            ),
+            "{pinned_out}"
+        );
+    }
+
+    #[test]
+    fn unknown_pin_asset_is_refused() {
+        let bundle = search_bundle();
+        let mut overlay = fixture_overlay();
+        overlay.pin.asset = "missing-sim-asset".to_owned();
+        let intents = compile_intents().expect("intents");
+        let robot_id = pinned_robot_id(&intents).expect("robot");
+        let err =
+            join_bundle(&bundle.nodes, &bundle.edges, &overlay, &robot_id).expect_err("bad asset");
+        assert!(err.contains("SimulationAsset"), "{err}");
+    }
+
+    #[test]
+    fn dataset_id_as_pin_asset_is_refused() {
+        let bundle = search_bundle();
+        let mut overlay = fixture_overlay();
+        overlay.pin.asset = "2".to_owned();
+        let intents = compile_intents().expect("intents");
+        let robot_id = pinned_robot_id(&intents).expect("robot");
+        let err =
+            join_bundle(&bundle.nodes, &bundle.edges, &overlay, &robot_id).expect_err("dataset");
+        assert!(err.contains("SimulationAsset"), "{err}");
+    }
+
+    #[test]
+    fn commit_must_be_40_lowercase_hex_characters() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let base = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ));
+        for (commit, needle) in [
+            ("608122e9ac330a753735f2e18aee73338e9ac40", "40 lowercase"),
+            ("608122E9AC330A753735F2E18AEE73338E9AC407", "40 lowercase"),
+        ] {
+            let raw = base.replace("608122e9ac330a753735f2e18aee73338e9ac407", commit);
+            let tmp = std::env::temp_dir().join(format!("priora-overlay-commit-{commit}"));
+            std::fs::write(&tmp, raw).expect("temp");
+            let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("bad commit");
+            assert!(err.contains(needle), "{err}");
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    #[test]
+    fn overlay_id_charset_is_enforced() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let base = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ));
+        for (overlay_id, needle) in [
+            ("\"overlay_id\": \"\"", "overlay_id"),
+            ("\"overlay_id\": \"bad/id\"", "overlay_id"),
+        ] {
+            let raw = base.replace("\"overlay_id\": \"so101-mjcf-pin-example\"", overlay_id);
+            let tmp = std::env::temp_dir().join(format!("priora-overlay-id-{needle}"));
+            std::fs::write(&tmp, raw).expect("temp");
+            let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("bad id");
+            assert!(err.contains(needle), "{err}");
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+
+    #[test]
+    fn non_https_pin_source_url_is_refused() {
+        let dir = format!(
+            "{}/fixtures/bundles/so101-search",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let raw = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/fixtures/overlays/so101-mjcf-pin.json"
+        ))
+        .replace("https://github.com", "http://github.com");
+        let tmp = std::env::temp_dir().join(format!("priora-overlay-http-{}", std::process::id()));
+        std::fs::write(&tmp, raw).expect("temp");
+        let err = preflight_bundle(&dir, tmp.to_str().unwrap()).expect_err("http source");
+        assert!(err.contains("https://"), "{err}");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn missing_bundle_directory_is_refused() {
+        let overlay = format!(
+            "{}/fixtures/overlays/so101-mjcf-pin.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let err = preflight_bundle("/no/such/bundle-dir", &overlay).expect_err("missing bundle");
+        assert!(err.contains("manifest"), "{err}");
+    }
+}
