@@ -10,7 +10,7 @@ use crate::preflight::preflight_bundle;
 use crate::query::query_parquet_dir;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
-use crate::schema::check_snapshot;
+use crate::schema::{check_snapshot, print_committed_lineage_schema};
 use crate::search::live_search_fetch_and_answer;
 use crate::traverse::traverse_snapshot;
 
@@ -36,6 +36,7 @@ Usage: priora [OPTIONS]
        priora compare <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
+       priora schema
        priora query <PARQUET_DIR> <INTENT.json>
 
 Commands:
@@ -84,6 +85,8 @@ Commands:
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, evaluation links, and conflicts
+  schema                                Print node kinds, edge kinds, and properties from the committed
+                                        ontology as one JSON object (matches schema.json)
   query <PARQUET_DIR> <INTENT.json>     Compile a caller-supplied Intent JSON against the committed
                                         ontology, execute it in-process on Relate over the directory's
                                         Parquet tables, and print JSON rows (each carrying
@@ -239,6 +242,12 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             preflight_bundle(&args[1], &args[2])
+        }
+        Some("schema") => {
+            if args.len() != 1 {
+                return Err(format!("error: 'schema' takes no arguments\n\n{USAGE}"));
+            }
+            print_committed_lineage_schema()
         }
         Some("query") => {
             if args.len() != 3 {

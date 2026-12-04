@@ -765,6 +765,7 @@ mod tests {
         ("cli.rs", include_str!("cli.rs")),
         ("collect_search.rs", include_str!("collect_search.rs")),
         ("compare.rs", include_str!("compare.rs")),
+        ("embedded.rs", include_str!("embedded.rs")),
         ("evaluations.rs", include_str!("evaluations.rs")),
         (
             "hardware_validations/mod.rs",
@@ -821,6 +822,22 @@ mod tests {
             assert!(
                 !production.contains(needle),
                 "offline module {module} must not use network API {needle:?}"
+            );
+        }
+    }
+
+    const MANIFEST_DIR_NEEDLE: &str = "env!(\"CARGO_MANIFEST_DIR\")";
+
+    #[test]
+    fn offline_production_modules_do_not_read_the_source_tree_via_manifest_dir() {
+        for (module, source) in OFFLINE_PRODUCTION_SOURCES {
+            if *module == "embedded.rs" {
+                continue;
+            }
+            let production = production_rust_before_tests(source);
+            assert!(
+                !production.contains(MANIFEST_DIR_NEEDLE),
+                "offline production module {module} must not build paths from CARGO_MANIFEST_DIR; embed assets instead"
             );
         }
     }

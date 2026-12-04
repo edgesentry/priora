@@ -1,10 +1,9 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use crate::bundle::{bundle, validate_bundle_rows};
+use crate::embedded::guard_output_not_committed_fixtures;
 use crate::live::TempDirGuard;
 use crate::parquet::{read_table, TableRow};
 use crate::search::live_search_write_parquet;
+use std::fs;
 
 const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
 
@@ -23,26 +22,7 @@ type BundleRows<'a> = (&'a [TableRow], &'a [TableRow], &'a [TableRow]);
 // workflow files.
 
 fn guard_not_fixtures(bundle_dir: &str) -> Result<(), String> {
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures");
-    let target = std::env::current_dir()
-        .map(|cwd| cwd.join(bundle_dir))
-        .unwrap_or_else(|_| PathBuf::from(bundle_dir));
-    let mut normalized = PathBuf::new();
-    for component in target.components() {
-        match component {
-            std::path::Component::ParentDir => {
-                normalized.pop();
-            }
-            std::path::Component::CurDir => {}
-            component => normalized.push(component.as_os_str()),
-        }
-    }
-    if normalized == fixtures || normalized.starts_with(&fixtures) {
-        return Err(format!(
-            "error: '{bundle_dir}' is inside the committed 'fixtures/' directory; collect-search writes only to an output directory of its own"
-        ));
-    }
-    Ok(())
+    guard_output_not_committed_fixtures(bundle_dir, "collect-search")
 }
 
 fn read_parquet_dir(parquet_dir: &str) -> Result<[Vec<TableRow>; 3], String> {

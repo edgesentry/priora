@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
-use std::fs;
 
 use relate::{Connection, Value};
 
 use crate::ask::{
     compile_intents, load_graph, pinned_robot_id, relate_value, render_links_and_models,
     render_unresolved_conflicts, run_intents,
+};
+use crate::embedded::{
+    committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
 use crate::parquet::{read_table, row_text, TableRow};
 use crate::rebuild::names_so101;
@@ -61,20 +63,14 @@ fn intent_str(
 // filter on the Conflict, a not_exists sub-pattern pinning the robot id its
 // linked counterpart pins, and the four return columns in the fixed order.
 pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, String> {
-    let ontology_path = format!(
-        "{}/ontology/lineage.native.yaml",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
-        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let ontology = load_committed_ontology()?;
     let engine = ontographia_core::engine::Engine::new(ontology);
     UNLINKED_INTENTS
         .iter()
         .map(|name| {
-            let path = format!("{}/intents/{name}.json", env!("CARGO_MANIFEST_DIR"));
-            let raw = fs::read_to_string(&path)
-                .map_err(|error| format!("error: cannot read intent '{path}': {error}"))?;
-            let intent: serde_json::Value = serde_json::from_str(&raw)
+            let path = committed_intent_path_label(name);
+            let raw = committed_intent_json(name)?;
+            let intent: serde_json::Value = serde_json::from_str(raw)
                 .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
             let start = intent
                 .get("start")

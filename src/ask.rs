@@ -3,6 +3,9 @@ use std::fs;
 
 use relate::{Connection, Database, Value};
 
+use crate::embedded::{
+    committed_intent_json, committed_intent_path_label, load_committed_ontology,
+};
 use crate::parquet::{read_table, row_text, TableRow};
 use crate::traverse::cypher_ident;
 
@@ -86,20 +89,14 @@ pub(crate) fn relate_value(value: &serde_json::Value) -> Result<Value, String> {
 // The intents and the ontology are committed with the repository, resolved
 // relative to the manifest directory so the command runs from anywhere.
 fn compile_named_intents(names: &[&str]) -> Result<Vec<CompiledIntent>, String> {
-    let ontology_path = format!(
-        "{}/ontology/lineage.native.yaml",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
-        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let ontology = load_committed_ontology()?;
     let engine = ontographia_core::engine::Engine::new(ontology);
     names
         .iter()
         .map(|name| {
-            let path = format!("{}/intents/{name}.json", env!("CARGO_MANIFEST_DIR"));
-            let raw = fs::read_to_string(&path)
-                .map_err(|error| format!("error: cannot read intent '{path}': {error}"))?;
-            let intent: serde_json::Value = serde_json::from_str(&raw)
+            let path = committed_intent_path_label(name);
+            let raw = committed_intent_json(name)?;
+            let intent: serde_json::Value = serde_json::from_str(raw)
                 .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
             // The intents' shape is fixed: a chain of traverse steps out from
             // the start class toward the Robot, the first binding its
@@ -243,12 +240,7 @@ pub(crate) struct CompiledQuery {
 }
 
 pub(crate) fn compile_intent_file(intent_path: &str) -> Result<CompiledQuery, String> {
-    let ontology_path = format!(
-        "{}/ontology/lineage.native.yaml",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
-        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let ontology = load_committed_ontology()?;
     let engine = ontographia_core::engine::Engine::new(ontology);
     let raw = fs::read_to_string(intent_path)
         .map_err(|error| format!("error: cannot read intent '{intent_path}': {error}"))?;

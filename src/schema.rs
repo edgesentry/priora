@@ -365,6 +365,12 @@ pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String
     Err(message)
 }
 
+pub(crate) fn print_committed_lineage_schema() -> Result<String, String> {
+    serde_json::from_str::<serde_json::Value>(crate::embedded::SCHEMA_JSON)
+        .map_err(|error| format!("error: committed schema.json is invalid JSON: {error}"))?;
+    Ok(format!("{}\n", crate::embedded::SCHEMA_JSON))
+}
+
 pub(crate) fn check_snapshot(snapshot_path: &str, schema_path: &str) -> Result<String, String> {
     let snapshot = fs::read_to_string(snapshot_path)
         .map_err(|error| format!("error: cannot read snapshot '{snapshot_path}': {error}"))?;
