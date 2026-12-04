@@ -60,6 +60,57 @@ fn snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
     ])
 }
 
+fn column_text<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
+    row.iter()
+        .find(|(key, _)| key == column)
+        .and_then(|(_, value)| value.as_deref())
+}
+
+fn model_readme_blob_is_recorded(model: &TableRow, asserting_source: &str) -> bool {
+    if column_text(model, "kind") != Some("Model") {
+        return false;
+    }
+    let Some(base) = column_text(model, "source_url") else {
+        return false;
+    };
+    asserting_source.starts_with(base)
+        && asserting_source.contains("/blob/")
+        && asserting_source.ends_with("/README.md")
+}
+
+fn edge_asserting_source_is_grounded(
+    from_row: Option<&TableRow>,
+    to_row: Option<&TableRow>,
+    relation: &str,
+    source: &str,
+) -> bool {
+    let mut urls = Vec::new();
+    if let Some(row) = from_row {
+        urls.extend(node_recorded_urls(row));
+        if relation == "derived_from" && model_readme_blob_is_recorded(row, source) {
+            return true;
+        }
+    }
+    if let Some(row) = to_row {
+        urls.extend(node_recorded_urls(row));
+    }
+    urls.iter().any(|url| url == source)
+}
+
+fn node_recorded_urls(row: &TableRow) -> Vec<String> {
+    row.iter()
+        .filter_map(|(column, value)| {
+            if column == "id" || column == "kind" {
+                return None;
+            }
+            value
+                .as_deref()
+                .filter(|text| text.starts_with("https://"))
+                .map(|url| url.to_owned())
+        })
+        .collect()
+}
+
 pub(crate) fn validate_bundle_rows(
     nodes: &[TableRow],
     edges: &[TableRow],
@@ -77,17 +128,28 @@ pub(crate) fn validate_bundle_rows(
     };
 
     for (index, row) in edges.iter().enumerate() {
-        let source = row
-            .iter()
-            .find(|(key, _)| key == "asserting_source")
-            .and_then(|(_, value)| value.as_deref())
-            .unwrap_or("");
+        let source = column_text(row, "asserting_source").unwrap_or("");
         if !source.starts_with("https://") {
             violations.push(format!(
                 "edge {}: asserting_source must be non-empty and start with https://",
                 index + 1
             ));
+            continue;
         }
+        let from = column_text(row, "from").unwrap_or("");
+        let to = column_text(row, "to").unwrap_or("");
+        let relation = column_text(row, "relation").unwrap_or("");
+        let from_row = nodes
+            .iter()
+            .find(|row| column_text(row, "id") == Some(from));
+        let to_row = nodes.iter().find(|row| column_text(row, "id") == Some(to));
+        if edge_asserting_source_is_grounded(from_row, to_row, relation, source) {
+            continue;
+        }
+        violations.push(format!(
+            "edge {}: asserting_source '{source}' is not recorded on either endpoint",
+            index + 1
+        ));
     }
     for (index, row) in conflicts.iter().enumerate() {
         let value = |column| {
@@ -372,6 +434,17 @@ mod tests {
         let mut rows = rows("so101-pinned");
         set(&mut rows.1[0], "to", "missing-node");
         assert_bad(&rows, "'to' endpoint 'missing-node' not found");
+    }
+
+    #[test]
+    fn ungrounded_edge_asserting_source_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set(
+            &mut rows.1[0],
+            "asserting_source",
+            "https://example.com/invented-ungrounded-assertion",
+        );
+        assert_bad(&rows, "not recorded on either endpoint");
     }
 
     #[test]

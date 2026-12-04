@@ -613,13 +613,10 @@ fn guard_not_fixtures(out_dir: &str) -> Result<(), String> {
     Ok(())
 }
 
-// `live-search`: fetch the widened slice into a temp pins directory, rebuild
-// through the existing rebuild rules, write the three Parquet tables into
-// OUT_DIR, answer on OUT_DIR exactly the way `ask-search` does, then list
-// the fetch-time notes. A failed fetch or rebuild leaves no output
-// directory behind, and the temp pins directory is removed on every exit —
-// a `?` error return included — by the guard bound below.
-pub(crate) fn live_search_fetch_and_answer(out_dir: &str) -> Result<String, String> {
+// Fetch the widened slice into a temp pins directory, rebuild through the
+// existing rebuild rules, and write the three Parquet tables into OUT_DIR.
+// Returns the fetch-time notes so `live-search` can print them after answering.
+pub(crate) fn live_search_write_parquet(out_dir: &str) -> Result<Vec<SearchNote>, String> {
     guard_not_fixtures(out_dir)?;
     let definition = load_committed_search()?;
     let temp = format!(
@@ -652,7 +649,17 @@ pub(crate) fn live_search_fetch_and_answer(out_dir: &str) -> Result<String, Stri
         &format!("{out_dir}/conflicts.parquet"),
         &conflicts_table(&doc)?,
     )?;
+    Ok(notes)
+}
 
+// `live-search`: fetch the widened slice into a temp pins directory, rebuild
+// through the existing rebuild rules, write the three Parquet tables into
+// OUT_DIR, answer on OUT_DIR exactly the way `ask-search` does, then list
+// the fetch-time notes. A failed fetch or rebuild leaves no output
+// directory behind, and the temp pins directory is removed on every exit —
+// a `?` error return included — by the guard bound below.
+pub(crate) fn live_search_fetch_and_answer(out_dir: &str) -> Result<String, String> {
+    let notes = live_search_write_parquet(out_dir)?;
     let mut answer = ask_search_parquet_dir(out_dir)?;
     answer.push_str(&render_notes(&notes));
     Ok(answer)
