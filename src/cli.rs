@@ -81,7 +81,7 @@ Commands:
                                         or from the committed public search (network)
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
-                                        affected public assets, models, and conflicts
+                                        affected public assets, models, evaluation links, and conflicts
 
 Options:
   -h, --help     Print usage and exit
