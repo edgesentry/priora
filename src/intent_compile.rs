@@ -62,19 +62,25 @@ fn scalar_filter_violation(value: &serde_json::Value, datatype: &Datatype) -> Op
             }
         }
         Datatype::Date => {
-            let text = json_string(value)?;
+            let Some(text) = json_string(value) else {
+                return Some("expected a string value".into());
+            };
             if !text.chars().all(|c| c.is_ascii_digit() || c == '-') || text.len() != 10 {
                 return Some("expected an ISO-8601 date (YYYY-MM-DD)".into());
             }
         }
         Datatype::DateTime => {
-            let text = json_string(value)?;
+            let Some(text) = json_string(value) else {
+                return Some("expected a string value".into());
+            };
             if !looks_like_datetime(text) {
                 return Some("expected an ISO-8601 datetime".into());
             }
         }
         Datatype::Iri => {
-            let text = json_string(value)?;
+            let Some(text) = json_string(value) else {
+                return Some("expected a string value".into());
+            };
             if !(text.starts_with("https://") || text.starts_with("http://")) {
                 return Some("expected an http(s) IRI string".into());
             }
@@ -89,7 +95,9 @@ fn filter_value_violation(
     op: FilterOp,
 ) -> Option<String> {
     if op == FilterOp::In {
-        let items = value.as_array()?;
+        let Some(items) = value.as_array() else {
+            return Some("in expects a JSON array value".into());
+        };
         if items.is_empty() {
             return Some("in expects a non-empty JSON array".into());
         }

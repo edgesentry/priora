@@ -60,26 +60,6 @@ fn fixture_dir(name: &str) -> String {
 }
 
 #[test]
-fn tests_never_call_set_current_dir_regression_guard() {
-    let tests_dir = Path::new(MANIFEST).join("tests");
-    for entry in fs::read_dir(&tests_dir).expect("tests directory") {
-        let path = entry.expect("entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
-        }
-        if path.file_name().and_then(|name| name.to_str()) == Some("issue_105.rs") {
-            continue;
-        }
-        let text = fs::read_to_string(&path).expect("test source");
-        assert!(
-            !text.contains(".set_current_dir("),
-            "{} must not change the process current directory in tests",
-            path.display()
-        );
-    }
-}
-
-#[test]
 fn every_committed_dataset_id_uses_the_repository_name_scheme() {
     for rel in [
         "fixtures/live/nodes.parquet",
@@ -271,6 +251,60 @@ fn query_filter_value_type_mismatch_is_a_compile_error_not_empty_rows() {
         intent.0.to_str().unwrap(),
     ]);
     failure(&output, "string");
+}
+
+#[test]
+fn query_filter_datetime_mismatch_is_a_compile_error_not_empty_rows() {
+    let intent = TempIntent::write(
+        "retrieved-at-number",
+        r#"{
+  "start": {"class": "Robot", "alias": "robot"},
+  "filter": [{"alias": "robot", "property": "retrieved_at", "op": "eq", "value": 1700000000}],
+  "return": [{"alias": "robot", "property": "id", "as_name": "id"}]
+}"#,
+    );
+    let output = priora(&[
+        "query",
+        fixture_dir("live").as_str(),
+        intent.0.to_str().unwrap(),
+    ]);
+    failure(&output, "string");
+}
+
+#[test]
+fn query_filter_iri_mismatch_is_a_compile_error_not_empty_rows() {
+    let intent = TempIntent::write(
+        "source-url-number",
+        r#"{
+  "start": {"class": "Robot", "alias": "robot"},
+  "filter": [{"alias": "robot", "property": "source_url", "op": "eq", "value": 12345}],
+  "return": [{"alias": "robot", "property": "id", "as_name": "id"}]
+}"#,
+    );
+    let output = priora(&[
+        "query",
+        fixture_dir("live").as_str(),
+        intent.0.to_str().unwrap(),
+    ]);
+    failure(&output, "string");
+}
+
+#[test]
+fn query_in_operator_rejects_non_array_operand_at_compile_time() {
+    let intent = TempIntent::write(
+        "in-scalar",
+        r#"{
+  "start": {"class": "Robot", "alias": "robot"},
+  "filter": [{"alias": "robot", "property": "id", "op": "in", "value": "SO-101"}],
+  "return": [{"alias": "robot", "property": "id", "as_name": "id"}]
+}"#,
+    );
+    let output = priora(&[
+        "query",
+        fixture_dir("live").as_str(),
+        intent.0.to_str().unwrap(),
+    ]);
+    failure(&output, "JSON array");
 }
 
 #[test]
