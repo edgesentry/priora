@@ -5,7 +5,8 @@
 //! into Parquet tables, `ask` answers the committed Ontographia intents on them,
 //! `live-search` widens that slice per the named committed public search, and
 //! `ask-search` answers the widened questions. `bundle` packages the tables and
-//! `compare` diffs two static bundles on Relate, and `preflight` joins a bundle with a local overlay.
+//! `compare` diffs two static bundles on Relate, `collect-search` emits a scheduled static bundle,
+//! and `preflight` joins a bundle with a local overlay.
 //! `collect-latchbench` records the pinned LatchBench evaluation tables and
 //! `ask-evaluations` answers their committed intent from a static bundle.
 //! The binary name `priora` is provisional: the product name is undecided.
@@ -14,6 +15,7 @@ mod ask;
 mod ask_search;
 mod bundle;
 mod cli;
+mod collect_search;
 mod compare;
 mod evaluations;
 mod front_matter;
