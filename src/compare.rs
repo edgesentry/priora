@@ -254,6 +254,7 @@ mod tests {
         (old, new)
     }
 
+    // Synthetic by design: the recorded pinned rows are mutated in memory, never written.
     fn changed(mutate: impl FnOnce(&mut Rows)) -> String {
         let old = recorded();
         let mut new = (old.0.clone(), old.1.clone(), old.2.clone());
