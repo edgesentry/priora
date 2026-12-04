@@ -1,0 +1,313 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::json::{obj, serialize_snapshot, string_value, Json};
+use crate::parquet::{read_table, TableRow};
+use crate::schema::check_texts;
+
+const FORMAT: &str = "priora-static-bundle";
+const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
+
+fn cell(row: &TableRow, column: &str) -> Json {
+    row.iter()
+        .find(|(key, _)| key == column)
+        .and_then(|(_, value)| value.as_deref())
+        .map(string_value)
+        .unwrap_or(Json::Null)
+}
+
+// Conflicts stay out of the schema document: their table shape is checked below.
+fn snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
+    let nodes = nodes
+        .iter()
+        .map(|row| {
+            let mut fields = vec![
+                ("id".to_owned(), cell(row, "id")),
+                ("kind".to_owned(), cell(row, "kind")),
+            ];
+            for (key, value) in row {
+                if key != "id" && key != "kind" {
+                    if let Some(value) = value {
+                        fields.push((key.clone(), string_value(value)));
+                    }
+                }
+            }
+            Json::Obj(fields)
+        })
+        .collect();
+    let edges = edges
+        .iter()
+        .map(|row| {
+            obj(vec![
+                ("from", cell(row, "from")),
+                ("to", cell(row, "to")),
+                ("relation", cell(row, "relation")),
+                ("asserting_source", cell(row, "asserting_source")),
+            ])
+        })
+        .collect();
+    obj(vec![
+        ("nodes", Json::Arr(nodes)),
+        ("edges", Json::Arr(edges)),
+        ("conflicts", Json::Arr(Vec::new())),
+    ])
+}
+
+pub(crate) fn validate_bundle_rows(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
+) -> Vec<String> {
+    let snapshot = serialize_snapshot(&snapshot_json(nodes, edges));
+    let schema = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json"));
+    let mut violations = match check_texts(&snapshot, schema) {
+        Ok(_) => Vec::new(),
+        Err(message) => message
+            .lines()
+            .skip(1)
+            .map(|line| line.trim_start().to_owned())
+            .collect(),
+    };
+
+    for (index, row) in edges.iter().enumerate() {
+        let source = row
+            .iter()
+            .find(|(key, _)| key == "asserting_source")
+            .and_then(|(_, value)| value.as_deref())
+            .unwrap_or("");
+        if !source.starts_with("https://") {
+            violations.push(format!(
+                "edge {}: asserting_source must be non-empty and start with https://",
+                index + 1
+            ));
+        }
+    }
+    for (index, row) in conflicts.iter().enumerate() {
+        let value = |column| {
+            row.iter()
+                .find(|(key, _)| key == column)
+                .and_then(|(_, value)| value.as_deref())
+        };
+        if value("status") != Some("unresolved") {
+            violations.push(format!(
+                "conflict row {}: status must be exactly 'unresolved'",
+                index + 1
+            ));
+        }
+        for column in ["conflict_id", "subject", "claim_value", "claim_source_url"] {
+            if value(column).is_none() {
+                violations.push(format!(
+                    "conflict row {}: '{column}' must be non-null",
+                    index + 1
+                ));
+            }
+        }
+    }
+    for (index, row) in nodes.iter().enumerate() {
+        for (column, value) in row {
+            if column == "id" || column == "kind" {
+                continue;
+            }
+            let Some(value) = value else { continue };
+            let lower = column.to_ascii_lowercase();
+            if lower.contains("video") || lower.contains("weights") {
+                violations.push(format!(
+                    "node {}: property '{column}' names forbidden video/weights metadata",
+                    index + 1
+                ));
+            }
+            if value.len() > 2000 {
+                violations.push(format!(
+                    "node {}: property '{column}' is {} bytes; the limit is 2000",
+                    index + 1,
+                    value.len()
+                ));
+            }
+        }
+    }
+    violations
+}
+
+fn ensure_valid(
+    place: &str,
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
+) -> Result<(), String> {
+    let violations = validate_bundle_rows(nodes, edges, conflicts);
+    if violations.is_empty() {
+        return Ok(());
+    }
+    let mut message = format!("error: invalid bundle rows in '{place}'\n");
+    for violation in violations {
+        message.push_str(&format!("  {violation}\n"));
+    }
+    Err(message)
+}
+
+fn bundle_path(dir: &str, name: &str) -> PathBuf {
+    Path::new(dir).join(name)
+}
+
+fn manifest(snapshot_id: &str, counts: &[usize; 3]) -> Json {
+    let tables = TABLES
+        .iter()
+        .zip(counts.iter())
+        .map(|(name, count)| {
+            (
+                (*name).to_owned(),
+                obj(vec![("rows", Json::Num(count.to_string()))]),
+            )
+        })
+        .collect();
+    obj(vec![
+        ("format", string_value(FORMAT)),
+        ("format_version", string_value("1")),
+        ("snapshot_id", string_value(snapshot_id)),
+        ("tables", Json::Obj(tables)),
+    ])
+}
+
+pub(crate) fn bundle(
+    parquet_dir: &str,
+    bundle_dir: &str,
+    snapshot_id: &str,
+) -> Result<String, String> {
+    if snapshot_id.is_empty()
+        || !snapshot_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return Err(format!(
+            "error: invalid snapshot id '{snapshot_id}': use only ASCII letters, digits, '.', '_', and '-'"
+        ));
+    }
+    let nodes = read_table(&bundle_path(parquet_dir, TABLES[0]).to_string_lossy())?;
+    let edges = read_table(&bundle_path(parquet_dir, TABLES[1]).to_string_lossy())?;
+    let conflicts = read_table(&bundle_path(parquet_dir, TABLES[2]).to_string_lossy())?;
+    ensure_valid(parquet_dir, &nodes, &edges, &conflicts)?;
+
+    let manifest_path = bundle_path(bundle_dir, "manifest.json");
+    if manifest_path.exists() {
+        return Err(format!(
+            "error: bundle directory '{bundle_dir}' already contains manifest.json"
+        ));
+    }
+    fs::create_dir_all(bundle_dir).map_err(|error| {
+        format!("error: cannot create bundle directory '{bundle_dir}': {error}")
+    })?;
+    for table in TABLES {
+        let source = bundle_path(parquet_dir, table);
+        let destination = bundle_path(bundle_dir, table);
+        fs::copy(&source, &destination).map_err(|error| {
+            format!(
+                "error: cannot copy '{}' to '{}': {error}",
+                source.display(),
+                destination.display()
+            )
+        })?;
+    }
+    let counts = [nodes.len(), edges.len(), conflicts.len()];
+    fs::write(
+        &manifest_path,
+        serialize_snapshot(&manifest(snapshot_id, &counts)),
+    )
+    .map_err(|error| {
+        format!(
+            "error: cannot write manifest '{}': {error}",
+            manifest_path.display()
+        )
+    })?;
+    Ok(format!(
+        "Bundled {snapshot_id}: nodes {}, edges {}, conflicts {} -> {bundle_dir}\n",
+        counts[0], counts[1], counts[2]
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Rows = (Vec<TableRow>, Vec<TableRow>, Vec<TableRow>);
+
+    fn rows(name: &str) -> Rows {
+        let dir = format!("{}/fixtures/bundles/{name}", env!("CARGO_MANIFEST_DIR"));
+        let read = |table| read_table(&format!("{dir}/{table}.parquet")).expect("recorded table");
+        (read("nodes"), read("edges"), read("conflicts"))
+    }
+
+    fn set(row: &mut TableRow, column: &str, value: &str) {
+        row.iter_mut()
+            .find(|(key, _)| key == column)
+            .expect("recorded column")
+            .1 = Some(value.to_owned());
+    }
+
+    fn assert_bad(rows: &Rows, needle: &str) {
+        let violations = validate_bundle_rows(&rows.0, &rows.1, &rows.2);
+        assert!(
+            violations.iter().any(|message| message.contains(needle)),
+            "missing {needle:?} in {violations:?}"
+        );
+    }
+
+    #[test]
+    fn recorded_bundles_are_valid() {
+        for name in ["so101-pinned", "so101-search"] {
+            let rows = rows(name);
+            assert_eq!(
+                validate_bundle_rows(&rows.0, &rows.1, &rows.2),
+                Vec::<String>::new()
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_node_property_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        rows.0[0].push(("mystery".to_owned(), Some("x".to_owned())));
+        assert_bad(&rows, "unknown property 'mystery'");
+    }
+
+    #[test]
+    fn empty_edge_source_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set(&mut rows.1[0], "asserting_source", "");
+        assert_bad(&rows, "asserting_source must be non-empty");
+    }
+
+    #[test]
+    fn non_https_edge_source_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set(
+            &mut rows.1[0],
+            "asserting_source",
+            "http://example.com/claim",
+        );
+        assert_bad(&rows, "start with https://");
+    }
+
+    #[test]
+    fn missing_edge_endpoint_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set(&mut rows.1[0], "to", "missing-node");
+        assert_bad(&rows, "'to' endpoint 'missing-node' not found");
+    }
+
+    #[test]
+    fn resolved_conflict_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set(&mut rows.2[0], "status", "resolved");
+        assert_bad(&rows, "status must be exactly 'unresolved'");
+    }
+
+    #[test]
+    fn video_property_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        rows.0[0].push((
+            "video_url".to_owned(),
+            Some("https://example.com/v".to_owned()),
+        ));
+        assert_bad(&rows, "forbidden video/weights metadata");
+    }
+}

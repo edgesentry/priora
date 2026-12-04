@@ -4,11 +4,13 @@
 //! the in-memory Relate engine, `live` fetches the pinned public sources' metadata
 //! into Parquet tables, `ask` answers the committed Ontographia intents on them,
 //! `live-search` widens that slice per the named committed public search, and
-//! `ask-search` answers the widened questions on the recorded tables.
+//! `ask-search` answers the widened questions. `bundle` packages recorded
+//! tables as a versioned static bundle.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 mod ask;
 mod ask_search;
+mod bundle;
 mod cli;
 mod front_matter;
 mod json;
