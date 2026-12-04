@@ -4,7 +4,7 @@ use crate::ask::{
     compile_intents, load_graph, pinned_robot_id, run_intents, CompiledIntent, LinkRow, ModelRow,
 };
 use crate::ask_search::{conflict_groups, ConflictGroup};
-use crate::bundle::load_bundle;
+use crate::bundle::Bundle;
 use crate::parquet::TableRow;
 
 struct DerivedRows {
@@ -228,9 +228,7 @@ fn render_compare(
     out
 }
 
-pub(crate) fn compare_bundles(old_dir: &str, new_dir: &str) -> Result<String, String> {
-    let old = load_bundle(old_dir)?;
-    let new = load_bundle(new_dir)?;
+pub(crate) fn compare_loaded_bundles(old: &Bundle, new: &Bundle) -> Result<String, String> {
     let intents = compile_intents()?;
     let robot_id = pinned_robot_id(&intents)?;
     let old_rows = derive_rows(&old.nodes, &old.edges, &old.conflicts, &intents)?;
