@@ -574,6 +574,286 @@ fn bundle_and_collect_search_refuse_local_overlay_rows() {
     );
 }
 
+const LATCHBENCH_SOURCE: &str =
+    "https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90";
+
+fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
+    let retrieved = "2026-12-02T12:00:00Z";
+    let model = "gr00t-n1.7-latchbench-finetunes";
+    let evaluation = "latchbench-so101-menagerie-mjcf-pin-eval";
+    let other_evaluation = "latchbench-so101-rj45-insertion";
+    let environment = "robotstudio_so101";
+    let other_environment = "isaaclab-so101";
+    let model_row = vec![
+        ("id".to_owned(), Some(model.to_owned())),
+        ("kind".to_owned(), Some("Model".to_owned())),
+        (
+            "label".to_owned(),
+            Some("GR00T N1.7 fine-tunes v0 and v1 (LatchBench README)".to_owned()),
+        ),
+        ("source_url".to_owned(), Some(LATCHBENCH_SOURCE.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+    ];
+    let other_environment_row = vec![
+        ("id".to_owned(), Some(other_environment.to_owned())),
+        ("kind".to_owned(), Some("SimulationAsset".to_owned())),
+        (
+            "label".to_owned(),
+            Some("isaaclab-so101 12a3ecc (IsaacLab-Arena aa36f19)".to_owned()),
+        ),
+        ("source_url".to_owned(), Some(LATCHBENCH_SOURCE.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        (
+            "format".to_owned(),
+            Some("Isaac Lab environment".to_owned()),
+        ),
+    ];
+    let evaluation_row = vec![
+        ("id".to_owned(), Some(evaluation.to_owned())),
+        ("kind".to_owned(), Some("SimulationEvaluation".to_owned())),
+        (
+            "label".to_owned(),
+            Some(
+                "LatchBench SO-101 evaluation on Menagerie MJCF (recorded public source)"
+                    .to_owned(),
+            ),
+        ),
+        ("source_url".to_owned(), Some(LATCHBENCH_SOURCE.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        (
+            "model_version".to_owned(),
+            Some("GR00T N1.7 v0 and v1 fine-tunes".to_owned()),
+        ),
+        (
+            "environment_version".to_owned(),
+            Some(
+                "mujoco_menagerie robotstudio_so101 3abca2e302625cec9429c49806121ea2855cef81"
+                    .to_owned(),
+            ),
+        ),
+        ("license".to_owned(), Some("Apache-2.0".to_owned())),
+        (
+            "metric".to_owned(),
+            Some("telemetry-vs-oracle gap-closure".to_owned()),
+        ),
+    ];
+    let other_evaluation_row = vec![
+        ("id".to_owned(), Some(other_evaluation.to_owned())),
+        ("kind".to_owned(), Some("SimulationEvaluation".to_owned())),
+        (
+            "label".to_owned(),
+            Some("LatchBench SO-101 RJ45 insertion (Isaac Lab-Arena)".to_owned()),
+        ),
+        ("source_url".to_owned(), Some(LATCHBENCH_SOURCE.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        (
+            "model_version".to_owned(),
+            Some("GR00T N1.7 v0 and v1 fine-tunes".to_owned()),
+        ),
+        (
+            "environment_version".to_owned(),
+            Some(
+                "IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc"
+                    .to_owned(),
+            ),
+        ),
+        ("license".to_owned(), Some("Apache-2.0".to_owned())),
+        (
+            "metric".to_owned(),
+            Some("telemetry-vs-oracle gap-closure".to_owned()),
+        ),
+    ];
+    let evaluated_in = vec![
+        ("from".to_owned(), Some(model.to_owned())),
+        ("to".to_owned(), Some(evaluation.to_owned())),
+        ("relation".to_owned(), Some("evaluated_in".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(LATCHBENCH_SOURCE.to_owned()),
+        ),
+    ];
+    let run_on = vec![
+        ("from".to_owned(), Some(evaluation.to_owned())),
+        ("to".to_owned(), Some(environment.to_owned())),
+        ("relation".to_owned(), Some("run_on".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(LATCHBENCH_SOURCE.to_owned()),
+        ),
+    ];
+    let other_evaluated_in = vec![
+        ("from".to_owned(), Some(model.to_owned())),
+        ("to".to_owned(), Some(other_evaluation.to_owned())),
+        ("relation".to_owned(), Some("evaluated_in".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(LATCHBENCH_SOURCE.to_owned()),
+        ),
+    ];
+    let other_run_on = vec![
+        ("from".to_owned(), Some(other_evaluation.to_owned())),
+        ("to".to_owned(), Some(other_environment.to_owned())),
+        ("relation".to_owned(), Some("run_on".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(LATCHBENCH_SOURCE.to_owned()),
+        ),
+    ];
+    let describes = vec![
+        ("from".to_owned(), Some(other_environment.to_owned())),
+        ("to".to_owned(), Some("SO-101".to_owned())),
+        ("relation".to_owned(), Some("describes".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(LATCHBENCH_SOURCE.to_owned()),
+        ),
+    ];
+    (
+        vec![
+            model_row,
+            evaluation_row,
+            other_environment_row,
+            other_evaluation_row,
+        ],
+        vec![
+            evaluated_in,
+            run_on,
+            other_evaluated_in,
+            other_run_on,
+            describes,
+        ],
+    )
+}
+
+#[test]
+fn preflight_mjcf_pin_on_search_bundle_reports_absent_evaluations_and_hardware() {
+    let bundle = fixture("bundles/so101-search");
+    let overlay = fixture("overlays/so101-mjcf-pin.json");
+    let out = success(priora(&[
+        "preflight",
+        &bundle.display().to_string(),
+        &overlay.display().to_string(),
+    ]));
+    assert!(
+        out.contains("Affected public simulation evaluation links: none\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Public real-hardware validation links in the recorded bundle: none\n"),
+        "{out}"
+    );
+    assert!(
+        !out.contains(LATCHBENCH_SOURCE),
+        "must not invent evaluation rows:\n{out}"
+    );
+}
+
+#[test]
+fn so101_search_e1_omits_evaluation_on_other_environments() {
+    let bundle = fixture("bundles/so101-search-e1");
+    let overlay = fixture("overlays/so101-mjcf-pin.json");
+    let out = success(priora(&[
+        "preflight",
+        &bundle.display().to_string(),
+        &overlay.display().to_string(),
+    ]));
+    assert!(
+        out.contains("latchbench-so101-menagerie-mjcf-pin-eval"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("latchbench-so101-rj45-insertion"),
+        "isaaclab evaluation must stay out of the affected section:\n{out}"
+    );
+}
+
+#[test]
+fn so101_search_e1_preflight_reports_affected_menagerie_evaluation() {
+    let bundle = fixture("bundles/so101-search-e1");
+    let overlay = fixture("overlays/so101-mjcf-pin.json");
+    let expected =
+        fs::read_to_string(fixture("overlays/preflight-e1-expected.txt")).expect("e1 golden");
+    assert_eq!(
+        success(priora(&[
+            "preflight",
+            &bundle.display().to_string(),
+            &overlay.display().to_string(),
+        ])),
+        expected
+    );
+}
+
+#[test]
+fn evaluation_preflight_leaves_bundle_bytes_unchanged_and_runs_offline() {
+    let temp = TempDir::new("e1-read-only");
+    let bundle = temp.copy_bundle("so101-search-e1");
+    let overlay_src = fixture("overlays/so101-mjcf-pin.json");
+    let overlay = temp.path().join("overlay.json");
+    fs::copy(&overlay_src, &overlay).expect("copy overlay");
+    let before_bundle = file_hashes(&bundle);
+    success(priora(&[
+        "preflight",
+        &bundle.display().to_string(),
+        &overlay.display().to_string(),
+    ]));
+    assert_eq!(file_hashes(&bundle), before_bundle);
+}
+
+#[test]
+#[ignore]
+fn write_so101_search_e1_fixture_to_disk() {
+    let out_dir = fixture("bundles/so101-search-e1");
+    let _ = fs::remove_dir_all(&out_dir);
+    fs::create_dir(&out_dir).expect("fixture dir");
+    for table in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        fs::copy(
+            fixture("bundles/so101-search").join(table),
+            out_dir.join(table),
+        )
+        .expect("copy table");
+    }
+    let mut nodes = read_parquet_rows(&out_dir.join("nodes.parquet"));
+    let mut edges = read_parquet_rows(&out_dir.join("edges.parquet"));
+    let (extra_nodes, extra_edges) = menagerie_evaluation_extension();
+    nodes.extend(extra_nodes);
+    edges.extend(extra_edges);
+    write_parquet_rows(&out_dir.join("nodes.parquet"), &nodes);
+    write_parquet_rows(&out_dir.join("edges.parquet"), &edges);
+    fs::write(
+        out_dir.join("manifest.json"),
+        format!(
+            r#"{{
+  "format": "priora-static-bundle",
+  "format_version": "1",
+  "snapshot_id": "so101-search-e1",
+  "tables": {{
+    "nodes.parquet": {{
+      "rows": {nodes}
+    }},
+    "edges.parquet": {{
+      "rows": {edges}
+    }},
+    "conflicts.parquet": {{
+      "rows": 4
+    }}
+  }}
+}}
+"#,
+            nodes = nodes.len(),
+            edges = edges.len()
+        ),
+    )
+    .expect("manifest");
+
+    let overlay = fixture("overlays/so101-mjcf-pin.json");
+    let golden = success(priora(&[
+        "preflight",
+        &out_dir.display().to_string(),
+        &overlay.display().to_string(),
+    ]));
+    fs::write(fixture("overlays/preflight-e1-expected.txt"), golden).expect("golden");
+}
+
 #[test]
 fn emit_refuses_local_overlay_rows() {
     let temp = TempDir::new("emit-refuse-overlay");
