@@ -338,22 +338,54 @@ fn expected_rows(doc: &Json, table: &str, path: &str) -> Result<usize, String> {
 }
 
 fn read_checked_table(
-    dir: &str,
     table: &str,
     manifest: &Json,
-    manifest_path: &str,
+    manifest_label: &str,
+    read_one: &mut impl FnMut(&str) -> Result<(String, Vec<TableRow>), String>,
 ) -> Result<Vec<TableRow>, String> {
-    let expected = expected_rows(manifest, table, manifest_path)?;
-    let path = bundle_path(dir, table);
-    let rows = read_table(&path.to_string_lossy())?;
+    let expected = expected_rows(manifest, table, manifest_label)?;
+    let (label, rows) = read_one(table)?;
     if rows.len() != expected {
         return Err(format!(
-            "error: table '{}' row count mismatch: manifest rows {expected}, parquet rows {}",
-            path.display(),
+            "error: table '{label}' row count mismatch: manifest rows {expected}, parquet rows {}",
             rows.len()
         ));
     }
     Ok(rows)
+}
+
+pub(crate) fn load_bundle_with(
+    place: &str,
+    manifest_label: &str,
+    manifest_raw: &str,
+    mut read_one: impl FnMut(&str) -> Result<(String, Vec<TableRow>), String>,
+) -> Result<Bundle, String> {
+    let doc = Parser::new(manifest_raw)
+        .parse()
+        .map_err(|error| format!("error: invalid manifest '{manifest_label}': {error}"))?;
+    let format = manifest_text(&doc, "format", manifest_label)?;
+    if format != FORMAT {
+        return Err(format!(
+            "error: manifest '{manifest_label}' has format '{format}', expected '{FORMAT}'"
+        ));
+    }
+    let version = manifest_text(&doc, "format_version", manifest_label)?;
+    if version != "1" {
+        return Err(format!(
+            "error: manifest '{manifest_label}' has format_version '{version}', expected '1'"
+        ));
+    }
+    let snapshot_id = manifest_text(&doc, "snapshot_id", manifest_label)?.to_owned();
+    let nodes = read_checked_table(TABLES[0], &doc, manifest_label, &mut read_one)?;
+    let edges = read_checked_table(TABLES[1], &doc, manifest_label, &mut read_one)?;
+    let conflicts = read_checked_table(TABLES[2], &doc, manifest_label, &mut read_one)?;
+    ensure_valid(place, &nodes, &edges, &conflicts)?;
+    Ok(Bundle {
+        snapshot_id,
+        nodes,
+        edges,
+        conflicts,
+    })
 }
 
 pub(crate) fn load_bundle(dir: &str) -> Result<Bundle, String> {
@@ -361,31 +393,11 @@ pub(crate) fn load_bundle(dir: &str) -> Result<Bundle, String> {
     let path_text = path.display().to_string();
     let raw = fs::read_to_string(&path)
         .map_err(|error| format!("error: cannot read manifest '{path_text}': {error}"))?;
-    let doc = Parser::new(&raw)
-        .parse()
-        .map_err(|error| format!("error: invalid manifest '{path_text}': {error}"))?;
-    let format = manifest_text(&doc, "format", &path_text)?;
-    if format != FORMAT {
-        return Err(format!(
-            "error: manifest '{path_text}' has format '{format}', expected '{FORMAT}'"
-        ));
-    }
-    let version = manifest_text(&doc, "format_version", &path_text)?;
-    if version != "1" {
-        return Err(format!(
-            "error: manifest '{path_text}' has format_version '{version}', expected '1'"
-        ));
-    }
-    let snapshot_id = manifest_text(&doc, "snapshot_id", &path_text)?.to_owned();
-    let nodes = read_checked_table(dir, TABLES[0], &doc, &path_text)?;
-    let edges = read_checked_table(dir, TABLES[1], &doc, &path_text)?;
-    let conflicts = read_checked_table(dir, TABLES[2], &doc, &path_text)?;
-    ensure_valid(dir, &nodes, &edges, &conflicts)?;
-    Ok(Bundle {
-        snapshot_id,
-        nodes,
-        edges,
-        conflicts,
+    load_bundle_with(dir, &path_text, &raw, |table| {
+        let table_path = bundle_path(dir, table);
+        let label = table_path.display().to_string();
+        let rows = read_table(&label)?;
+        Ok((label, rows))
     })
 }
 
@@ -423,6 +435,7 @@ mod tests {
             "so101-search",
             "latchbench-so101",
             "so101-evaluation-sources",
+            "so101-hardware-validations",
         ] {
             let rows = rows(name);
             assert_eq!(

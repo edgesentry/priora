@@ -1,0 +1,6 @@
+{
+  "query": "CYPHER 25\nMATCH (absence:RealHardwareValidationAbsence)-[link:documents_absence_for]->(robot:Robot)\nFILTER robot.id = $param_0\nRETURN absence.id AS id, absence.label AS label, absence.statement AS statement, absence.checked_source_count AS checked_source_count, link.asserting_source AS source\nORDER BY absence.id ASC",
+  "params": {
+    "param_0": "SO-101"
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "start": {
+    "class": "Model",
+    "alias": "model"
+  },
+  "traverse": [
+    {
+      "relationship": "validated_in",
+      "direction": "out",
+      "alias": "link",
+      "to": {
+        "class": "RealHardwareValidation",
+        "alias": "validation"
+      }
+    },
+    {
+      "relationship": "performed_on",
+      "direction": "out",
+      "to": {
+        "class": "Robot",
+        "alias": "robot"
+      }
+    }
+  ],
+  "filter": [
+    {
+      "alias": "robot",
+      "property": "id",
+      "op": "eq",
+      "value": "SO-101"
+    }
+  ],
+  "return": [
+    {
+      "alias": "model",
+      "property": "id",
+      "as_name": "model"
+    },
+    {
+      "alias": "model",
+      "property": "label",
+      "as_name": "model_label"
+    },
+    {
+      "alias": "validation",
+      "property": "id",
+      "as_name": "validation"
+    },
+    {
+      "alias": "validation",
+      "property": "model_version",
+      "as_name": "model_version"
+    },
+    {
+      "alias": "validation",
+      "property": "hardware_version",
+      "as_name": "hardware_version"
+    },
+    {
+      "alias": "validation",
+      "property": "license",
+      "as_name": "license"
+    },
+    {
+      "alias": "validation",
+      "property": "seed",
+      "as_name": "seed"
+    },
+    {
+      "alias": "validation",
+      "property": "metric",
+      "as_name": "metric"
+    },
+    {
+      "alias": "validation",
+      "property": "score",
+      "as_name": "score"
+    },
+    {
+      "alias": "link",
+      "property": "asserting_source",
+      "as_name": "source"
+    }
+  ],
+  "order_by": {
+    "alias": "model",
+    "descending": false
+  }
+}

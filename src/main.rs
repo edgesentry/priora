@@ -7,8 +7,9 @@
 //! `ask-search` answers the widened questions. `bundle` packages the tables,
 //! `compare` diffs two static bundles on Relate, `collect-search` emits a scheduled static bundle,
 //! and `preflight` joins a bundle with a local overlay.
-//! `collect-latchbench` and `collect-evaluations` record opened evaluation tables
-//! and `ask-evaluations` answers their committed intents from a static bundle.
+//! `collect-latchbench`, `collect-evaluations`, and `collect-hardware-validations`
+//! record opened evaluation or validation tables; `ask-evaluations` and
+//! `ask-hardware-validations` answer their committed intents from a static bundle.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 fn main() {

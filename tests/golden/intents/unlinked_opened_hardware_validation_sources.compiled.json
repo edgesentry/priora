@@ -1,0 +1,4 @@
+{
+  "query": "CYPHER 25\nMATCH (source:OpenedHardwareValidationSource)\nRETURN source.id AS id, source.label AS label, source.source_url AS source_url, source.missing_required_field AS missing_required_field, source.seed AS seed, source.score AS score\nORDER BY source.id ASC",
+  "params": {}
+}
