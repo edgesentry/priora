@@ -112,7 +112,9 @@
       "properties": {
         "id": "string",
         "subject": "string",
-        "status": "string"
+        "status": "string",
+        "claim_value": "string",
+        "claim_source_url": "iri"
       },
       "unique_properties": []
     }

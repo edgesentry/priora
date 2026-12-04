@@ -50,14 +50,6 @@ fn rows_to_json(columns: &[String], rows: &[Vec<Value>]) -> String {
                     .get(index)
                     .map(relate_value_to_json)
                     .unwrap_or(serde_json::Value::Null);
-                if column == "source" {
-                    if let serde_json::Value::String(ref url) = cell {
-                        object.insert(
-                            "asserting_source".to_owned(),
-                            serde_json::Value::String(url.clone()),
-                        );
-                    }
-                }
                 object.insert(column.clone(), cell);
             }
             serde_json::Value::Object(object)

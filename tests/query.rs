@@ -75,18 +75,10 @@ fn query_rows(parquet_dir: &str, intent: &str) -> Vec<Value> {
         .to_vec()
 }
 
-fn asserting_source(row: &Value) -> &str {
-    let asserting = row
-        .get("asserting_source")
+fn relationship_source(row: &Value) -> &str {
+    row.get("source")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("row must carry asserting_source key: {row}"));
-    if let Some(source) = row.get("source").and_then(Value::as_str) {
-        assert_eq!(
-            asserting, source,
-            "asserting_source must equal source when both are present: {row}"
-        );
-    }
-    asserting
+        .unwrap_or_else(|| panic!("row must carry source from as_name: {row}"))
 }
 
 fn json_text(row: &Value, key: &str) -> String {
@@ -214,7 +206,7 @@ fn evaluation_facts_from_query(rows: &[Value]) -> Vec<EvaluationFact> {
             evaluation: json_text(row, "evaluation"),
             environment: json_text(row, "environment"),
             metric: json_text(row, "metric"),
-            asserting_source: asserting_source(row).to_owned(),
+            asserting_source: relationship_source(row).to_owned(),
         })
         .collect();
     facts.sort();
@@ -326,7 +318,7 @@ fn hardware_linked_facts_from_query(rows: &[Value]) -> Vec<HardwareLinkedFact> {
             model: json_text(row, "model"),
             validation: json_text(row, "validation"),
             metric: json_text(row, "metric"),
-            asserting_source: asserting_source(row).to_owned(),
+            asserting_source: relationship_source(row).to_owned(),
         })
         .collect();
     facts.sort();
@@ -475,7 +467,7 @@ fn linked_rows_from_query(rows: &[Value], relation: &str) -> BTreeSet<(String, S
     rows.iter()
         .map(|row| {
             let id = row["id"].as_str().expect("id").to_owned();
-            let source = asserting_source(row).to_owned();
+            let source = relationship_source(row).to_owned();
             (relation.to_owned(), id, source)
         })
         .collect()
@@ -567,18 +559,16 @@ fn query_datasets_using_robot_matches_ask_on_live_fixture() {
     assert_eq!(
         linked_rows_from_query(&rows, "uses"),
         expected,
-        "query must return the same uses rows and asserting_source values as ask"
+        "query must return the same uses rows and source values as ask"
     );
     for row in &rows {
         assert!(
-            row.get("asserting_source")
-                .and_then(Value::as_str)
-                .is_some(),
-            "each row must include asserting_source JSON key: {row}"
+            !relationship_source(row).is_empty(),
+            "source (asserting_source as_name) must not be empty: {row}"
         );
         assert!(
-            !asserting_source(row).is_empty(),
-            "asserting_source must not be empty"
+            row.get("asserting_source").is_none(),
+            "query must not add asserting_source alongside source: {row}"
         );
     }
 }
@@ -609,7 +599,7 @@ fn query_models_derived_from_robot_datasets_matches_ask_on_live_fixture() {
             (
                 row["id"].as_str().unwrap().to_owned(),
                 row["dataset"].as_str().unwrap().to_owned(),
-                asserting_source(row).to_owned(),
+                relationship_source(row).to_owned(),
             )
         })
         .collect();
@@ -687,6 +677,50 @@ fn query_unlinked_sim_assets_regression_guard_matches_ask_search_on_live_search_
         expected.is_empty(),
         "this fixture intentionally has no unlinked simulation assets; non-empty coverage needs another recording"
     );
+}
+
+#[test]
+fn query_returns_conflict_claim_value_and_source_url() {
+    let dir = fixture_dir("live-search");
+    let body = r#"{
+  "start": { "class": "Conflict", "alias": "conflict" },
+  "traverse": [{
+    "relationship": "disputes_dataset",
+    "direction": "out",
+    "to": { "class": "Dataset", "alias": "dataset" }
+  }],
+  "filter": [
+    { "alias": "conflict", "property": "status", "op": "eq", "value": "unresolved" },
+    { "alias": "conflict", "property": "id", "op": "eq", "value": "dataset-robot-type" }
+  ],
+  "return": [
+    { "alias": "conflict", "property": "claim_value", "as_name": "claim_value" },
+    { "alias": "conflict", "property": "claim_source_url", "as_name": "claim_source_url" },
+    { "alias": "dataset", "property": "id", "as_name": "dataset_id" }
+  ]
+}"#;
+    let intent = TempIntent::write("conflict-claims", body);
+    let rows = query_rows(&dir, intent.0.to_str().unwrap());
+    assert!(
+        rows.len() >= 2,
+        "dataset-robot-type has two claims; expected at least two rows: {rows:?}"
+    );
+    for row in &rows {
+        assert!(
+            row.get("claim_value")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .is_some(),
+            "each row must include claim_value: {row}"
+        );
+        assert!(
+            row.get("claim_source_url")
+                .and_then(Value::as_str)
+                .map(|url| url.starts_with("https://"))
+                .unwrap_or(false),
+            "each row must include claim_source_url: {row}"
+        );
+    }
 }
 
 #[test]
@@ -837,7 +871,7 @@ fn query_real_hardware_validation_absence_matches_ask_hardware_on_bundle() {
     let (ask_id, ask_statement, ask_source) = hardware_absence_from_ask(&ask);
     assert_eq!(row["id"].as_str().unwrap(), ask_id);
     assert_eq!(row["statement"].as_str().unwrap(), ask_statement);
-    assert_eq!(asserting_source(row), ask_source);
+    assert_eq!(relationship_source(row), ask_source);
     let checked = row["checked_source_count"]
         .as_str()
         .map(str::to_owned)

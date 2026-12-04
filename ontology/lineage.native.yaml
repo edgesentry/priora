@@ -311,3 +311,9 @@ properties:
   - name: status
     owner_class: Conflict
     datatype: string
+  - name: claim_value
+    owner_class: Conflict
+    datatype: string
+  - name: claim_source_url
+    owner_class: Conflict
+    datatype: iri

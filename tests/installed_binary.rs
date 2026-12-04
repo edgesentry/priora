@@ -6,6 +6,11 @@ use std::process::{Command, Output};
 
 const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
 
+fn golden(path: &str) -> String {
+    fs::read_to_string(Path::new(MANIFEST).join(path))
+        .unwrap_or_else(|error| panic!("read golden '{path}': {error}"))
+}
+
 fn priora_in(cwd: &Path, bin: &Path, args: &[&str]) -> Output {
     Command::new(bin)
         .current_dir(cwd)
@@ -88,10 +93,7 @@ fn copied_binary_runs_schema_and_query_outside_the_repository() {
     fs::copy(&intent_src, &intent).expect("copy intent");
 
     let schema_out = success(priora_in(tree.path(), &bin, &["schema"]));
-    let expected_schema = format!(
-        "{}\n",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/schema.json"))
-    );
+    let expected_schema = golden("tests/golden/schema/committed.json");
     assert_eq!(schema_out, expected_schema);
 
     let query_out = success(priora_in(
@@ -108,7 +110,7 @@ fn copied_binary_runs_schema_and_query_outside_the_repository() {
         "query must print a JSON array:\n{query_out}"
     );
     assert!(
-        query_out.contains("asserting_source"),
-        "query rows must carry asserting_source:\n{query_out}"
+        query_out.contains("\"source\""),
+        "query rows must carry relationship source under as_name:\n{query_out}"
     );
 }

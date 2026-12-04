@@ -312,79 +312,88 @@ pub(crate) fn load_conflicts(
 ) -> Result<Vec<ConflictGroup>, String> {
     let groups = conflict_groups(rows)?;
     for group in &groups {
-        let props = BTreeMap::from([
-            ("id".to_owned(), Value::String(group.id.as_str().into())),
-            (
-                "subject".to_owned(),
-                Value::String(group.subject.as_str().into()),
-            ),
-            (
-                "status".to_owned(),
-                Value::String(group.status.as_str().into()),
-            ),
-        ]);
-        let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
-        conn.query_with_params("CREATE (n:Conflict $props)", params)
-            .map_err(|error| {
+        let disputed = disputed_node(nodes, group);
+        let dispute_edge = disputed.and_then(|(node, kind)| {
+            let label = column(node, "label").unwrap_or("");
+            let source_url = column(node, "source_url").unwrap_or("");
+            let relationship = match kind {
+                "SimulationAsset" => Some("disputes_asset"),
+                "Dataset" if names_so101(source_url, label) => Some("disputes_dataset"),
+                _ => None,
+            }?;
+            let source = group
+                .claims
+                .iter()
+                .rev()
+                .find(|(_, claim)| Some(claim.as_str()) != column(node, "source_url"))
+                .map(|(_, claim)| claim.clone())
+                .or_else(|| group.claims.last().map(|(_, claim)| claim.clone()))?;
+            Some((
+                kind.to_owned(),
+                relationship.to_owned(),
+                column(node, "id").unwrap_or("").to_owned(),
+                source,
+            ))
+        });
+
+        for (claim_value, claim_source) in &group.claims {
+            let props = BTreeMap::from([
+                ("id".to_owned(), Value::String(group.id.as_str().into())),
+                (
+                    "subject".to_owned(),
+                    Value::String(group.subject.as_str().into()),
+                ),
+                (
+                    "status".to_owned(),
+                    Value::String(group.status.as_str().into()),
+                ),
+                (
+                    "claim_value".to_owned(),
+                    Value::String(claim_value.as_str().into()),
+                ),
+                (
+                    "claim_source_url".to_owned(),
+                    Value::String(claim_source.as_str().into()),
+                ),
+            ]);
+            let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
+            conn.query_with_params("CREATE (n:Conflict $props)", params)
+                .map_err(|error| {
+                    format!(
+                        "error: cannot load conflict '{}' into the graph: {error}",
+                        group.id
+                    )
+                })?;
+
+            let Some((kind, relationship, node_id, edge_source)) = dispute_edge.as_ref() else {
+                continue;
+            };
+            let query = format!(
+                "MATCH (c:Conflict {{id: $cid, subject: $subj, claim_source_url: $claim_src}}), \
+                 (n:{} {{id: $node}}) CREATE (c)-[:{} {{asserting_source: $src}}]->(n)",
+                cypher_ident(kind),
+                cypher_ident(relationship)
+            );
+            let params = BTreeMap::from([
+                ("cid".to_owned(), Value::String(group.id.as_str().into())),
+                (
+                    "subj".to_owned(),
+                    Value::String(group.subject.as_str().into()),
+                ),
+                (
+                    "claim_src".to_owned(),
+                    Value::String(claim_source.as_str().into()),
+                ),
+                ("node".to_owned(), Value::String(node_id.as_str().into())),
+                ("src".to_owned(), Value::String(edge_source.as_str().into())),
+            ]);
+            conn.query_with_params(&query, params).map_err(|error| {
                 format!(
-                    "error: cannot load conflict '{}' into the graph: {error}",
+                    "error: cannot load the dispute of conflict '{}' into the graph: {error}",
                     group.id
                 )
             })?;
-
-        let Some((node, kind)) = disputed_node(nodes, group) else {
-            continue;
-        };
-        // The dispute edge follows the rule that admitted the disputed
-        // node: a SimulationAsset entered the graph only because its
-        // README named SO-101 — evidence no Parquet table carries, and a
-        // spelling its own URL and label need not repeat — so a conflict
-        // group identifying one always gets the edge; a Dataset is
-        // reached through its own name, which must name SO-101 in either
-        // spelling, the same rule the conflict recording itself uses.
-        let label = column(node, "label").unwrap_or("");
-        let source_url = column(node, "source_url").unwrap_or("");
-        let relationship = match kind {
-            "SimulationAsset" => "disputes_asset",
-            "Dataset" if names_so101(source_url, label) => "disputes_dataset",
-            _ => continue,
-        };
-        // The URL of the claim that disagrees: the last claim whose
-        // source_url is not the disputed node's own source_url — the
-        // robot_type claim of a dataset-robot-type conflict — or the last
-        // claim's URL when every claim shares the node's source_url.
-        let source = group
-            .claims
-            .iter()
-            .rev()
-            .find(|(_, claim)| Some(claim.as_str()) != column(node, "source_url"))
-            .map(|(_, claim)| claim.clone())
-            .or_else(|| group.claims.last().map(|(_, claim)| claim.clone()));
-        let Some(source) = source else {
-            continue;
-        };
-        let id = column(node, "id").unwrap_or("");
-        let query = format!(
-            "MATCH (c:Conflict {{id: $cid, subject: $subj}}), (n:{} {{id: $node}}) \
-             CREATE (c)-[:{} {{asserting_source: $src}}]->(n)",
-            cypher_ident(kind),
-            cypher_ident(relationship)
-        );
-        let params = BTreeMap::from([
-            ("cid".to_owned(), Value::String(group.id.as_str().into())),
-            (
-                "subj".to_owned(),
-                Value::String(group.subject.as_str().into()),
-            ),
-            ("node".to_owned(), Value::String(id.into())),
-            ("src".to_owned(), Value::String(source.as_str().into())),
-        ]);
-        conn.query_with_params(&query, params).map_err(|error| {
-            format!(
-                "error: cannot load the dispute of conflict '{}' into the graph: {error}",
-                group.id
-            )
-        })?;
+        }
     }
     Ok(groups)
 }
@@ -422,6 +431,7 @@ fn render_unlinked(
         }
     }
     rows.sort_by(|a, b| (&a.0, &a.2, &a.3).cmp(&(&b.0, &b.2, &b.3)));
+    rows.dedup();
     if rows.is_empty() {
         return Ok(format!("Unlinked but named {robot_id}: none\n"));
     }
