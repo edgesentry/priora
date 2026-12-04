@@ -6,8 +6,8 @@
 //! `live-search` widens that slice per the named committed public search, and
 //! `ask-search` answers the widened questions. `bundle` packages the tables and
 //! `compare` diffs two static bundles on Relate, and `preflight` joins a bundle with a local overlay.
-//! `collect-latchbench` records the pinned LatchBench evaluation tables and
-//! `ask-evaluations` answers their committed intent from a static bundle.
+//! `collect-latchbench` and `collect-evaluations` record opened evaluation tables
+//! and `ask-evaluations` answers their committed intents from a static bundle.
 //! The binary name `priora` is provisional: the product name is undecided.
 
 mod ask;

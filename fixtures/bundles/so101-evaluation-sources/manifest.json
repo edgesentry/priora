@@ -1,0 +1,16 @@
+{
+  "format": "priora-static-bundle",
+  "format_version": "1",
+  "snapshot_id": "so101-evaluation-sources",
+  "tables": {
+    "nodes.parquet": {
+      "rows": 11
+    },
+    "edges.parquet": {
+      "rows": 3
+    },
+    "conflicts.parquet": {
+      "rows": 0
+    }
+  }
+}

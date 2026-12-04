@@ -333,7 +333,12 @@ mod tests {
 
     #[test]
     fn recorded_bundles_are_valid() {
-        for name in ["so101-pinned", "so101-search"] {
+        for name in [
+            "so101-pinned",
+            "so101-search",
+            "latchbench-so101",
+            "so101-evaluation-sources",
+        ] {
             let rows = rows(name);
             assert_eq!(
                 validate_bundle_rows(&rows.0, &rows.1, &rows.2),

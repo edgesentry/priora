@@ -1,0 +1,43 @@
+{
+  "start": {
+    "class": "OpenedEvaluationSource",
+    "alias": "source"
+  },
+  "return": [
+    {
+      "alias": "source",
+      "property": "id",
+      "as_name": "id"
+    },
+    {
+      "alias": "source",
+      "property": "label",
+      "as_name": "label"
+    },
+    {
+      "alias": "source",
+      "property": "source_url",
+      "as_name": "source_url"
+    },
+    {
+      "alias": "source",
+      "property": "missing_required_field",
+      "as_name": "missing_required_field"
+    },
+    {
+      "alias": "source",
+      "property": "seed",
+      "as_name": "seed"
+    },
+    {
+      "alias": "source",
+      "property": "score",
+      "as_name": "score"
+    }
+  ],
+  "order_by": {
+    "alias": "source",
+    "property": "id",
+    "descending": false
+  }
+}
