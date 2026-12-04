@@ -577,6 +577,190 @@ fn bundle_and_collect_search_refuse_local_overlay_rows() {
 const LATCHBENCH_SOURCE: &str =
     "https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90";
 
+const HARDWARE_SOURCE: &str = "https://so101-bench.github.io/leaderboard/";
+const AFFECTED_HW_MODEL: &str = "DozenDucc/smolvla3";
+const AFFECTED_HW_VALIDATION: &str = "preflight-dozenducc-real-hardware-validation";
+const UNRELATED_HW_MODEL: &str = "gr00t-n1.7-latchbench-finetunes";
+const UNRELATED_HW_VALIDATION: &str = "preflight-gr00t-real-hardware-validation";
+
+fn hardware_validation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
+    let retrieved = "2026-12-02T09:50:16Z";
+    let affected_validation_row = vec![
+        (
+            "id".to_owned(),
+            Some(AFFECTED_HW_VALIDATION.to_owned()),
+        ),
+        (
+            "kind".to_owned(),
+            Some("RealHardwareValidation".to_owned()),
+        ),
+        (
+            "label".to_owned(),
+            Some(
+                "real-hardware pick-and-place validation on SO-101 follower arm (recorded public source)"
+                    .to_owned(),
+            ),
+        ),
+        ("source_url".to_owned(), Some(HARDWARE_SOURCE.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        (
+            "model_version".to_owned(),
+            Some("act-so101-v3 checkpoint".to_owned()),
+        ),
+        (
+            "hardware_version".to_owned(),
+            Some("SO-101 follower arm hardware revision 2.1".to_owned()),
+        ),
+        ("license".to_owned(), Some("Apache-2.0".to_owned())),
+    ];
+    let unrelated_model_row = vec![
+        ("id".to_owned(), Some(UNRELATED_HW_MODEL.to_owned())),
+        ("kind".to_owned(), Some("Model".to_owned())),
+        (
+            "label".to_owned(),
+            Some("GR00T N1.7 fine-tunes (unrelated to preflight pin)".to_owned()),
+        ),
+        ("source_url".to_owned(), Some(HARDWARE_SOURCE.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+    ];
+    let unrelated_validation_row = vec![
+        ("id".to_owned(), Some(UNRELATED_HW_VALIDATION.to_owned())),
+        ("kind".to_owned(), Some("RealHardwareValidation".to_owned())),
+        (
+            "label".to_owned(),
+            Some("Unrelated hardware validation row".to_owned()),
+        ),
+        ("source_url".to_owned(), Some(HARDWARE_SOURCE.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        ("model_version".to_owned(), Some("GR00T N1.7 v0".to_owned())),
+        (
+            "hardware_version".to_owned(),
+            Some("SO-101 follower arm hardware revision 9.9".to_owned()),
+        ),
+    ];
+    let affected_in = vec![
+        ("from".to_owned(), Some(AFFECTED_HW_MODEL.to_owned())),
+        ("to".to_owned(), Some(AFFECTED_HW_VALIDATION.to_owned())),
+        ("relation".to_owned(), Some("validated_in".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(HARDWARE_SOURCE.to_owned()),
+        ),
+    ];
+    let unrelated_in = vec![
+        ("from".to_owned(), Some(UNRELATED_HW_MODEL.to_owned())),
+        ("to".to_owned(), Some(UNRELATED_HW_VALIDATION.to_owned())),
+        ("relation".to_owned(), Some("validated_in".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(HARDWARE_SOURCE.to_owned()),
+        ),
+    ];
+    let performed_on = vec![
+        ("from".to_owned(), Some(AFFECTED_HW_VALIDATION.to_owned())),
+        ("to".to_owned(), Some("SO-101".to_owned())),
+        ("relation".to_owned(), Some("performed_on".to_owned())),
+        (
+            "asserting_source".to_owned(),
+            Some(HARDWARE_SOURCE.to_owned()),
+        ),
+    ];
+    (
+        vec![
+            affected_validation_row,
+            unrelated_model_row,
+            unrelated_validation_row,
+        ],
+        vec![affected_in, unrelated_in, performed_on],
+    )
+}
+
+fn write_so101_search_e1_bundle(dest: &Path) {
+    fs::create_dir_all(dest).expect("fixture dir");
+    for table in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        fs::copy(
+            fixture("bundles/so101-search").join(table),
+            dest.join(table),
+        )
+        .expect("copy table");
+    }
+    let mut nodes = read_parquet_rows(&dest.join("nodes.parquet"));
+    let mut edges = read_parquet_rows(&dest.join("edges.parquet"));
+    let (extra_nodes, extra_edges) = menagerie_evaluation_extension();
+    nodes.extend(extra_nodes);
+    edges.extend(extra_edges);
+    write_parquet_rows(&dest.join("nodes.parquet"), &nodes);
+    write_parquet_rows(&dest.join("edges.parquet"), &edges);
+    fs::write(
+        dest.join("manifest.json"),
+        format!(
+            r#"{{
+  "format": "priora-static-bundle",
+  "format_version": "1",
+  "snapshot_id": "so101-search-e1",
+  "tables": {{
+    "nodes.parquet": {{
+      "rows": {nodes}
+    }},
+    "edges.parquet": {{
+      "rows": {edges}
+    }},
+    "conflicts.parquet": {{
+      "rows": 4
+    }}
+  }}
+}}
+"#,
+            nodes = nodes.len(),
+            edges = edges.len()
+        ),
+    )
+    .expect("manifest");
+}
+
+fn write_so101_search_hardware_preflight_bundle(dest: &Path) {
+    fs::create_dir_all(dest).expect("fixture dir");
+    for table in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        fs::copy(
+            fixture("bundles/so101-search").join(table),
+            dest.join(table),
+        )
+        .expect("copy table");
+    }
+    let mut nodes = read_parquet_rows(&dest.join("nodes.parquet"));
+    let mut edges = read_parquet_rows(&dest.join("edges.parquet"));
+    let (extra_nodes, extra_edges) = hardware_validation_extension();
+    nodes.extend(extra_nodes);
+    edges.extend(extra_edges);
+    write_parquet_rows(&dest.join("nodes.parquet"), &nodes);
+    write_parquet_rows(&dest.join("edges.parquet"), &edges);
+    fs::write(
+        dest.join("manifest.json"),
+        format!(
+            r#"{{
+  "format": "priora-static-bundle",
+  "format_version": "1",
+  "snapshot_id": "so101-search-hardware-preflight",
+  "tables": {{
+    "nodes.parquet": {{
+      "rows": {nodes}
+    }},
+    "edges.parquet": {{
+      "rows": {edges}
+    }},
+    "conflicts.parquet": {{
+      "rows": 4
+    }}
+  }}
+}}
+"#,
+            nodes = nodes.len(),
+            edges = edges.len()
+        ),
+    )
+    .expect("manifest");
+}
+
 fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
     let retrieved = "2026-12-02T12:00:00Z";
     let model = "gr00t-n1.7-latchbench-finetunes";
@@ -726,6 +910,35 @@ fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
 }
 
 #[test]
+fn preflight_lists_affected_real_hardware_validation_links() {
+    let bundle = fixture("bundles/so101-search-hardware-preflight");
+    let overlay = fixture("overlays/so101-mjcf-pin.json");
+    let out = success(priora(&[
+        "preflight",
+        &bundle.display().to_string(),
+        &overlay.display().to_string(),
+    ]));
+    assert!(
+        out.contains("Affected public real-hardware validation links:\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!(
+            "  {AFFECTED_HW_MODEL}\n    validation: {AFFECTED_HW_VALIDATION}\n    asserting_source: {HARDWARE_SOURCE}\n"
+        )),
+        "{out}"
+    );
+    assert!(
+        !out.contains(UNRELATED_HW_VALIDATION),
+        "unrelated hardware validation must stay out of the affected section:\n{out}"
+    );
+    assert!(
+        !out.contains("Public real-hardware validation links in the recorded bundle: none\n"),
+        "{out}"
+    );
+}
+
+#[test]
 fn preflight_mjcf_pin_on_search_bundle_reports_absent_evaluations_and_hardware() {
     let bundle = fixture("bundles/so101-search");
     let overlay = fixture("overlays/so101-mjcf-pin.json");
@@ -801,57 +1014,52 @@ fn evaluation_preflight_leaves_bundle_bytes_unchanged_and_runs_offline() {
 
 #[test]
 #[ignore]
-fn write_so101_search_e1_fixture_to_disk() {
-    let out_dir = fixture("bundles/so101-search-e1");
+fn write_so101_search_hardware_preflight_fixture_to_disk() {
+    let out_dir = fixture("bundles/so101-search-hardware-preflight");
     let _ = fs::remove_dir_all(&out_dir);
-    fs::create_dir(&out_dir).expect("fixture dir");
-    for table in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
-        fs::copy(
-            fixture("bundles/so101-search").join(table),
-            out_dir.join(table),
-        )
-        .expect("copy table");
-    }
-    let mut nodes = read_parquet_rows(&out_dir.join("nodes.parquet"));
-    let mut edges = read_parquet_rows(&out_dir.join("edges.parquet"));
-    let (extra_nodes, extra_edges) = menagerie_evaluation_extension();
-    nodes.extend(extra_nodes);
-    edges.extend(extra_edges);
-    write_parquet_rows(&out_dir.join("nodes.parquet"), &nodes);
-    write_parquet_rows(&out_dir.join("edges.parquet"), &edges);
-    fs::write(
-        out_dir.join("manifest.json"),
-        format!(
-            r#"{{
-  "format": "priora-static-bundle",
-  "format_version": "1",
-  "snapshot_id": "so101-search-e1",
-  "tables": {{
-    "nodes.parquet": {{
-      "rows": {nodes}
-    }},
-    "edges.parquet": {{
-      "rows": {edges}
-    }},
-    "conflicts.parquet": {{
-      "rows": 4
-    }}
-  }}
-}}
-"#,
-            nodes = nodes.len(),
-            edges = edges.len()
-        ),
-    )
-    .expect("manifest");
+    write_so101_search_hardware_preflight_bundle(&out_dir);
+}
 
-    let overlay = fixture("overlays/so101-mjcf-pin.json");
-    let golden = success(priora(&[
-        "preflight",
-        &out_dir.display().to_string(),
-        &overlay.display().to_string(),
-    ]));
-    fs::write(fixture("overlays/preflight-e1-expected.txt"), golden).expect("golden");
+#[test]
+fn committed_so101_search_e1_fixture_matches_regenerated_tables() {
+    let temp = TempDir::new("e1-fixture-parity");
+    let generated = temp.path().join("so101-search-e1");
+    write_so101_search_e1_bundle(&generated);
+    for name in [
+        "nodes.parquet",
+        "edges.parquet",
+        "conflicts.parquet",
+        "manifest.json",
+    ] {
+        let committed = fixture("bundles/so101-search-e1").join(name);
+        let built = generated.join(name);
+        assert_eq!(
+            fs::read(&committed).expect("committed bytes"),
+            fs::read(&built).expect("regenerated bytes"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn committed_so101_search_hardware_preflight_fixture_matches_regenerated_tables() {
+    let temp = TempDir::new("hardware-fixture-parity");
+    let generated = temp.path().join("so101-search-hardware-preflight");
+    write_so101_search_hardware_preflight_bundle(&generated);
+    for name in [
+        "nodes.parquet",
+        "edges.parquet",
+        "conflicts.parquet",
+        "manifest.json",
+    ] {
+        let committed = fixture("bundles/so101-search-hardware-preflight").join(name);
+        let built = generated.join(name);
+        assert_eq!(
+            fs::read(&committed).expect("committed bytes"),
+            fs::read(&built).expect("regenerated bytes"),
+            "{name}"
+        );
+    }
 }
 
 #[test]

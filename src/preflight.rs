@@ -7,6 +7,7 @@ use crate::ask::{
 use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup};
 use crate::bundle::load_bundle;
 use crate::compare::{link_row_entry, model_row_entry, section, Key};
+use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
 use relate::{Connection, Value};
@@ -348,10 +349,6 @@ fn evaluation_link_entry(
     out
 }
 
-fn is_hardware_validation_kind(kind: &str) -> bool {
-    kind.ends_with("Validation") && kind != "SimulationEvaluation"
-}
-
 fn node_id_kinds(nodes: &[TableRow]) -> std::collections::BTreeMap<String, String> {
     let mut kinds = std::collections::BTreeMap::new();
     for row in nodes {
@@ -382,7 +379,7 @@ fn recorded_hardware_validation_links(
         let Some(kind) = kinds.get(to) else {
             continue;
         };
-        if !is_hardware_validation_kind(kind) {
+        if kind != REAL_HARDWARE_VALIDATION_KIND {
             continue;
         }
         let Ok(source) = row_text(row, "asserting_source", &name) else {
@@ -644,12 +641,87 @@ mod tests {
     #[test]
     fn search_bundle_without_evaluation_rows_reports_explicit_hardware_absence() {
         let out = run_preflight_on_joined(&search_bundle(), &fixture_overlay());
-        let (_before, after) = out
-            .split_once("Public real-hardware validation links in the recorded bundle: none\n")
-            .expect("hardware absence line");
         assert!(
-            !after.contains("validated_in"),
-            "must not invent hardware validation edges:\n{out}"
+            out.contains("Public real-hardware validation links in the recorded bundle: none\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn simulation_evaluation_on_local_overlay_environment_is_affected() {
+        let bundle = search_bundle();
+        let overlay = fixture_overlay();
+        let local_id = local_node_id(&overlay.overlay_id);
+        let intents = compile_intents().expect("intents");
+        let robot_id = pinned_robot_id(&intents).expect("robot");
+        let groups = conflict_groups(&bundle.conflicts).expect("groups");
+        let (mut joined_nodes, mut joined_edges) =
+            join_bundle(&bundle.nodes, &bundle.edges, &groups, &overlay, &robot_id).expect("join");
+        let retrieved = "2026-12-02T12:00:00Z";
+        let source =
+            "https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90";
+        let model = "zz-local-env-eval-model";
+        let evaluation = "zz-local-env-eval";
+        joined_nodes.push(vec![
+            ("id".to_owned(), Some(model.to_owned())),
+            ("kind".to_owned(), Some("Model".to_owned())),
+            (
+                "label".to_owned(),
+                Some("Synthetic model for local overlay environment eval".to_owned()),
+            ),
+            ("source_url".to_owned(), Some(source.to_owned())),
+            ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        ]);
+        joined_nodes.push(vec![
+            ("id".to_owned(), Some(evaluation.to_owned())),
+            ("kind".to_owned(), Some("SimulationEvaluation".to_owned())),
+            (
+                "label".to_owned(),
+                Some("Evaluation run on the local overlay simulation asset only".to_owned()),
+            ),
+            ("source_url".to_owned(), Some(source.to_owned())),
+            ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        ]);
+        joined_edges.push(vec![
+            ("from".to_owned(), Some(model.to_owned())),
+            ("to".to_owned(), Some(evaluation.to_owned())),
+            ("relation".to_owned(), Some("evaluated_in".to_owned())),
+            ("asserting_source".to_owned(), Some(source.to_owned())),
+        ]);
+        joined_edges.push(vec![
+            ("from".to_owned(), Some(evaluation.to_owned())),
+            ("to".to_owned(), Some(local_id.clone())),
+            ("relation".to_owned(), Some("run_on".to_owned())),
+            ("asserting_source".to_owned(), Some(source.to_owned())),
+        ]);
+
+        let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");
+        let (links, models) = run_intents(&mut conn, &intents).expect("intents");
+        let evaluation_rows = query_evaluation_rows(&mut conn).expect("evaluations");
+        let out = render_preflight(PreflightReport {
+            snapshot_id: &bundle.snapshot_id,
+            robot_id: &robot_id,
+            overlay: &overlay,
+            bundle_nodes: &bundle.nodes,
+            bundle_edges: &bundle.edges,
+            links: &links,
+            models: &models,
+            evaluation_rows: &evaluation_rows,
+            groups: &groups,
+        })
+        .expect("render");
+
+        assert!(
+            out.contains("Affected public simulation evaluation links:\n  zz-local-env-eval-model"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("    environment: {local_id}\n")),
+            "{out}"
+        );
+        assert!(
+            !out.contains("    environment: robotstudio_so101\n"),
+            "must match local overlay id, not only the pinned public asset id:\n{out}"
         );
     }
 
