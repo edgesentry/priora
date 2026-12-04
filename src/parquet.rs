@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parquet::basic::Compression;
@@ -255,17 +257,13 @@ pub(crate) fn write_table(path: &str, table: &Table) -> Result<(), String> {
     Ok(())
 }
 
-// Read one Parquet file back into rows of nullable strings, in file column
-// order: the mirror of write_table.
-pub(crate) fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
-    let file = fs::File::open(path)
-        .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
+fn read_table_file(file: fs::File, source: &str) -> Result<Vec<TableRow>, String> {
     let reader = SerializedFileReader::new(file)
-        .map_err(|error| format!("error: invalid parquet '{path}': {error}"))?;
+        .map_err(|error| format!("error: invalid parquet '{source}': {error}"))?;
     let mut rows = Vec::new();
     for row in RowIter::from_file_into(Box::new(reader)) {
         let row =
-            row.map_err(|error| format!("error: invalid parquet row in '{path}': {error}"))?;
+            row.map_err(|error| format!("error: invalid parquet row in '{source}': {error}"))?;
         let mut out = Vec::new();
         for (name, field) in row.get_column_iter() {
             let value = match field {
@@ -273,7 +271,7 @@ pub(crate) fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
                 Field::Null => None,
                 other => {
                     return Err(format!(
-                        "error: parquet '{path}' column '{name}' must be a string or null, not {other:?}"
+                        "error: parquet '{source}' column '{name}' must be a string or null, not {other:?}"
                     ))
                 }
             };
@@ -282,4 +280,37 @@ pub(crate) fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
         rows.push(out);
     }
     Ok(rows)
+}
+
+// Read one Parquet file back into rows of nullable strings, in file column
+// order: the mirror of write_table.
+pub(crate) fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
+    read_table_file(file, path)
+}
+
+static TEMP_PARQUET_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard(PathBuf);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+// Read one fetched Parquet table from bytes via a private temp file cleaned up on Drop.
+pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRow>, String> {
+    let seq = TEMP_PARQUET_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "priora-parquet-{}-{seq}.parquet",
+        std::process::id()
+    ));
+    let _guard = TempFileGuard(path.clone());
+    fs::write(&path, bytes)
+        .map_err(|error| format!("error: cannot stage parquet '{source}': {error}"))?;
+    let file = fs::File::open(&path)
+        .map_err(|error| format!("error: cannot read staged parquet '{source}': {error}"))?;
+    read_table_file(file, source)
 }

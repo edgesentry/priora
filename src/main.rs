@@ -19,6 +19,7 @@ mod collect_search;
 mod compare;
 mod evaluations;
 mod front_matter;
+mod http_bundle;
 mod json;
 mod live;
 mod parquet;
