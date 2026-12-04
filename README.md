@@ -2,8 +2,9 @@
 
 Local CLI entry point: `cargo run -- --help` (CLI name `priora` is provisional; product name undecided).
 List the local fixture: `cargo run -- list fixtures/snapshot.json`.
-Check the fixture against the schema (CI runs this on every pull request and push to main): `cargo run -- check fixtures/snapshot.json schema.json` (`schema.json` from `ontographia schema ontology/lineage.native.yaml --json-out schema.json`; never hand-edit it).
+Check the fixture against the schema (CI runs it): `cargo run -- check fixtures/snapshot.json schema.json` (`schema.json` from `ontographia schema ontology/lineage.native.yaml --json-out schema.json`; never hand-edit it).
 Rebuild the fixture from the pinned public metadata in `fixtures/pins/` (no network, byte-identical): `cargo run -- rebuild fixtures/pins OUT.json`; emit it with the same canonical bytes: `cargo run -- emit fixtures/snapshot.json OUT.json`.
-List the assets linked to a robot id on the in-memory Relate engine (no server, no Neo4j, no network): `cargo run -- traverse fixtures/snapshot.json SO-101`.
-Live-fetch the pinned public sources' metadata, or, wider, that slice plus the committed search `searches/so101.json`, into an `OUT_DIR` outside `fixtures/`: `cargo run -- live /tmp/priora-live`, `cargo run -- live-search /tmp/priora-live-search`; the same answers, no network: `cargo run -- ask fixtures/live`, `cargo run -- ask-search fixtures/live-search`.
-Package recorded tables as a versioned static bundle and compare two bundles (no network): `cargo run -- bundle fixtures/live OUT_DIR so101-pinned`, `cargo run -- compare fixtures/bundles/so101-pinned fixtures/bundles/so101-search`.
+List the assets linked to a robot id on the in-memory Relate engine (no server, no network): `cargo run -- traverse fixtures/snapshot.json SO-101`.
+Live-fetch the pinned public sources' metadata, or, wider, plus the committed search `searches/so101.json`, into an `OUT_DIR` outside `fixtures/`: `cargo run -- live /tmp/priora-live`, `cargo run -- live-search /tmp/priora-live-search`; the same answers, no network: `cargo run -- ask fixtures/live`, `cargo run -- ask-search fixtures/live-search`.
+Bundle recorded tables and compare two bundles (no network): `cargo run -- bundle fixtures/live OUT_DIR so101-pinned`, `cargo run -- compare fixtures/bundles/so101-pinned fixtures/bundles/so101-search`.
+LatchBench evaluations (no network): `cargo run -- collect-latchbench fixtures/evaluation-candidate-records.json OUT_DIR`, `cargo run -- ask-evaluations fixtures/bundles/latchbench-so101`.

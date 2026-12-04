@@ -2,6 +2,7 @@ use crate::ask::ask_parquet_dir;
 use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
 use crate::compare::compare_bundles;
+use crate::evaluations::{ask_evaluations, collect_latchbench};
 use crate::live::live_fetch_and_answer;
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
@@ -20,6 +21,8 @@ Usage: priora [OPTIONS]
        priora traverse <SNAPSHOT.json> <ROBOT_ID>
        priora live <OUT_DIR>
        priora ask <PARQUET_DIR>
+       priora collect-latchbench <RECORDS.json> <OUT_DIR>
+       priora ask-evaluations <BUNDLE_DIR>
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
@@ -41,6 +44,9 @@ Commands:
                                         the in-memory Relate engine, answer the committed
                                         Ontographia intents, and print each link's asserting
                                         source and the unresolved conflicts
+  collect-latchbench <RECORDS.json> <OUT_DIR>
+                                        Collect the recorded LatchBench evaluation tables
+  ask-evaluations <BUNDLE_DIR>          Answer the committed simulation evaluation intent
   live-search <OUT_DIR>                 Fetch metadata only, live and unauthenticated, per the
                                         named committed public search, widening the pinned
                                         sources' slice, write OUT_DIR's three Parquet tables,
@@ -125,6 +131,22 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             ask_parquet_dir(&args[1])
+        }
+        Some("collect-latchbench") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'collect-latchbench' needs exactly two arguments: a records JSON and an output directory\n\n{USAGE}"
+                ));
+            }
+            collect_latchbench(&args[1], &args[2])
+        }
+        Some("ask-evaluations") => {
+            if args.len() != 2 {
+                return Err(format!(
+                    "error: 'ask-evaluations' needs exactly one argument: a bundle directory\n\n{USAGE}"
+                ));
+            }
+            ask_evaluations(&args[1])
         }
         Some("live-search") => {
             if args.len() != 2 {

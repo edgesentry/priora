@@ -1,0 +1,16 @@
+{
+  "format": "priora-static-bundle",
+  "format_version": "1",
+  "snapshot_id": "latchbench-so101",
+  "tables": {
+    "nodes.parquet": {
+      "rows": 4
+    },
+    "edges.parquet": {
+      "rows": 3
+    },
+    "conflicts.parquet": {
+      "rows": 0
+    }
+  }
+}
