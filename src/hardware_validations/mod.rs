@@ -969,9 +969,9 @@ mod tests {
 
     #[test]
     fn collector_links_when_model_and_robot_hardware_versions_are_asserted() {
-        let raw = r#"{{
+        let raw = r#"{
   "records": [
-    {{
+    {
       "id": "synthetic-so101-hardware-validation",
       "url": "https://example.com/so101-hardware-validation",
       "opened": true,
@@ -980,27 +980,27 @@ mod tests {
       "effective_url": "https://example.com/so101-hardware-validation",
       "pinned_revision": null,
       "contains": "Example page documenting a real-hardware pick-and-place validation on an SO-101 follower arm hardware revision 2.1 using policy checkpoint act-so101-v3.",
-      "license": {{ "present": true, "as_on_page": "Apache-2.0" }},
-      "provenance_fields": {{
-        "model_version": {{
+      "license": { "present": true, "as_on_page": "Apache-2.0" },
+      "provenance_fields": {
+        "model_version": {
           "present": true,
           "as_on_page": "act-so101-v3 checkpoint"
-        }},
-        "environment_or_asset_version": {{ "present": false }},
-        "hardware_version": {{
+        },
+        "environment_or_asset_version": { "present": false },
+        "hardware_version": {
           "present": true,
           "as_on_page": "SO-101 follower arm hardware revision 2.1"
-        }},
-        "real_hardware_validation_result": {{
+        },
+        "real_hardware_validation_result": {
           "present": true,
           "as_on_page": "real-hardware pick-and-place validation on SO-101 follower arm"
-        }},
-        "seed": {{ "present": false }},
-        "license": {{ "present": true, "as_on_page": "Apache-2.0" }}
-      }}
-    }}
+        },
+        "seed": { "present": false },
+        "license": { "present": true, "as_on_page": "Apache-2.0" }
+      }
+    }
   ]
-}}"#
+}"#
         .to_owned();
         let path =
             std::env::temp_dir().join(format!("priora-hardware-asserted-{}", std::process::id()));

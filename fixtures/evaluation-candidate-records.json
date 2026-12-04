@@ -1,5 +1,5 @@
 {
-  "comment": "Records from opening each URL in fixtures/evaluation-candidate-sources.json. Each record states what that page contained when it was opened, its license, and whether these provenance fields were present or absent on that page: model version, environment or asset version, hardware version, a real-hardware validation result, seed, and license. Nothing is recorded as contents or as a field value that was not on the opened page. Public pages only. This file does not judge linkability and does not ingest evaluation or validation results.",
+  "comment": "Records from opening each URL in fixtures/evaluation-candidate-sources.json. Each record states what that page contained when it was opened, its license, and whether these provenance fields were present or absent on that page: model version, environment or asset version, hardware version, a real-hardware validation result, seed, and license. Nothing is recorded as contents or as a field value that was not on the opened page. Public pages only. This file does not judge linkability and does not ingest evaluation results or validation results.",
   "records": [
     {
       "id": "so101-bench-project",
