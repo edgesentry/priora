@@ -4,39 +4,16 @@
 //! the in-memory Relate engine, `live` fetches the pinned public sources' metadata
 //! into Parquet tables, `ask` answers the committed Ontographia intents on them,
 //! `live-search` widens that slice per the named committed public search, and
-//! `ask-search` answers the widened questions. `bundle` packages the tables and
+//! `ask-search` answers the widened questions. `bundle` packages the tables,
 //! `compare` diffs two static bundles on Relate, `collect-search` emits a scheduled static bundle,
 //! and `preflight` joins a bundle with a local overlay.
-//! `collect-latchbench` records the pinned LatchBench evaluation tables and
-//! `ask-evaluations` answers their committed intent from a static bundle.
+//! `collect-latchbench` and `collect-evaluations` record opened evaluation tables
+//! and `ask-evaluations` answers their committed intents from a static bundle.
 //! The binary name `priora` is provisional: the product name is undecided.
-
-mod ask;
-mod ask_search;
-mod bundle;
-mod cli;
-mod collect_search;
-mod compare;
-mod evaluations;
-mod front_matter;
-mod json;
-mod live;
-mod parquet;
-mod preflight;
-mod rebuild;
-mod render;
-mod schema;
-mod search;
-mod traverse;
-
-#[cfg(test)]
-mod helper_tests;
-#[cfg(test)]
-mod tests;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match cli::run(&args) {
+    match priora::cli::run(&args) {
         Ok(output) => print!("{output}"),
         Err(message) => {
             eprint!("{message}");

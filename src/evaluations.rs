@@ -1,8 +1,9 @@
+use std::collections::BTreeMap;
 use std::fs;
 
 use relate::Value;
 
-use crate::ask::{compile_intent, load_graph, CompiledIntent};
+use crate::ask::{compile_intent, load_graph, relate_value, CompiledIntent};
 use crate::bundle::load_bundle;
 use crate::json::{obj, string_value, text, Json, Parser};
 use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table, TableRow};
@@ -10,6 +11,19 @@ use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table, Tab
 const RECORD_ID: &str = "latchbench-github";
 const RECORD_URL: &str = "https://github.com/UD-Y/latchbench";
 const INTENT: &str = "evaluations_on_robot_environment";
+const UNLINKED_INTENT: &str = "unlinked_opened_evaluation_sources";
+const OPENED_EVALUATION_SOURCE_KIND: &str = "OpenedEvaluationSource";
+const GENERIC_SIMULATOR_SOURCE: &str = "so101-bench-github";
+const OPENED_EVALUATION_SOURCE_IDS: &[&str] = &[
+    "davidlinjiahao-so101-mujoco-pickplace",
+    "latchbench-github",
+    "lerobot-so101-tabletop-mujoco",
+    "nvidia-so101-sim-evaluation",
+    "so101-bench-arxiv",
+    "so101-bench-github",
+    "so101-bench-leaderboard",
+    "so101-bench-project",
+];
 
 const MODEL_VERSION: &str = "GR00T N1.7 v0 and v1 fine-tunes";
 const ENVIRONMENT_VERSION: &str = "IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc";
@@ -82,7 +96,18 @@ fn require_documented_relationships(corpus: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn record_id(record: &Json) -> Result<&str, String> {
+    record
+        .get("id")
+        .and_then(Json::as_str)
+        .ok_or_else(|| "error: a record has no string id".to_owned())
+}
+
 fn refuse_unmodeled_provenance_flags(record: &Json) -> Result<(), String> {
+    refuse_unmodeled_provenance_flags_for(record, RECORD_ID)
+}
+
+fn refuse_unmodeled_provenance_flags_for(record: &Json, id: &str) -> Result<(), String> {
     for (name, message) in [
         ("seed", "states a seed, which this collector does not model"),
         (
@@ -94,10 +119,130 @@ fn refuse_unmodeled_provenance_flags(record: &Json) -> Result<(), String> {
             field(record, &["provenance_fields", name]).and_then(|field| field.get("present")),
             Some(Json::Bool(true))
         ) {
-            return Err(format!("error: {RECORD_ID} {message}"));
+            return Err(format!("error: {id} {message}"));
         }
     }
     Ok(())
+}
+
+fn provenance_flag_present(record: &Json, name: &str) -> bool {
+    matches!(
+        field(record, &["provenance_fields", name]).and_then(|field| field.get("present")),
+        Some(Json::Bool(true))
+    )
+}
+
+// docs/so101-linkability.md: only sources that version an SO-101 environment or asset count.
+fn robot_specific_environment_recorded(record: &Json) -> bool {
+    match record.get("id").and_then(Json::as_str) {
+        Some(GENERIC_SIMULATOR_SOURCE) => false,
+        Some("lerobot-so101-tabletop-mujoco") | Some(RECORD_ID) => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn missing_required_field(record: &Json) -> &'static str {
+    if !provenance_flag_present(record, "model_version") {
+        "model_version"
+    } else if !provenance_flag_present(record, "environment_or_asset_version") {
+        "environment_or_asset_version"
+    } else if !robot_specific_environment_recorded(record) {
+        "robot-specific environment version"
+    } else {
+        "linkable simulation evaluation"
+    }
+}
+
+/// Every opened record except the linkable LatchBench source, keyed by record id.
+pub fn opened_unlinked_missing_required_fields(
+    records_path: &str,
+) -> Result<std::collections::BTreeMap<String, &'static str>, String> {
+    let raw = fs::read_to_string(records_path)
+        .map_err(|error| format!("error: cannot read records '{records_path}': {error}"))?;
+    let records = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid records '{records_path}': {error}"))?;
+    let list = records
+        .get("records")
+        .and_then(Json::as_arr)
+        .ok_or_else(|| format!("error: records '{records_path}' has no 'records' array"))?;
+    let mut out = std::collections::BTreeMap::new();
+    for record in list {
+        let id = record_id(record)?;
+        if id == RECORD_ID {
+            continue;
+        }
+        if !matches!(record.get("opened"), Some(Json::Bool(true))) {
+            return Err(format!("error: record '{id}' was not opened"));
+        }
+        if out
+            .insert(id.to_owned(), missing_required_field(record))
+            .is_some()
+        {
+            return Err(format!("error: records list has duplicate id '{id}'"));
+        }
+    }
+    Ok(out)
+}
+
+fn opened_source_label(record: &Json) -> String {
+    let text = page_text(record, &["contains"]);
+    if text.chars().count() <= 120 {
+        return text.to_owned();
+    }
+    let truncated: String = text.chars().take(117).collect();
+    format!("{truncated}…")
+}
+
+fn opened_source_url(record: &Json) -> Result<String, String> {
+    let id = record_id(record)?;
+    let url = page_text(record, &["url"]);
+    if url.is_empty() {
+        return Err(format!("error: {id} has no url"));
+    }
+    let revision = record.get("pinned_revision").unwrap_or(&Json::Null);
+    if matches!(revision, Json::Null) {
+        return Ok(url.to_owned());
+    }
+    let value = field(revision, &["value"])
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    let kind = field(revision, &["kind"])
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    match kind {
+        "git_commit" | "huggingface_sha" => Ok(format!("{url}/tree/{value}")),
+        "arxiv_version" => Ok(url.to_owned()),
+        other => Err(format!(
+            "error: {id} pinned_revision.kind '{other}' is not supported for source_url"
+        )),
+    }
+}
+
+fn opened_evaluation_source_node(record: &Json) -> Result<Json, String> {
+    let id = record_id(record)?;
+    if !matches!(record.get("opened"), Some(Json::Bool(true))) {
+        return Err(format!("error: {id} was not opened"));
+    }
+    refuse_unmodeled_provenance_flags_for(record, id)?;
+    let retrieved_at =
+        text(record, "retrieved_at", id).map_err(|error| format!("error: {error}"))?;
+    let source_url = opened_source_url(record).map_err(|error| format!("error: {id} {error}"))?;
+    Ok(node(
+        id,
+        OPENED_EVALUATION_SOURCE_KIND,
+        &opened_source_label(record),
+        retrieved_at,
+        &source_url,
+        vec![
+            (
+                "missing_required_field",
+                string_value(missing_required_field(record)),
+            ),
+            ("seed", Json::Null),
+            ("score", Json::Null),
+        ],
+    ))
 }
 
 fn checked_source(record: &Json) -> Result<(&str, String), String> {
@@ -241,6 +386,205 @@ pub(crate) fn collect_latchbench(records_path: &str, out_dir: &str) -> Result<St
     ))
 }
 
+pub(crate) fn collect_evaluations(records_path: &str, out_dir: &str) -> Result<String, String> {
+    let raw = fs::read_to_string(records_path)
+        .map_err(|error| format!("error: cannot read records '{records_path}': {error}"))?;
+    let records = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid records '{records_path}': {error}"))?;
+    let list = records
+        .get("records")
+        .and_then(Json::as_arr)
+        .ok_or("error: records file has no 'records' array")?;
+    let mut by_id: BTreeMap<&str, &Json> = BTreeMap::new();
+    for record in list {
+        let id = record_id(record)?;
+        if by_id.insert(id, record).is_some() {
+            return Err(format!("error: records list has duplicate id '{id}'"));
+        }
+    }
+    for id in OPENED_EVALUATION_SOURCE_IDS {
+        by_id
+            .get(id)
+            .ok_or_else(|| format!("error: records list has no '{id}' record"))?;
+    }
+    if by_id.len() != OPENED_EVALUATION_SOURCE_IDS.len() {
+        return Err(format!(
+            "error: records list must contain exactly the {} opened evaluation sources",
+            OPENED_EVALUATION_SOURCE_IDS.len()
+        ));
+    }
+
+    let mut json_nodes = Vec::new();
+    let mut json_edges = Vec::new();
+    for id in OPENED_EVALUATION_SOURCE_IDS {
+        let record = by_id[id];
+        if *id == RECORD_ID {
+            let doc = latchbench_document(record)?;
+            let Json::Obj(fields) = doc else {
+                return Err("error: latchbench document has no object root".to_owned());
+            };
+            for (name, value) in fields {
+                match (name.as_str(), value) {
+                    ("nodes", Json::Arr(rows)) => json_nodes.extend(rows),
+                    ("edges", Json::Arr(rows)) => json_edges.extend(rows),
+                    _ => {}
+                }
+            }
+        } else {
+            json_nodes.push(opened_evaluation_source_node(record)?);
+        }
+    }
+    let node_count = json_nodes.len();
+    let edge_count = json_edges.len();
+
+    let doc = obj(vec![
+        ("nodes", Json::Arr(json_nodes)),
+        ("edges", Json::Arr(json_edges)),
+        ("conflicts", Json::Arr(vec![])),
+    ]);
+    let nodes = nodes_table(&doc)?;
+    let edges = edges_table(&doc)?;
+    let conflicts = conflicts_table(&doc)?;
+
+    fs::create_dir_all(out_dir)
+        .map_err(|error| format!("error: cannot create output directory '{out_dir}': {error}"))?;
+    write_table(&format!("{out_dir}/nodes.parquet"), &nodes)?;
+    write_table(&format!("{out_dir}/edges.parquet"), &edges)?;
+    write_table(&format!("{out_dir}/conflicts.parquet"), &conflicts)?;
+    Ok(format!(
+        "Collected opened evaluation sources: nodes {node_count}, edges {edge_count}, conflicts 0 -> {out_dir}\n"
+    ))
+}
+
+pub(crate) struct CompiledUnlinkedEvaluationIntent {
+    pub(crate) query: String,
+    pub(crate) params: BTreeMap<String, Value>,
+}
+
+pub(crate) fn compile_unlinked_opened_evaluation_intent(
+) -> Result<CompiledUnlinkedEvaluationIntent, String> {
+    let ontology_path = format!(
+        "{}/ontology/lineage.native.yaml",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
+        .map_err(|error| format!("error: cannot load the committed ontology: {error}"))?;
+    let engine = ontographia_core::engine::Engine::new(ontology);
+    let path = format!(
+        "{}/intents/{UNLINKED_INTENT}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let raw = fs::read_to_string(&path)
+        .map_err(|error| format!("error: cannot read intent '{path}': {error}"))?;
+    let intent: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
+    if intent
+        .get("start")
+        .and_then(|start| start.get("class"))
+        .and_then(serde_json::Value::as_str)
+        != Some(OPENED_EVALUATION_SOURCE_KIND)
+    {
+        return Err(format!(
+            "error: intent '{path}' does not start on the {OPENED_EVALUATION_SOURCE_KIND} class"
+        ));
+    }
+    let returns = intent
+        .get("return")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("error: intent '{path}' names no return columns"))?;
+    const RETURN_COLUMNS: [&str; 6] = [
+        "id",
+        "label",
+        "source_url",
+        "missing_required_field",
+        "seed",
+        "score",
+    ];
+    let aliases: Vec<&str> = returns
+        .iter()
+        .map(|column| {
+            column
+                .get("as_name")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("error: intent '{path}' return column has no as_name"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if aliases != RETURN_COLUMNS {
+        return Err(format!(
+            "error: intent '{path}' return aliases must be {RETURN_COLUMNS:?}, got {aliases:?}"
+        ));
+    }
+    let emitted = engine
+        .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
+        .map_err(|error| format!("error: cannot compile intent '{path}': {error}"))?;
+    let params = emitted
+        .params
+        .iter()
+        .map(|(name, value)| relate_value(value).map(|value| (name.clone(), value)))
+        .collect::<Result<BTreeMap<String, Value>, String>>()?;
+    Ok(CompiledUnlinkedEvaluationIntent {
+        query: emitted.query,
+        params,
+    })
+}
+
+fn render_unlinked_sources(snapshot_id: &str, columns: &[String], rows: &[Vec<Value>]) -> String {
+    let heading = format!(
+        "Unlinked opened evaluation sources (Ontographia intent on Relate, bundle {snapshot_id})"
+    );
+    if rows.is_empty() {
+        return format!("{heading}: none\n");
+    }
+    let mut out = format!("{heading}:\n");
+    for row in rows {
+        out.push_str(&format!(
+            "  {}  {}\n",
+            row_text_by_column(row, columns, "id"),
+            row_text_by_column(row, columns, "label")
+        ));
+        out.push_str(&format!(
+            "    source_url: {}\n",
+            row_text_by_column(row, columns, "source_url")
+        ));
+        out.push_str(&format!(
+            "    missing_required_field: {}\n",
+            row_text_by_column(row, columns, "missing_required_field")
+        ));
+        for name in ["seed", "score"] {
+            out.push_str(&format!("    {name}: {}\n", provenance(row, columns, name)));
+        }
+    }
+    out
+}
+
+fn unlinked_answer_rows(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    snapshot_id: &str,
+    intent: &CompiledUnlinkedEvaluationIntent,
+) -> Result<String, String> {
+    let mut graph = load_graph(nodes, edges)?;
+    let returned = graph
+        .query_with_params(&intent.query, intent.params.clone())
+        .map_err(|error| {
+            format!("error: the unlinked opened evaluation intent query failed: {error}")
+        })?;
+    Ok(render_unlinked_sources(
+        snapshot_id,
+        &returned.header.columns,
+        &returned.rows,
+    ))
+}
+
+fn bundle_lists_unlinked_sources(nodes: &[TableRow]) -> bool {
+    nodes.iter().any(|row| {
+        row.iter().any(|(key, value)| {
+            key == "kind" && value.as_deref() == Some(OPENED_EVALUATION_SOURCE_KIND)
+        })
+    })
+}
+
 fn row_text_by_column<'a>(row: &'a [Value], columns: &[String], name: &str) -> &'a str {
     let index = columns
         .iter()
@@ -323,7 +667,17 @@ fn answer_rows(
 pub(crate) fn ask_evaluations(bundle_dir: &str) -> Result<String, String> {
     let bundle = load_bundle(bundle_dir)?;
     let intent = compile_intent(INTENT)?;
-    answer_rows(&bundle.nodes, &bundle.edges, &bundle.snapshot_id, &intent)
+    let mut out = answer_rows(&bundle.nodes, &bundle.edges, &bundle.snapshot_id, &intent)?;
+    if bundle_lists_unlinked_sources(&bundle.nodes) {
+        let unlinked = compile_unlinked_opened_evaluation_intent()?;
+        out.push_str(&unlinked_answer_rows(
+            &bundle.nodes,
+            &bundle.edges,
+            &bundle.snapshot_id,
+            &unlinked,
+        )?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -462,6 +816,32 @@ mod tests {
             Some("https://example.com/changed"),
         );
         assert!(answer(&rows).contains("    asserting_source: https://example.com/changed\n"));
+    }
+
+    #[test]
+    fn compiled_unlinked_opened_evaluation_intent_matches_its_golden() {
+        let intent = compile_unlinked_opened_evaluation_intent().expect("compiled unlinked intent");
+        let golden: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/golden/intents/unlinked_opened_evaluation_sources.compiled.json"
+        )))
+        .expect("compiled golden");
+        assert_eq!(
+            intent.query,
+            golden["query"].as_str().expect("golden query")
+        );
+        let params = golden["params"].as_object().expect("golden params");
+        assert_eq!(intent.params.len(), params.len());
+        for (name, expected) in params {
+            assert_eq!(
+                intent.params.get(name).and_then(Value::as_string),
+                expected.as_str(),
+                "{name}"
+            );
+        }
+        assert!(intent
+            .query
+            .contains("MATCH (source:OpenedEvaluationSource)"));
     }
 
     #[test]

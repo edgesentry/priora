@@ -486,6 +486,7 @@ mod tests {
         ("evaluations.rs", include_str!("evaluations.rs")),
         ("front_matter.rs", include_str!("front_matter.rs")),
         ("json.rs", include_str!("json.rs")),
+        ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
         ("parquet.rs", include_str!("parquet.rs")),
         ("preflight.rs", include_str!("preflight.rs")),

@@ -3,7 +3,7 @@ use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
 use crate::collect_search::collect_search;
 use crate::compare::compare_bundles;
-use crate::evaluations::{ask_evaluations, collect_latchbench};
+use crate::evaluations::{ask_evaluations, collect_evaluations, collect_latchbench};
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
 use crate::rebuild::rebuild_snapshot;
@@ -24,6 +24,7 @@ Usage: priora [OPTIONS]
        priora live <OUT_DIR>
        priora ask <PARQUET_DIR>
        priora collect-latchbench <RECORDS.json> <OUT_DIR>
+       priora collect-evaluations <RECORDS.json> <OUT_DIR>
        priora ask-evaluations <BUNDLE_DIR>
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
@@ -50,6 +51,9 @@ Commands:
                                         source and the unresolved conflicts
   collect-latchbench <RECORDS.json> <OUT_DIR>
                                         Collect the recorded LatchBench evaluation tables
+  collect-evaluations <RECORDS.json> <OUT_DIR>
+                                        Collect every recorded opened evaluation source;
+                                        only LatchBench is linked without guessing
   ask-evaluations <BUNDLE_DIR>          Answer the committed simulation evaluation intent
   live-search <OUT_DIR>                 Fetch metadata only, live and unauthenticated, per the
                                         named committed public search, widening the pinned
@@ -77,7 +81,7 @@ Options:
   -V, --version  Print version and exit
 ";
 
-pub(crate) fn run(args: &[String]) -> Result<String, String> {
+pub fn run(args: &[String]) -> Result<String, String> {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         return Ok(USAGE.to_owned());
     }
@@ -149,6 +153,14 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             collect_latchbench(&args[1], &args[2])
+        }
+        Some("collect-evaluations") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'collect-evaluations' needs exactly two arguments: a records JSON and an output directory\n\n{USAGE}"
+                ));
+            }
+            collect_evaluations(&args[1], &args[2])
         }
         Some("ask-evaluations") => {
             if args.len() != 2 {
