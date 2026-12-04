@@ -510,14 +510,7 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
             simulation_evaluation_affected(environment, &overlay.pin.asset, &local_id)
         })
         .map(|(model, label, evaluation, environment, source)| {
-            evaluation_link_entry(
-                bundle_nodes,
-                model,
-                label,
-                evaluation,
-                environment,
-                source,
-            )
+            evaluation_link_entry(bundle_nodes, model, label, evaluation, environment, source)
         })
         .collect();
     section(
