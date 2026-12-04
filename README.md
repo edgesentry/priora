@@ -1,10 +1,63 @@
 # priora
 
-Entry point: `priora --help` (or `cargo run -- --help`; CLI name `priora` is provisional) documents the fetch → `schema` → `query` path among all commands.
-List the local fixture: `cargo run -- list fixtures/snapshot.json`.
-Check the fixture against the schema (CI runs it): `cargo run -- check fixtures/snapshot.json schema.json` (`schema.json` from `ontographia schema ontology/lineage.native.yaml --json-out schema.json`; never hand-edit it).
-Rebuild the fixture from the pinned public metadata in `fixtures/pins/` (no network, byte-identical): `cargo run -- rebuild fixtures/pins OUT.json`; emit it with the same canonical bytes: `cargo run -- emit fixtures/snapshot.json OUT.json`.
-List the assets linked to a robot id on the in-memory Relate engine (no server, no network): `cargo run -- traverse fixtures/snapshot.json SO-101`.
-Live-fetch the pinned public sources' metadata, or, wider, plus the committed search `searches/so101.json`, into an `OUT_DIR` outside `fixtures/`: `cargo run -- live /tmp/priora-live`, `cargo run -- live-search /tmp/priora-live-search`; the same answers, no network: `cargo run -- ask fixtures/live`, `cargo run -- ask-search fixtures/live-search`.
-Bundle, compare (local dirs or static HTTP URLs, in-process with no query server), scheduled collect, and local-only preflight (no network on recorded paths): `cargo run -- bundle fixtures/live OUT_DIR so101-pinned`, `cargo run -- compare fixtures/bundles/so101-pinned fixtures/bundles/so101-search`, `cargo run -- collect-search fixtures/live-search OUT_DIR so101-search`, `cargo run -- preflight fixtures/bundles/so101-search fixtures/overlays/so101-mjcf-pin.json`, `cargo run -- preflight fixtures/bundles/so101-search-e1 fixtures/overlays/so101-mjcf-pin.json`, `cargo run -- preflight fixtures/bundles/so101-search-hardware-preflight fixtures/overlays/so101-mjcf-pin.json`, `cargo run -- preflight fixtures/bundles/so101-search fixtures/overlays/so101-dataset-revision.json`. Live scheduled refresh (network, manual workflow push from `templates/collect-search-schedule.yml`): `cargo run -- collect-search live OUT_DIR SNAPSHOT_ID`.
-Opened evaluation sources (no network): `cargo run -- collect-evaluations fixtures/evaluation-candidate-records.json OUT_DIR`, `cargo run -- ask-evaluations fixtures/bundles/so101-evaluation-sources` (LatchBench-only: `collect-latchbench`, bundle `latchbench-so101`). Real-hardware validation (no network): `cargo run -- collect-hardware-validations fixtures/evaluation-candidate-records.json OUT_DIR`, `cargo run -- ask-hardware-validations fixtures/bundles/so101-hardware-validations`.
+**priora** is a local command-line tool (the binary name is provisional) for turning public robotics metadata into a bundle you can query without standing up a graph server. It answers a practical question: given what was collected from public sources, what is linked, what source URL asserts each link, and what stayed unresolved?
+
+## How it works
+
+Collect steps write a **bundle directory** of Parquet tables (`nodes.parquet`, `edges.parquet`, `conflicts.parquet`) plus a manifest. A committed **ontology** defines allowed node kinds, edge kinds, and properties. You write **Intent JSON** against that schema; the CLI compiles it to parameter-bound Cypher with Ontographia, runs it in-process on Relate over the bundle, and prints **JSON rows**. Each row can carry `asserting_source` for the relationship it traversed; result ids and URLs are only those present in the bundle.
+
+```mermaid
+flowchart LR
+  sources[Public metadata] --> collect[priora collect-search]
+  collect --> bundle[Parquet bundle]
+  bundle --> schema[priora schema]
+  schema --> intent[Intent JSON]
+  intent --> query[priora query]
+  query --> rows[JSON rows]
+  bundle --> preflight[priora preflight]
+```
+
+## Install
+
+When the Homebrew tap is available:
+
+```bash
+brew install edgesentry/tap/priora
+```
+
+From a release tag in this repository:
+
+```bash
+cargo install --git https://github.com/edgesentry/priora --tag v0.1.0 --locked
+```
+
+## Quick start
+
+Replace paths with directories on your machine. `collect-search live` uses the network; the other steps are local once the bundle exists.
+
+```bash
+priora collect-search live ./my-bundle so101-search
+priora schema
+priora query ./my-bundle ./intent.json
+priora preflight ./my-bundle ./overlay.json
+```
+
+Write `intent.json` from the `priora schema` output. See `priora query --help` for a minimal Intent example.
+
+## Uninstall
+
+```bash
+brew uninstall priora
+```
+
+```bash
+cargo uninstall priora
+```
+
+Delete bundle directories you created (for example `./my-bundle` above).
+
+## Known limits
+
+There is no persisted on-disk graph yet: each `query` (and related commands) load Parquet into memory for that run only.
+
+Full command usage, options, and additional workflows (compare, bundle, committed `ask` intents, and others) are in `priora --help`.

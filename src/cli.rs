@@ -54,6 +54,30 @@ Minimal Intent JSON example (runs on fixtures/live with robot id SO-101):
 
 ";
 
+/// Top-level subcommands accepted by `priora run` (offline guard for README examples).
+pub const SUBCOMMANDS: &[&str] = &[
+    "list",
+    "check",
+    "emit",
+    "rebuild",
+    "traverse",
+    "live",
+    "ask",
+    "collect-latchbench",
+    "collect-evaluations",
+    "collect-hardware-validations",
+    "ask-evaluations",
+    "ask-hardware-validations",
+    "live-search",
+    "ask-search",
+    "bundle",
+    "compare",
+    "collect-search",
+    "preflight",
+    "schema",
+    "query",
+];
+
 pub(crate) const USAGE: &str = "\
 priora (provisional CLI name; product name undecided)
 
