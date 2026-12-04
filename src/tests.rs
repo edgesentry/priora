@@ -2067,7 +2067,7 @@ fn the_in_process_compile_equals_each_golden_compiled_intent() {
             .unwrap_or_else(|error| panic!("intent '{name}' should compile: {error}"));
         let compiled = serde_json::json!({"query": emitted.query, "params": emitted.params});
         let golden_raw = fs::read_to_string(format!(
-            "{}/intents/{name}.compiled.json",
+            "{}/tests/golden/intents/{name}.compiled.json",
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap_or_else(|error| panic!("golden file for '{name}' should be readable: {error}"));
@@ -3572,7 +3572,7 @@ fn the_in_process_compile_equals_each_golden_unlinked_intent() {
             .unwrap_or_else(|error| panic!("intent '{name}' should compile: {error}"));
         let compiled = serde_json::json!({"query": emitted.query, "params": emitted.params});
         let golden_raw = fs::read_to_string(format!(
-            "{}/intents/{name}.compiled.json",
+            "{}/tests/golden/intents/{name}.compiled.json",
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap_or_else(|error| panic!("golden file for '{name}' should be readable: {error}"));

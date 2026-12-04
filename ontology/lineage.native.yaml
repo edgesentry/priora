@@ -10,6 +10,8 @@ classes:
     description: Recorded dataset published at a source URL
   - name: Model
     description: Model derived from a dataset
+  - name: SimulationEvaluation
+    description: Public simulation evaluation named by one source record; a provenance field the record lacks stays absent
   - name: Conflict
     description: Recorded disagreement between two public claims, left unresolved
 
@@ -33,6 +35,22 @@ relationships:
   - name: describes
     from_class: SimulationAsset
     to_class: Robot
+    direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
+  - name: evaluated_in
+    from_class: Model
+    to_class: SimulationEvaluation
+    direction: out
+    properties:
+      - name: asserting_source
+        datatype: iri
+        required: true
+  - name: run_on
+    from_class: SimulationEvaluation
+    to_class: SimulationAsset
     direction: out
     properties:
       - name: asserting_source
@@ -131,6 +149,36 @@ properties:
     datatype: datetime
   - name: license
     owner_class: Model
+    datatype: string
+  - name: id
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: label
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: source_url
+    owner_class: SimulationEvaluation
+    datatype: iri
+  - name: retrieved_at
+    owner_class: SimulationEvaluation
+    datatype: datetime
+  - name: license
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: model_version
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: environment_version
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: seed
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: metric
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: score
+    owner_class: SimulationEvaluation
     datatype: string
   - name: id
     owner_class: Conflict

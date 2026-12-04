@@ -1,0 +1,6 @@
+{
+  "params": {
+    "param_0": "SO-101"
+  },
+  "query": "CYPHER 25\nMATCH (model:Model)-[link:evaluated_in]->(evaluation:SimulationEvaluation)-[:run_on]->(environment:SimulationAsset)-[:describes]->(robot:Robot)\nFILTER robot.id = $param_0\nRETURN model.id AS model, model.label AS model_label, evaluation.id AS evaluation, evaluation.model_version AS model_version, evaluation.environment_version AS environment_version, evaluation.license AS license, evaluation.seed AS seed, evaluation.metric AS metric, evaluation.score AS score, environment.id AS environment, link.asserting_source AS source\nORDER BY model ASC"
+}
