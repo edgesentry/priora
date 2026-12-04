@@ -1,14 +1,28 @@
 use std::collections::BTreeSet;
 use std::fs;
 
-use crate::ask::{compile_intents, load_graph, pinned_robot_id, run_intents, LinkRow, ModelRow};
+use crate::ask::{
+    compile_intent, compile_intents, load_graph, pinned_robot_id, run_intents, LinkRow, ModelRow,
+};
 use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup};
 use crate::bundle::load_bundle;
 use crate::compare::{link_row_entry, model_row_entry, section, Key};
+use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
+use relate::{Connection, Value};
 
 const OVERLAY_FORMAT: &str = "priora-local-overlay";
+const EVALUATION_INTENT: &str = "evaluations_on_robot_environment";
+const HARDWARE_VALIDATION_RELATION: &str = "validated_in";
+
+pub(crate) type EvaluationRow = (String, String, String, String, String);
+
+struct HardwareValidationLink {
+    model: String,
+    validation: String,
+    source: String,
+}
 
 struct Pin {
     asset: String,
@@ -289,6 +303,118 @@ fn conflict_entry_pin(key: &Key, claims: &[(String, String)], pin_commit: &str) 
     out
 }
 
+fn row_text_by_column<'a>(row: &'a [Value], columns: &[String], name: &str) -> &'a str {
+    let index = columns
+        .iter()
+        .position(|column| column == name)
+        .unwrap_or(columns.len());
+    row.get(index).and_then(Value::as_string).unwrap_or("")
+}
+
+fn query_evaluation_rows(conn: &mut Connection) -> Result<Vec<EvaluationRow>, String> {
+    let intent = compile_intent(EVALUATION_INTENT)?;
+    let returned = conn
+        .query_with_params(&intent.query, intent.params.clone())
+        .map_err(|error| format!("error: the evaluation intent query failed: {error}"))?;
+    let columns = &returned.header.columns;
+    let mut rows = Vec::new();
+    for row in &returned.rows {
+        rows.push((
+            row_text_by_column(row, columns, "model").to_owned(),
+            row_text_by_column(row, columns, "model_label").to_owned(),
+            row_text_by_column(row, columns, "evaluation").to_owned(),
+            row_text_by_column(row, columns, "environment").to_owned(),
+            row_text_by_column(row, columns, "source").to_owned(),
+        ));
+    }
+    rows.sort();
+    Ok(rows)
+}
+
+fn simulation_evaluation_affected(environment: &str, pin_asset: &str, local_id: &str) -> bool {
+    environment == pin_asset || environment == local_id
+}
+
+fn evaluation_link_entry(
+    model: &str,
+    label: &str,
+    evaluation: &str,
+    environment: &str,
+    source: &str,
+) -> String {
+    let mut out = format!("  {model}  {label}\n");
+    out.push_str(&format!("    evaluation: {evaluation}\n"));
+    out.push_str(&format!("    environment: {environment}\n"));
+    out.push_str(&format!("    asserting_source: {source}\n"));
+    out
+}
+
+fn node_id_kinds(nodes: &[TableRow]) -> std::collections::BTreeMap<String, String> {
+    let mut kinds = std::collections::BTreeMap::new();
+    for row in nodes {
+        if let (Some(id), Some(kind)) = (column(row, "id"), column(row, "kind")) {
+            kinds.insert(id.to_owned(), kind.to_owned());
+        }
+    }
+    kinds
+}
+
+fn recorded_hardware_validation_links(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+) -> Vec<HardwareValidationLink> {
+    let kinds = node_id_kinds(nodes);
+    let mut links = Vec::new();
+    for (index, row) in edges.iter().enumerate() {
+        if column(row, "relation") != Some(HARDWARE_VALIDATION_RELATION) {
+            continue;
+        }
+        let name = format!("edge {}", index + 1);
+        let Ok(from) = row_text(row, "from", &name) else {
+            continue;
+        };
+        let Ok(to) = row_text(row, "to", &name) else {
+            continue;
+        };
+        let Some(kind) = kinds.get(to) else {
+            continue;
+        };
+        if kind != REAL_HARDWARE_VALIDATION_KIND {
+            continue;
+        }
+        let Ok(source) = row_text(row, "asserting_source", &name) else {
+            continue;
+        };
+        links.push(HardwareValidationLink {
+            model: from.to_owned(),
+            validation: to.to_owned(),
+            source: source.to_owned(),
+        });
+    }
+    links.sort_by(|left, right| {
+        (&left.model, &left.validation, &left.source).cmp(&(
+            &right.model,
+            &right.validation,
+            &right.source,
+        ))
+    });
+    links
+}
+
+fn hardware_validation_affected(
+    link: &HardwareValidationLink,
+    affected: &BTreeSet<String>,
+) -> bool {
+    affected.contains(&link.model) || affected.contains(&link.validation)
+}
+
+fn hardware_validation_link_entry(link: &HardwareValidationLink) -> String {
+    format!(
+        "  {}\n    validation: {}\n    asserting_source: {}\n",
+        link.model, link.validation, link.source
+    )
+}
+
 fn affected_node_ids(
     pin_asset: &str,
     links: &[LinkRow],
@@ -307,15 +433,30 @@ fn affected_node_ids(
     ids
 }
 
-fn render_preflight(
-    snapshot_id: &str,
-    robot_id: &str,
-    overlay: &Overlay,
-    bundle_nodes: &[TableRow],
-    links: &[LinkRow],
-    models: &[ModelRow],
-    groups: &[ConflictGroup],
-) -> Result<String, String> {
+struct PreflightReport<'a> {
+    snapshot_id: &'a str,
+    robot_id: &'a str,
+    overlay: &'a Overlay,
+    bundle_nodes: &'a [TableRow],
+    bundle_edges: &'a [TableRow],
+    links: &'a [LinkRow],
+    models: &'a [ModelRow],
+    evaluation_rows: &'a [EvaluationRow],
+    groups: &'a [ConflictGroup],
+}
+
+fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
+    let PreflightReport {
+        snapshot_id,
+        robot_id,
+        overlay,
+        bundle_nodes,
+        bundle_edges,
+        links,
+        models,
+        evaluation_rows,
+        groups,
+    } = report;
     let local_id = local_node_id(&overlay.overlay_id);
     let mut out = format!(
         "Preflight {} on bundle {} for {robot_id} (Ontographia intents on Relate; local only, nothing written)\n",
@@ -353,6 +494,37 @@ fn render_preflight(
     );
 
     let affected = affected_node_ids(&overlay.pin.asset, links, models, &local_id);
+    let evaluation_entries: Vec<String> = evaluation_rows
+        .iter()
+        .filter(|(_, _, _, environment, _)| {
+            simulation_evaluation_affected(environment, &overlay.pin.asset, &local_id)
+        })
+        .map(|(model, label, evaluation, environment, source)| {
+            evaluation_link_entry(model, label, evaluation, environment, source)
+        })
+        .collect();
+    section(
+        &mut out,
+        "Affected public simulation evaluation links",
+        &evaluation_entries,
+    );
+
+    let hardware_links = recorded_hardware_validation_links(bundle_nodes, bundle_edges);
+    if hardware_links.is_empty() {
+        out.push_str("Public real-hardware validation links in the recorded bundle: none\n");
+    } else {
+        let hardware_entries: Vec<String> = hardware_links
+            .iter()
+            .filter(|link| hardware_validation_affected(link, &affected))
+            .map(hardware_validation_link_entry)
+            .collect();
+        section(
+            &mut out,
+            "Affected public real-hardware validation links",
+            &hardware_entries,
+        );
+    }
+
     let mut on_asset = Vec::new();
     let mut other = Vec::new();
     for group in groups {
@@ -390,16 +562,19 @@ pub(crate) fn preflight_bundle(bundle_dir: &str, overlay_path: &str) -> Result<S
 
     let mut conn = load_graph(&joined_nodes, &joined_edges)?;
     let (links, models) = run_intents(&mut conn, &intents)?;
+    let evaluation_rows = query_evaluation_rows(&mut conn)?;
 
-    render_preflight(
-        &bundle.snapshot_id,
-        &robot_id,
-        &overlay,
-        &bundle.nodes,
-        &links,
-        &models,
-        &groups,
-    )
+    render_preflight(PreflightReport {
+        snapshot_id: &bundle.snapshot_id,
+        robot_id: &robot_id,
+        overlay: &overlay,
+        bundle_nodes: &bundle.nodes,
+        bundle_edges: &bundle.edges,
+        links: &links,
+        models: &models,
+        evaluation_rows: &evaluation_rows,
+        groups: &groups,
+    })
 }
 
 #[cfg(test)]
@@ -431,16 +606,123 @@ mod tests {
             join_bundle(&bundle.nodes, &bundle.edges, &groups, overlay, &robot_id).expect("join");
         let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");
         let (links, models) = run_intents(&mut conn, &intents).expect("intents run");
-        render_preflight(
-            &bundle.snapshot_id,
-            &robot_id,
+        let evaluation_rows = query_evaluation_rows(&mut conn).expect("evaluations");
+        render_preflight(PreflightReport {
+            snapshot_id: &bundle.snapshot_id,
+            robot_id: &robot_id,
             overlay,
-            &bundle.nodes,
-            &links,
-            &models,
-            &groups,
-        )
+            bundle_nodes: &bundle.nodes,
+            bundle_edges: &bundle.edges,
+            links: &links,
+            models: &models,
+            evaluation_rows: &evaluation_rows,
+            groups: &groups,
+        })
         .expect("render")
+    }
+
+    #[test]
+    fn search_bundle_reports_no_affected_evaluations_and_no_hardware_rows() {
+        let out = run_preflight_on_joined(&search_bundle(), &fixture_overlay());
+        assert!(
+            out.contains("Affected public simulation evaluation links: none\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("Public real-hardware validation links in the recorded bundle: none\n"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("latchbench-so101-rj45-insertion"),
+            "must not fabricate evaluation links:\n{out}"
+        );
+    }
+
+    #[test]
+    fn search_bundle_without_evaluation_rows_reports_explicit_hardware_absence() {
+        let out = run_preflight_on_joined(&search_bundle(), &fixture_overlay());
+        assert!(
+            out.contains("Public real-hardware validation links in the recorded bundle: none\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn simulation_evaluation_on_local_overlay_environment_is_affected() {
+        let bundle = search_bundle();
+        let overlay = fixture_overlay();
+        let local_id = local_node_id(&overlay.overlay_id);
+        let intents = compile_intents().expect("intents");
+        let robot_id = pinned_robot_id(&intents).expect("robot");
+        let groups = conflict_groups(&bundle.conflicts).expect("groups");
+        let (mut joined_nodes, mut joined_edges) =
+            join_bundle(&bundle.nodes, &bundle.edges, &groups, &overlay, &robot_id).expect("join");
+        let retrieved = "2026-12-02T12:00:00Z";
+        let source =
+            "https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90";
+        let model = "zz-local-env-eval-model";
+        let evaluation = "zz-local-env-eval";
+        joined_nodes.push(vec![
+            ("id".to_owned(), Some(model.to_owned())),
+            ("kind".to_owned(), Some("Model".to_owned())),
+            (
+                "label".to_owned(),
+                Some("Synthetic model for local overlay environment eval".to_owned()),
+            ),
+            ("source_url".to_owned(), Some(source.to_owned())),
+            ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        ]);
+        joined_nodes.push(vec![
+            ("id".to_owned(), Some(evaluation.to_owned())),
+            ("kind".to_owned(), Some("SimulationEvaluation".to_owned())),
+            (
+                "label".to_owned(),
+                Some("Evaluation run on the local overlay simulation asset only".to_owned()),
+            ),
+            ("source_url".to_owned(), Some(source.to_owned())),
+            ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
+        ]);
+        joined_edges.push(vec![
+            ("from".to_owned(), Some(model.to_owned())),
+            ("to".to_owned(), Some(evaluation.to_owned())),
+            ("relation".to_owned(), Some("evaluated_in".to_owned())),
+            ("asserting_source".to_owned(), Some(source.to_owned())),
+        ]);
+        joined_edges.push(vec![
+            ("from".to_owned(), Some(evaluation.to_owned())),
+            ("to".to_owned(), Some(local_id.clone())),
+            ("relation".to_owned(), Some("run_on".to_owned())),
+            ("asserting_source".to_owned(), Some(source.to_owned())),
+        ]);
+
+        let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");
+        let (links, models) = run_intents(&mut conn, &intents).expect("intents");
+        let evaluation_rows = query_evaluation_rows(&mut conn).expect("evaluations");
+        let out = render_preflight(PreflightReport {
+            snapshot_id: &bundle.snapshot_id,
+            robot_id: &robot_id,
+            overlay: &overlay,
+            bundle_nodes: &bundle.nodes,
+            bundle_edges: &bundle.edges,
+            links: &links,
+            models: &models,
+            evaluation_rows: &evaluation_rows,
+            groups: &groups,
+        })
+        .expect("render");
+
+        assert!(
+            out.contains("Affected public simulation evaluation links:\n  zz-local-env-eval-model"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("    environment: {local_id}\n")),
+            "{out}"
+        );
+        assert!(
+            !out.contains("    environment: robotstudio_so101\n"),
+            "must match local overlay id, not only the pinned public asset id:\n{out}"
+        );
     }
 
     #[test]
@@ -475,7 +757,7 @@ mod tests {
         assert_eq!(again, expected);
     }
 
-    /// Every `src/*.rs` module linked into the binary except the live fetch commands.
+    /// Every production `src/**/*.rs` module linked into the binary except live fetch.
     const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         ("ask.rs", include_str!("ask.rs")),
         ("ask_search.rs", include_str!("ask_search.rs")),
@@ -484,6 +766,10 @@ mod tests {
         ("collect_search.rs", include_str!("collect_search.rs")),
         ("compare.rs", include_str!("compare.rs")),
         ("evaluations.rs", include_str!("evaluations.rs")),
+        (
+            "hardware_validations/mod.rs",
+            include_str!("hardware_validations/mod.rs"),
+        ),
         ("front_matter.rs", include_str!("front_matter.rs")),
         ("json.rs", include_str!("json.rs")),
         ("lib.rs", include_str!("lib.rs")),
@@ -960,23 +1246,47 @@ mod tests {
         assert!(err.contains("uses"), "{err}");
     }
 
+    fn production_src_rs_files() -> BTreeSet<String> {
+        use std::path::Path;
+        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = BTreeSet::new();
+        fn walk(dir: &Path, base: &Path, out: &mut BTreeSet<String>) {
+            for entry in std::fs::read_dir(dir)
+                .unwrap_or_else(|error| panic!("read src directory '{}': {error}", dir.display()))
+            {
+                let path = entry.expect("src entry").path();
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                    let relative = path
+                        .strip_prefix(base)
+                        .unwrap_or_else(|error| {
+                            panic!("path '{}' is not under src: {error}", path.display())
+                        })
+                        .to_string_lossy()
+                        .into_owned();
+                    out.insert(relative);
+                }
+            }
+        }
+        walk(&src_dir, &src_dir, &mut files);
+        files
+    }
+
     #[test]
     fn offline_production_modules_cover_all_non_live_src_files() {
-        let src_dir = format!("{}/src", env!("CARGO_MANIFEST_DIR"));
         let scanned: BTreeSet<&str> = OFFLINE_PRODUCTION_SOURCES
             .iter()
             .map(|(name, _)| *name)
             .collect();
-        let excluded = ["live.rs", "tests.rs", "helper_tests.rs"];
-        for entry in std::fs::read_dir(&src_dir).expect("read src") {
-            let name = entry.expect("entry").file_name();
-            let name = name.to_string_lossy();
-            if !name.ends_with(".rs") || excluded.contains(&name.as_ref()) {
+        let excluded = ["live.rs", "http_bundle.rs", "tests.rs", "helper_tests.rs"];
+        for relative in production_src_rs_files() {
+            if excluded.contains(&relative.as_str()) {
                 continue;
             }
             assert!(
-                scanned.contains(name.as_ref()),
-                "OFFLINE_PRODUCTION_SOURCES must include src/{name}"
+                scanned.contains(relative.as_str()),
+                "OFFLINE_PRODUCTION_SOURCES must include src/{relative}"
             );
         }
         for (module, source) in OFFLINE_PRODUCTION_SOURCES {

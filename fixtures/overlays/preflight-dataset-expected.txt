@@ -15,6 +15,8 @@ Public models derived from those datasets:
   DozenDucc/smolvla3  DozenDucc/smolvla3 model
     derived_from: 3
     asserting_source: https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md
+Affected public simulation evaluation links: none
+Public real-hardware validation links in the recorded bundle: none
 Unresolved public conflicts on affected assets:
   [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF
     claim: 608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)

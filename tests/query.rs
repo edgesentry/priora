@@ -421,3 +421,107 @@ fn query_unlinked_opened_evaluation_sources_matches_ask_evaluations() {
         .collect();
     assert_eq!(query_ids, ask_ids);
 }
+
+fn unlinked_hardware_ids_from_ask(stdout: &str) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let mut section = false;
+    for line in stdout.lines() {
+        if line.starts_with("Unlinked opened hardware validation sources") {
+            section = !line.contains(": none");
+            continue;
+        }
+        if section && line.starts_with("  ") && !line.starts_with("    ") {
+            ids.insert(line.split_whitespace().next().unwrap().to_owned());
+        }
+    }
+    ids
+}
+
+fn hardware_absence_from_ask(stdout: &str) -> (String, String, String) {
+    let mut section = false;
+    let mut id = String::new();
+    let mut statement = String::new();
+    let mut source = String::new();
+    for line in stdout.lines() {
+        if line.starts_with("Real-hardware validation absence") {
+            section = !line.contains("not recorded");
+            continue;
+        }
+        if line.starts_with("Unlinked opened hardware") {
+            break;
+        }
+        if !section {
+            continue;
+        }
+        if line.starts_with("  ") && !line.starts_with("    ") {
+            id = line.split_whitespace().next().unwrap().to_owned();
+        }
+        if let Some(text) = line.strip_prefix("    statement: ") {
+            statement = text.to_owned();
+        }
+        if let Some(text) = line.strip_prefix("    asserting_source: ") {
+            source = text.to_owned();
+        }
+    }
+    assert!(!id.is_empty(), "expected an absence row in ask output");
+    (id, statement, source)
+}
+
+#[test]
+fn query_hardware_validations_intent_matches_ask_hardware_on_bundle() {
+    let dir = fixture_dir("bundles/so101-hardware-validations");
+    let intent = intent_path("hardware_validations_on_robot");
+    let ask = success(priora(&["ask-hardware-validations", dir.as_str()]));
+    let rows = query_rows(&dir, &intent);
+    assert!(
+        rows.is_empty(),
+        "the recorded bundle has no linked real-hardware validations"
+    );
+    assert!(
+        ask.contains("Real-hardware validations linked to SO-101"),
+        "ask-hardware-validations should print the linked section"
+    );
+    assert!(
+        ask.contains(": none\n"),
+        "linked hardware section should be empty on this fixture"
+    );
+}
+
+#[test]
+fn query_real_hardware_validation_absence_matches_ask_hardware_on_bundle() {
+    let dir = fixture_dir("bundles/so101-hardware-validations");
+    let intent = intent_path("real_hardware_validation_absence_on_robot");
+    let ask = success(priora(&["ask-hardware-validations", dir.as_str()]));
+    let rows = query_rows(&dir, &intent);
+    assert_eq!(rows.len(), 1, "expected one absence row from query");
+    let row = &rows[0];
+    let (ask_id, ask_statement, ask_source) = hardware_absence_from_ask(&ask);
+    assert_eq!(row["id"].as_str().unwrap(), ask_id);
+    assert_eq!(row["statement"].as_str().unwrap(), ask_statement);
+    assert_eq!(asserting_source(row), ask_source);
+    let checked = row["checked_source_count"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| {
+            row["checked_source_count"]
+                .as_i64()
+                .map(|count| count.to_string())
+        })
+        .unwrap_or_default();
+    assert_eq!(checked, "8");
+}
+
+#[test]
+fn query_unlinked_opened_hardware_validation_sources_matches_ask_hardware() {
+    let dir = fixture_dir("bundles/so101-hardware-validations");
+    let intent = intent_path("unlinked_opened_hardware_validation_sources");
+    let ask = success(priora(&["ask-hardware-validations", dir.as_str()]));
+    let rows = query_rows(&dir, &intent);
+    let ask_ids = unlinked_hardware_ids_from_ask(&ask);
+    let query_ids: BTreeSet<_> = rows
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(query_ids, ask_ids);
+    assert_eq!(query_ids.len(), 8);
+}
