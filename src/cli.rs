@@ -76,7 +76,7 @@ Options:
   -V, --version  Print version and exit
 ";
 
-pub(crate) fn run(args: &[String]) -> Result<String, String> {
+pub fn run(args: &[String]) -> Result<String, String> {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         return Ok(USAGE.to_owned());
     }

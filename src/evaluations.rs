@@ -153,6 +153,38 @@ pub(crate) fn missing_required_field(record: &Json) -> &'static str {
     }
 }
 
+/// Every opened record except the linkable LatchBench source, keyed by record id.
+pub fn opened_unlinked_missing_required_fields(
+    records_path: &str,
+) -> Result<std::collections::BTreeMap<String, &'static str>, String> {
+    let raw = fs::read_to_string(records_path)
+        .map_err(|error| format!("error: cannot read records '{records_path}': {error}"))?;
+    let records = Parser::new(&raw)
+        .parse()
+        .map_err(|error| format!("error: invalid records '{records_path}': {error}"))?;
+    let list = records
+        .get("records")
+        .and_then(Json::as_arr)
+        .ok_or_else(|| format!("error: records '{records_path}' has no 'records' array"))?;
+    let mut out = std::collections::BTreeMap::new();
+    for record in list {
+        let id = record_id(record)?;
+        if id == RECORD_ID {
+            continue;
+        }
+        if !matches!(record.get("opened"), Some(Json::Bool(true))) {
+            return Err(format!("error: record '{id}' was not opened"));
+        }
+        if out
+            .insert(id.to_owned(), missing_required_field(record))
+            .is_some()
+        {
+            return Err(format!("error: records list has duplicate id '{id}'"));
+        }
+    }
+    Ok(out)
+}
+
 fn opened_source_label(record: &Json) -> String {
     let text = page_text(record, &["contains"]);
     if text.chars().count() <= 120 {
@@ -798,6 +830,15 @@ mod tests {
             intent.query,
             golden["query"].as_str().expect("golden query")
         );
+        let params = golden["params"].as_object().expect("golden params");
+        assert_eq!(intent.params.len(), params.len());
+        for (name, expected) in params {
+            assert_eq!(
+                intent.params.get(name).and_then(Value::as_string),
+                expected.as_str(),
+                "{name}"
+            );
+        }
         assert!(intent
             .query
             .contains("MATCH (source:OpenedEvaluationSource)"));

@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+
+use priora::evaluations::opened_unlinked_missing_required_fields;
 
 use parquet::file::reader::SerializedFileReader;
 use parquet::record::reader::RowIter;
@@ -85,22 +87,6 @@ fn cell<'a>(row: &'a Row, name: &str) -> Option<&'a str> {
         .and_then(|(_, value)| value.as_deref())
 }
 
-const EXPECTED_UNLINKED: [(&str, &str); 7] = [
-    (
-        "davidlinjiahao-so101-mujoco-pickplace",
-        "environment_or_asset_version",
-    ),
-    ("lerobot-so101-tabletop-mujoco", "model_version"),
-    (
-        "nvidia-so101-sim-evaluation",
-        "environment_or_asset_version",
-    ),
-    ("so101-bench-arxiv", "model_version"),
-    ("so101-bench-github", "robot-specific environment version"),
-    ("so101-bench-leaderboard", "model_version"),
-    ("so101-bench-project", "environment_or_asset_version"),
-];
-
 #[test]
 fn ask_evaluations_matches_the_so101_sources_golden_byte_for_byte() {
     let bundle = fixture("bundles/so101-evaluation-sources");
@@ -152,17 +138,37 @@ fn collector_reproduces_the_so101_evaluation_bundle_byte_for_byte() {
 
 #[test]
 fn missing_required_field_matches_the_linkability_writeup_for_each_opened_source() {
+    let records = fixture("evaluation-candidate-records.json");
+    let expected = opened_unlinked_missing_required_fields(&records.display().to_string())
+        .expect("opened unlinked fields from the records fixture");
     let nodes = read_rows(&fixture("bundles/so101-evaluation-sources/nodes.parquet"));
-    for (id, expected) in EXPECTED_UNLINKED {
-        let row = nodes
-            .iter()
-            .find(|row| cell(row, "id") == Some(id))
-            .unwrap_or_else(|| panic!("missing node {id}"));
-        assert_eq!(cell(row, "kind"), Some("OpenedEvaluationSource"), "{id}");
-        assert_eq!(cell(row, "missing_required_field"), Some(expected), "{id}");
+    let mut committed: BTreeMap<&str, &str> = BTreeMap::new();
+    for row in &nodes {
+        if cell(row, "kind") != Some("OpenedEvaluationSource") {
+            continue;
+        }
+        let id = cell(row, "id").expect("OpenedEvaluationSource node id");
+        let field = cell(row, "missing_required_field")
+            .expect("OpenedEvaluationSource missing_required_field");
         assert_eq!(cell(row, "seed"), None, "{id}");
         assert_eq!(cell(row, "score"), None, "{id}");
+        assert!(
+            committed.insert(id, field).is_none(),
+            "duplicate OpenedEvaluationSource node {id}"
+        );
     }
+    assert_eq!(
+        committed.len(),
+        expected.len(),
+        "the bundle must carry one unlinked node per non-LatchBench opened record"
+    );
+    assert_eq!(
+        committed
+            .iter()
+            .map(|(id, field)| ((*id).to_owned(), *field))
+            .collect::<BTreeMap<_, _>>(),
+        expected
+    );
 }
 
 #[test]

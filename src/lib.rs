@@ -1,0 +1,23 @@
+//! priora library (CLI binary shares this crate root).
+
+pub mod ask;
+pub mod ask_search;
+pub mod bundle;
+pub mod cli;
+pub mod compare;
+pub mod evaluations;
+pub mod front_matter;
+pub mod json;
+pub mod live;
+pub mod parquet;
+pub mod preflight;
+pub mod rebuild;
+pub mod render;
+pub mod schema;
+pub mod search;
+pub mod traverse;
+
+#[cfg(test)]
+mod helper_tests;
+#[cfg(test)]
+mod tests;

@@ -10,31 +10,9 @@
 //! and `ask-evaluations` answers their committed intents from a static bundle.
 //! The binary name `priora` is provisional: the product name is undecided.
 
-mod ask;
-mod ask_search;
-mod bundle;
-mod cli;
-mod compare;
-mod evaluations;
-mod front_matter;
-mod json;
-mod live;
-mod parquet;
-mod preflight;
-mod rebuild;
-mod render;
-mod schema;
-mod search;
-mod traverse;
-
-#[cfg(test)]
-mod helper_tests;
-#[cfg(test)]
-mod tests;
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match cli::run(&args) {
+    match priora::cli::run(&args) {
         Ok(output) => print!("{output}"),
         Err(message) => {
             eprint!("{message}");
