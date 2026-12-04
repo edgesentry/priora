@@ -469,7 +469,7 @@ mod tests {
         let intent = compile_intent(INTENT).expect("compiled intent");
         let golden: serde_json::Value = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/intents/evaluations_on_robot_environment.compiled.json"
+            "/tests/golden/intents/evaluations_on_robot_environment.compiled.json"
         )))
         .expect("compiled golden");
         assert_eq!(
