@@ -201,7 +201,7 @@ fn collector_reproduces_the_bundle_and_exact_recorded_cells() {
                 ),
                 ("license", "Apache-2.0"),
                 ("metric", "telemetry-vs-oracle gap-closure"),
-                ("model_version", "GR00T N1.7 (v0 and v1 fine-tunes)"),
+                ("model_version", "GR00T N1.7 v0 and v1 fine-tunes"),
             ],
         ),
     ];
@@ -286,6 +286,30 @@ fn collector_refuses_unproven_records_without_writing() {
             "pinned environment versions",
         ),
         (
+            "arena-environment",
+            "IsaacLab-Arena aa36f19",
+            "IsaacLab-Arena deadbeef",
+            "pinned environment versions",
+        ),
+        (
+            "evaluated-in",
+            "GR00T N1.7 fine-tunes",
+            "GR00T N9 fine-tunes",
+            "evaluated_in the benchmark",
+        ),
+        (
+            "metric-exact",
+            "telemetry-vs-oracle gap-closure",
+            "gap-closure",
+            "does not state the metric",
+        ),
+        (
+            "score",
+            "\"seed\": {\n          \"present\": false\n        }",
+            "\"seed\": {\n          \"present\": false\n        },\n        \"score\": {\n          \"present\": true,\n          \"as_on_page\": \"42%\"\n        }",
+            "states a score",
+        ),
+        (
             "revision",
             "2bcf73de934389b70f99f9b3f36f77a6e87aff90",
             "not-40-hex",
@@ -305,16 +329,16 @@ fn collector_refuses_unproven_records_without_writing() {
         ),
         (
             "model",
-            "GR00T N1.7",
-            "GR00T N9",
-            "does not state GR00T N1.7",
+            "GR00T N1.7 v0 and v1 fine-tunes",
+            "GR00T N9 v0 and v1 fine-tunes",
+            "does not state the model_version",
         ),
         ("license", "Apache-2.0", "MIT", "does not state Apache-2.0"),
         (
             "metric",
-            "gap-closure metric",
-            "gap metric",
-            "does not state the gap-closure metric",
+            "telemetry-vs-oracle gap-closure",
+            "telemetry-vs-oracle gap metric",
+            "does not state the metric",
         ),
         (
             "url",

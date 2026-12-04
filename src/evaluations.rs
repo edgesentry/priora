@@ -10,7 +10,11 @@ use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table, Tab
 const RECORD_ID: &str = "latchbench-github";
 const RECORD_URL: &str = "https://github.com/UD-Y/latchbench";
 const INTENT: &str = "evaluations_on_robot_environment";
-
+const MODEL_VERSION: &str = "GR00T N1.7 v0 and v1 fine-tunes";
+const ENV_SO101_PIN: &str = "isaaclab-so101 12a3ecc";
+const ENV_ARENA_PIN: &str = "IsaacLab-Arena aa36f19";
+const METRIC: &str = "telemetry-vs-oracle gap-closure";
+const LICENSE: &str = "Apache-2.0";
 fn field<'a>(value: &'a Json, path: &[&str]) -> Option<&'a Json> {
     path.iter().try_fold(value, |value, key| value.get(key))
 }
@@ -27,7 +31,39 @@ fn require(condition: bool, cause: &str) -> Result<(), String> {
     }
 }
 
-fn checked_source(record: &Json) -> Result<(&str, String), String> {
+fn record_corpus(record: &Json) -> String {
+    let mut parts = vec![page_text(record, &["contains"])];
+    parts.push(page_text(record, &["license", "as_on_page"]));
+    for key in [
+        "model_version",
+        "environment_or_asset_version",
+        "seed",
+        "license",
+        "score",
+    ] {
+        parts.push(page_text(record, &["provenance_fields", key, "as_on_page"]));
+    }
+    parts.join("\n")
+}
+
+fn require_stated(corpus: &str, stated: &str, cause: &str) -> Result<(), String> {
+    require(corpus.contains(stated), cause)
+}
+
+fn provenance_field_absent(record: &Json, name: &str) -> bool {
+    !matches!(
+        field(record, &["provenance_fields", name]).and_then(|field| field.get("present")),
+        Some(Json::Bool(true))
+    )
+}
+
+struct CheckedRecord<'a> {
+    retrieved_at: &'a str,
+    source: String,
+    environment_version: String,
+}
+
+fn checked_source(record: &Json) -> Result<CheckedRecord<'_>, String> {
     require(
         matches!(record.get("opened"), Some(Json::Bool(true))),
         "was not opened",
@@ -42,46 +78,56 @@ fn checked_source(record: &Json) -> Result<(&str, String), String> {
                 .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
         "has no 40-character lowercase hex pinned revision",
     )?;
-    require(
-        page_text(
-            record,
-            &["provenance_fields", "model_version", "as_on_page"],
-        )
-        .contains("GR00T N1.7"),
-        "does not state GR00T N1.7",
-    )?;
-    let environment = page_text(
-        record,
-        &[
-            "provenance_fields",
-            "environment_or_asset_version",
-            "as_on_page",
-        ],
-    );
-    require(
-        environment.contains("isaaclab-so101 12a3ecc")
-            && environment.contains("IsaacLab-Arena aa36f19"),
+    let corpus = record_corpus(record);
+    require_stated(&corpus, MODEL_VERSION, "does not state the model_version")?;
+    require_stated(
+        &corpus,
+        ENV_SO101_PIN,
         "does not state both pinned environment versions",
     )?;
-    require(
-        page_text(record, &["license", "as_on_page"]).contains("Apache-2.0"),
-        "does not state Apache-2.0",
+    require_stated(
+        &corpus,
+        ENV_ARENA_PIN,
+        "does not state both pinned environment versions",
     )?;
-    require(
-        page_text(record, &["contains"]).contains("gap-closure metric"),
-        "does not state the gap-closure metric",
+    require_stated(&corpus, METRIC, "does not state the metric")?;
+    require_stated(&corpus, LICENSE, "does not state Apache-2.0")?;
+    require_stated(
+        &corpus,
+        "GR00T N1.7 fine-tunes",
+        "does not state a model evaluated_in the benchmark",
     )?;
-    // A stated seed is outside this increment; never discard or invent one.
+    require_stated(
+        &corpus,
+        "Pinned versions:",
+        "does not state an evaluation run_on a pinned environment",
+    )?;
+    require_stated(
+        &corpus,
+        "SO-101 RJ45 insertion",
+        "does not state an environment that describes SO-101",
+    )?;
+    require_stated(
+        &corpus,
+        "isaaclab-so101",
+        "does not state an environment that describes SO-101",
+    )?;
+    // A stated seed or score is outside this increment; never discard or invent either.
     require(
-        matches!(
-            field(record, &["provenance_fields", "seed"]).and_then(|seed| seed.get("present")),
-            Some(Json::Bool(false))
-        ),
+        provenance_field_absent(record, "seed"),
         "states a seed, which this collector does not model",
+    )?;
+    require(
+        provenance_field_absent(record, "score"),
+        "states a score, which this collector does not model",
     )?;
     let retrieved_at = text(record, "retrieved_at", "latchbench-github record")
         .map_err(|error| format!("error: {error}"))?;
-    Ok((retrieved_at, format!("{url}/tree/{revision}")))
+    Ok(CheckedRecord {
+        retrieved_at,
+        source: format!("{url}/tree/{revision}"),
+        environment_version: format!("{ENV_SO101_PIN}; {ENV_ARENA_PIN}"),
+    })
 }
 
 fn node(
@@ -113,7 +159,9 @@ fn edge(from: &str, to: &str, relation: &str, source: &str) -> Json {
 }
 
 fn latchbench_document(record: &Json) -> Result<Json, String> {
-    let (retrieved, source) = checked_source(record)?;
+    let checked = checked_source(record)?;
+    let retrieved = checked.retrieved_at;
+    let source = checked.source;
     let model = "gr00t-n1.7-latchbench-finetunes";
     let evaluation = "latchbench-so101-rj45-insertion";
     let environment = "isaaclab-so101";
@@ -142,16 +190,13 @@ fn latchbench_document(record: &Json) -> Result<Json, String> {
             retrieved,
             &source,
             vec![
-                (
-                    "model_version",
-                    string_value("GR00T N1.7 (v0 and v1 fine-tunes)"),
-                ),
+                ("model_version", string_value(MODEL_VERSION)),
                 (
                     "environment_version",
-                    string_value("isaaclab-so101 12a3ecc; IsaacLab-Arena aa36f19"),
+                    string_value(&checked.environment_version),
                 ),
-                ("license", string_value("Apache-2.0")),
-                ("metric", string_value("telemetry-vs-oracle gap-closure")),
+                ("license", string_value(LICENSE)),
+                ("metric", string_value(METRIC)),
                 ("score", Json::Null),
                 ("seed", Json::Null),
             ],
@@ -197,18 +242,27 @@ pub(crate) fn collect_latchbench(records_path: &str, out_dir: &str) -> Result<St
     ))
 }
 
-fn value(row: &[Value], index: usize) -> &str {
+fn column_value<'a>(columns: &[String], row: &'a [Value], name: &str) -> &'a str {
+    let index = columns
+        .iter()
+        .position(|column| column == name)
+        .unwrap_or(columns.len());
     row.get(index).and_then(Value::as_string).unwrap_or("")
 }
 
-fn provenance(row: &[Value], index: usize) -> &str {
-    match value(row, index) {
+fn provenance<'a>(columns: &'a [String], row: &'a [Value], name: &str) -> &'a str {
+    match column_value(columns, row, name) {
         "" => "missing",
         value => value,
     }
 }
 
-fn render_answer(robot_id: &str, snapshot_id: &str, rows: &[Vec<Value>]) -> String {
+fn render_answer(
+    robot_id: &str,
+    snapshot_id: &str,
+    columns: &[String],
+    rows: &[Vec<Value>],
+) -> String {
     let heading = format!(
         "Simulation evaluations linked to {robot_id} (Ontographia intent on Relate, bundle {snapshot_id})"
     );
@@ -217,20 +271,33 @@ fn render_answer(robot_id: &str, snapshot_id: &str, rows: &[Vec<Value>]) -> Stri
     }
     let mut out = format!("{heading}:\n");
     for row in rows {
-        out.push_str(&format!("  {}  {}\n", value(row, 0), value(row, 1)));
-        out.push_str(&format!("    evaluation: {}\n", value(row, 2)));
-        out.push_str(&format!("    environment: {}\n", value(row, 9)));
-        for (name, index) in [
-            ("model_version", 3),
-            ("environment_version", 4),
-            ("license", 5),
-            ("metric", 7),
-            ("seed", 6),
-            ("score", 8),
+        out.push_str(&format!(
+            "  {}  {}\n",
+            column_value(columns, row, "model"),
+            column_value(columns, row, "model_label")
+        ));
+        out.push_str(&format!(
+            "    evaluation: {}\n",
+            column_value(columns, row, "evaluation")
+        ));
+        out.push_str(&format!(
+            "    environment: {}\n",
+            column_value(columns, row, "environment")
+        ));
+        for name in [
+            "model_version",
+            "environment_version",
+            "license",
+            "metric",
+            "seed",
+            "score",
         ] {
-            out.push_str(&format!("    {name}: {}\n", provenance(row, index)));
+            out.push_str(&format!("    {name}: {}\n", provenance(columns, row, name)));
         }
-        out.push_str(&format!("    asserting_source: {}\n", value(row, 10)));
+        out.push_str(&format!(
+            "    asserting_source: {}\n",
+            column_value(columns, row, "source")
+        ));
     }
     out
 }
@@ -246,7 +313,12 @@ fn answer_rows(
     let returned = graph
         .query_with_params(&intent.query, intent.params.clone())
         .map_err(|error| format!("error: the evaluation intent query failed: {error}"))?;
-    Ok(render_answer(&intent.robot_id, snapshot_id, &returned.rows))
+    Ok(render_answer(
+        &intent.robot_id,
+        snapshot_id,
+        &returned.header.columns,
+        &returned.rows,
+    ))
 }
 
 pub(crate) fn ask_evaluations(bundle_dir: &str) -> Result<String, String> {
@@ -258,6 +330,20 @@ pub(crate) fn ask_evaluations(bundle_dir: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EVALUATION_RETURN_COLUMNS: [&str; 11] = [
+        "model",
+        "model_label",
+        "evaluation",
+        "model_version",
+        "environment_version",
+        "license",
+        "seed",
+        "metric",
+        "score",
+        "environment",
+        "source",
+    ];
     use crate::bundle::validate_bundle_rows;
     use crate::parquet::read_table;
 
@@ -351,7 +437,7 @@ mod tests {
             "{out}"
         );
         assert_eq!(
-            out.matches("    model_version: GR00T N1.7 (v0 and v1 fine-tunes)\n")
+            out.matches(&format!("    model_version: {MODEL_VERSION}\n"))
                 .count(),
             2
         );
@@ -416,6 +502,21 @@ mod tests {
         }
         assert!(intent.query.contains("-[link:evaluated_in]->"));
         assert!(intent.query.contains("link.asserting_source AS source"));
+        let return_tail = intent
+            .query
+            .split("RETURN ")
+            .nth(1)
+            .and_then(|tail| tail.split("ORDER BY").next())
+            .expect("compiled RETURN");
+        let columns: Vec<&str> = return_tail
+            .split(',')
+            .map(|part| {
+                part.split_whitespace()
+                    .next_back()
+                    .expect("RETURN column alias")
+            })
+            .collect();
+        assert_eq!(columns, EVALUATION_RETURN_COLUMNS);
     }
 
     #[test]

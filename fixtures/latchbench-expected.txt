@@ -2,7 +2,7 @@ Simulation evaluations linked to SO-101 (Ontographia intent on Relate, bundle la
   gr00t-n1.7-latchbench-finetunes  GR00T N1.7 fine-tunes v0 and v1 (LatchBench README)
     evaluation: latchbench-so101-rj45-insertion
     environment: isaaclab-so101
-    model_version: GR00T N1.7 (v0 and v1 fine-tunes)
+    model_version: GR00T N1.7 v0 and v1 fine-tunes
     environment_version: isaaclab-so101 12a3ecc; IsaacLab-Arena aa36f19
     license: Apache-2.0
     metric: telemetry-vs-oracle gap-closure
