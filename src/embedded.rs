@@ -167,8 +167,9 @@ mod tests {
 
     #[test]
     fn refuses_fixtures_output_relative_to_discovered_repo_root() {
+        // cargo runs unit tests with the manifest directory as cwd; tests in
+        // this binary share one process cwd, so none of them may change it.
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        std::env::set_current_dir(&manifest).expect("cwd");
         for inside in [
             "fixtures",
             "fixtures/live-search-guard-unit",
@@ -186,14 +187,11 @@ mod tests {
     }
 
     #[test]
-    fn refuses_absolute_fixtures_path_when_cwd_is_outside_any_checkout() {
+    fn refuses_absolute_fixtures_path_found_from_the_output_path() {
+        // The cwd-outside-any-checkout case runs in a subprocess in
+        // tests/fixtures_guard_cross_build.rs; here the root is found from
+        // the absolute output path alone.
         let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let outside =
-            std::env::temp_dir().join(format!("priora-outside-cwd-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&outside);
-        fs::create_dir_all(&outside).expect("outside cwd");
-        std::env::set_current_dir(&outside).expect("cwd");
-        assert!(!is_priora_repository_root(&outside));
 
         let probe = manifest.join(format!(
             "fixtures/issue-94-absolute-outside-cwd-unit-probe-{}",
@@ -210,7 +208,6 @@ mod tests {
             "{err}"
         );
         assert!(!probe.exists());
-        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]
@@ -219,11 +216,32 @@ mod tests {
             std::env::temp_dir().join(format!("priora-not-a-repo-{}", std::process::id()));
         let _ = fs::remove_dir_all(&outside);
         fs::create_dir_all(outside.join("fixtures")).expect("fixtures dir");
-        std::env::set_current_dir(&outside).expect("cwd");
         assert!(!is_priora_repository_root(&outside));
-        guard_output_not_committed_fixtures("fixtures/anywhere", "live-search")
+        let anywhere = outside.join("fixtures/anywhere");
+        guard_output_not_committed_fixtures(anywhere.to_str().expect("utf-8 path"), "live-search")
             .expect("outside the priora repo, fixtures is an ordinary directory name");
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn unit_tests_never_change_the_shared_process_cwd() {
+        // Unit tests run in parallel threads of one process and many use
+        // paths relative to the manifest directory, so a cwd change in one
+        // test makes others fail at random.
+        let needle = ["set_current", "_dir("].concat();
+        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        for entry in fs::read_dir(&src).expect("read src/") {
+            let path = entry.expect("src entry").path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("read source");
+            assert!(
+                !text.contains(&needle),
+                "{} changes the process cwd; run that case in a subprocess instead",
+                path.display()
+            );
+        }
     }
 
     #[test]
