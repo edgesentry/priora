@@ -75,7 +75,9 @@ fn failure(output: Output) -> String {
 }
 
 fn render(formula: &Path, readme: &Path) -> Output {
-    render_with(formula, readme, VERSION, MACOS_URL, MACOS_SHA, LINUX_URL, LINUX_SHA)
+    render_with(
+        formula, readme, VERSION, MACOS_URL, MACOS_SHA, LINUX_URL, LINUX_SHA,
+    )
 }
 
 fn render_with(
@@ -168,7 +170,10 @@ fn renders_binary_formula_and_inserts_readme_row() {
     } else {
         restored.join("\n")
     };
-    assert_eq!(restored, old_readme, "README changed besides the inserted row");
+    assert_eq!(
+        restored, old_readme,
+        "README changed besides the inserted row"
+    );
 
     // Idempotent rerun.
     let before_formula = fs::read(&formula).expect("formula bytes");
@@ -187,13 +192,7 @@ fn rejects_invalid_inputs_without_writing() {
     fs::copy(fixture("tap-readme.md"), &readme).expect("copy README");
 
     let stderr = failure(render_with(
-        &formula,
-        &readme,
-        "v1.2.3",
-        MACOS_URL,
-        MACOS_SHA,
-        LINUX_URL,
-        LINUX_SHA,
+        &formula, &readme, "v1.2.3", MACOS_URL, MACOS_SHA, LINUX_URL, LINUX_SHA,
     ));
     assert!(stderr.contains("must not start with v"), "stderr: {stderr}");
     assert!(!formula.exists(), "formula should not be written on error");
@@ -211,13 +210,7 @@ fn rejects_invalid_inputs_without_writing() {
     assert!(!formula.exists());
 
     let stderr = failure(render_with(
-        &formula,
-        &readme,
-        VERSION,
-        MACOS_URL,
-        MACOS_SHA,
-        LINUX_URL,
-        MACOS_SHA,
+        &formula, &readme, VERSION, MACOS_URL, MACOS_SHA, LINUX_URL, MACOS_SHA,
     ));
     assert!(stderr.contains("must differ"), "stderr: {stderr}");
     assert!(!formula.exists());
