@@ -548,14 +548,14 @@ fn bundle_and_collect_search_refuse_local_overlay_rows() {
         .iter()
         .find(|row| {
             row.iter()
-                .any(|(k, v)| k == "id" && v.as_deref() == Some("3"))
+                .any(|(k, v)| k == "id" && v.as_deref() == Some("youliangtan/so101-table-cleanup"))
         })
-        .expect("dataset 3")
+        .expect("youliangtan/so101-table-cleanup dataset")
         .clone();
     for (k, v) in &mut local_node {
         match k.as_str() {
             "id" => *v = Some("local:zz-dataset-probe".to_owned()),
-            "label" => *v = Some("local pin of 3".to_owned()),
+            "label" => *v = Some("local pin of youliangtan/so101-table-cleanup".to_owned()),
             _ => {}
         }
     }
@@ -567,10 +567,11 @@ fn bundle_and_collect_search_refuse_local_overlay_rows() {
     let mut local_edge = edges
         .iter()
         .find(|row| {
-            row.iter()
-                .any(|(k, v)| k == "from" && v.as_deref() == Some("3"))
+            row.iter().any(|(k, v)| {
+                k == "from" && v.as_deref() == Some("youliangtan/so101-table-cleanup")
+            })
         })
-        .expect("dataset 3 edge")
+        .expect("youliangtan/so101-table-cleanup edge")
         .clone();
     for (k, v) in &mut local_edge {
         if k == "from" {
@@ -1105,7 +1106,10 @@ fn emit_refuses_local_overlay_rows() {
     let input = temp.path().join("local-snapshot.json");
     let raw = fs::read_to_string(fixture("snapshot.json"))
         .expect("snapshot fixture")
-        .replace("\"id\": \"2\"", "\"id\": \"local:zz-dataset-probe\"");
+        .replace(
+            "\"id\": \"arash2060/so101-generalist-pretrain-v1\"",
+            "\"id\": \"local:zz-dataset-probe\"",
+        );
     fs::write(&input, raw).expect("write local snapshot");
     let out = temp.path().join("emitted.json");
     failure(

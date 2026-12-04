@@ -1,7 +1,5 @@
-use std::collections::BTreeMap;
-use std::fs;
-
 use relate::{Connection, Database, Value};
+use std::collections::BTreeMap;
 
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
@@ -64,9 +62,30 @@ pub(crate) struct CompiledIntent {
     pub(crate) params: BTreeMap<String, Value>,
 }
 
+// A compiled parameter as a Relate value. The `in` operator binds JSON arrays.
+pub(crate) fn relate_param_value(
+    value: &serde_json::Value,
+    op: Option<ontographia_core::intent::FilterOp>,
+) -> Result<Value, String> {
+    if matches!(op, Some(ontographia_core::intent::FilterOp::In)) {
+        if let Some(items) = value.as_array() {
+            let values = items
+                .iter()
+                .map(relate_scalar_value)
+                .collect::<Result<Vec<_>, String>>()?;
+            return Ok(Value::List(values.into()));
+        }
+    }
+    relate_scalar_value(value)
+}
+
 // A compiled parameter as a Relate value: the committed intents bind only
-// strings, and anything else is refused rather than silently dropped.
+// scalars unless `in` passes a JSON array.
 pub(crate) fn relate_value(value: &serde_json::Value) -> Result<Value, String> {
+    relate_scalar_value(value)
+}
+
+fn relate_scalar_value(value: &serde_json::Value) -> Result<Value, String> {
     match value {
         serde_json::Value::String(text) => Ok(Value::String(text.as_str().into())),
         serde_json::Value::Bool(flag) => Ok(Value::Bool(*flag)),
@@ -229,43 +248,6 @@ pub(crate) fn compile_intent(name: &str) -> Result<CompiledIntent, String> {
         .into_iter()
         .next()
         .ok_or_else(|| format!("error: intent '{name}' did not compile"))
-}
-
-// A caller-supplied Intent JSON compiled against the committed ontology:
-// parameter-bound Cypher only, with no ask-specific shape validation.
-pub(crate) struct CompiledQuery {
-    pub(crate) intent: serde_json::Value,
-    pub(crate) query: String,
-    pub(crate) params: BTreeMap<String, Value>,
-}
-
-fn intent_compile_error(intent_path: &str, error: &dyn std::fmt::Display) -> String {
-    format!(
-        "error: cannot compile intent '{intent_path}': {error}\n\
-         Hint: run `priora schema` for allowed node kinds, edge kinds, and properties."
-    )
-}
-
-pub(crate) fn compile_intent_file(intent_path: &str) -> Result<CompiledQuery, String> {
-    let ontology = load_committed_ontology()?;
-    let engine = ontographia_core::engine::Engine::new(ontology);
-    let raw = fs::read_to_string(intent_path)
-        .map_err(|error| format!("error: cannot read intent '{intent_path}': {error}"))?;
-    let intent: serde_json::Value = serde_json::from_str(&raw)
-        .map_err(|error| format!("error: invalid intent '{intent_path}': {error}"))?;
-    let emitted = engine
-        .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
-        .map_err(|error| intent_compile_error(intent_path, &error))?;
-    let params = emitted
-        .params
-        .iter()
-        .map(|(name, value)| relate_value(value).map(|value| (name.clone(), value)))
-        .collect::<Result<BTreeMap<String, Value>, String>>()?;
-    Ok(CompiledQuery {
-        intent,
-        query: emitted.query,
-        params,
-    })
 }
 
 pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {

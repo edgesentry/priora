@@ -5,9 +5,10 @@ use crate::collect_search::collect_search;
 use crate::evaluations::{ask_evaluations, collect_evaluations, collect_latchbench};
 use crate::hardware_validations::{ask_hardware_validations, collect_hardware_validations};
 use crate::http_bundle::compare_bundle_sources;
+use crate::intent_compile::FILTER_OPERATORS_HELP;
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
-use crate::query::query_parquet_dir;
+use crate::query::{explain_parquet_dir, query_parquet_dir};
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
 use crate::schema::{check_snapshot, print_committed_lineage_schema};
@@ -20,7 +21,9 @@ pub const QUERY_HELP_INTENT_EXAMPLE: &str = crate::embedded::QUERY_HELP_INTENT_E
 pub(crate) const AGENT_PATH: &str = "\
 Coding-agent path (JSON in, JSON out): recorded bundle directory, then `priora schema`, then \
 caller-written Intent JSON, then `priora query <PARQUET_DIR> <INTENT.json>`. Rows use return \
-`as_name` keys and only bundle ids and URLs. Run `priora query --help` for Intent examples.
+`as_name` keys from the Intent (node and edge properties allowed by the schema). Run \
+`priora query --help` for operators, traverse, and examples. A `live-search` output directory \
+is a valid PARQUET_DIR.
 ";
 
 pub(crate) const SCHEMA_HELP: &str = "\
@@ -31,20 +34,24 @@ Usage: priora schema
 No arguments. Prints one JSON object with `labels` (node kinds and properties) and \
 `relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source).
 
-Use this before writing Intent JSON for `priora query`.
+Use this before writing Intent JSON for `priora query`. \
+Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match).
 ";
 
 pub(crate) const QUERY_HELP: &str = "\
 priora query — compile a caller Intent and print JSON rows
 
 Usage: priora query <PARQUET_DIR> <INTENT.json>
+       priora query --explain <PARQUET_DIR> <INTENT.json>
 
-Workflow: open a bundle directory, run `priora schema`, write Intent JSON, then run this command. \
-Rows contain only ids and URLs present in the bundle. Return keys use each field's `as_name` \
-(including relationship `source` for asserting_source). An Intent without `traverse` is valid and \
-returns matching nodes whether or not they have edges.
-
-Intent with traverse (fixtures/live, robot id SO-101):
+Workflow: open a bundle directory (including a `live-search` output directory), run \
+`priora schema`, write Intent JSON, then run this command. Return keys use each return \
+field's `as_name` (including relationship properties such as asserting_source when bound as \
+`source`). `traverse` is optional and may list several hops; `order_by` is optional and its \
+`alias` must name a projected `as_name` or a bound pattern alias. \
+An Intent without `traverse` is valid and returns matching nodes whether or not they have edges. \
+Reverse relationship hops are not supported yet: traverse direction `in` or `both` cannot start from the \
+relationship range (`to_class`); use direction `out` from the `from_class` instead.
 
 ";
 
@@ -167,7 +174,7 @@ pub(crate) fn usage_text() -> String {
 
 pub(crate) fn query_help_text() -> String {
     format!(
-        "{QUERY_HELP}{}{QUERY_HELP_UNLINKED_INTRO}{}\n",
+        "{QUERY_HELP}{FILTER_OPERATORS_HELP}\n\nIntent with traverse (fixtures/live, robot id SO-101):\n\n{}{QUERY_HELP_UNLINKED_INTRO}{}\n",
         QUERY_HELP_INTENT_EXAMPLE,
         crate::embedded::QUERY_HELP_UNLINKED_INTENT_EXAMPLE
     )
@@ -176,6 +183,12 @@ pub(crate) fn query_help_text() -> String {
 /// Traverse Intent JSON from `priora query --help` (after the fixed preamble).
 pub fn query_help_intent_example_from_help(help: &str) -> Option<&str> {
     let body = help.strip_prefix(QUERY_HELP)?;
+    let body = body
+        .strip_prefix(FILTER_OPERATORS_HELP)
+        .unwrap_or(body)
+        .trim_start_matches('\n');
+    let intro = "Intent with traverse (fixtures/live, robot id SO-101):";
+    let body = body.strip_prefix(intro)?.trim_start();
     let (traverse, _) = body.split_once(QUERY_HELP_UNLINKED_INTRO)?;
     let traverse = traverse.strip_suffix('\n').unwrap_or(traverse);
     if traverse.is_empty() {
@@ -362,13 +375,24 @@ pub fn run(args: &[String]) -> Result<String, String> {
             print_committed_lineage_schema()
         }
         Some("query") => {
-            if args.len() != 3 {
+            let explain = args.iter().any(|arg| arg == "--explain");
+            let positionals: Vec<&String> = args
+                .iter()
+                .skip(1)
+                .filter(|arg| arg.as_str() != "--explain")
+                .collect();
+            if positionals.len() != 2 {
                 return Err(format!(
-                    "error: 'query' needs exactly two arguments: a Parquet directory and an intent JSON file\n\n{}",
+                    "error: 'query' needs a Parquet directory and an intent JSON file \
+                     (use priora query --explain to print compiled Cypher without executing)\n\n{}",
                     query_help_text()
                 ));
             }
-            query_parquet_dir(&args[1], &args[2])
+            if explain {
+                explain_parquet_dir(positionals[0], positionals[1])
+            } else {
+                query_parquet_dir(positionals[0], positionals[1])
+            }
         }
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }

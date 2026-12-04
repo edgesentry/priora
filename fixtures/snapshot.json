@@ -1,7 +1,7 @@
 {
   "nodes": [
     {
-      "id": "1",
+      "id": "lerobot/svla_so101_pickplace",
       "label": "lerobot/svla_so101_pickplace dataset",
       "kind": "Dataset",
       "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
@@ -19,7 +19,7 @@
       "license": "Apache-2.0"
     },
     {
-      "id": "2",
+      "id": "arash2060/so101-generalist-pretrain-v1",
       "label": "arash2060/so101-generalist-pretrain-v1 dataset",
       "kind": "Dataset",
       "source_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1",
@@ -40,7 +40,7 @@
   ],
   "edges": [
     {
-      "from": "2",
+      "from": "arash2060/so101-generalist-pretrain-v1",
       "to": "SO-101",
       "relation": "uses",
       "asserting_source": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json"

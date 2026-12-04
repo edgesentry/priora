@@ -351,11 +351,11 @@ mod tests {
     fn readable_asset_id_maps_numeric_manifest_indexes_to_repo_names() {
         let (nodes, _, _) = recorded();
         assert_eq!(
-            readable_asset_id(&nodes, "2"),
+            readable_asset_id(&nodes, "arash2060/so101-generalist-pretrain-v1"),
             "arash2060/so101-generalist-pretrain-v1"
         );
         assert_eq!(
-            readable_asset_id(&nodes, "3"),
+            readable_asset_id(&nodes, "youliangtan/so101-table-cleanup"),
             "youliangtan/so101-table-cleanup"
         );
         assert_eq!(
@@ -387,13 +387,16 @@ mod tests {
                 .1
                 .iter_mut()
                 .find(|row| {
-                    column(row, "relation") == Some("uses") && column(row, "from") == Some("2")
+                    column(row, "relation") == Some("uses")
+                        && column(row, "from") == Some("arash2060/so101-generalist-pretrain-v1")
                 })
                 .expect("recorded link");
             urls = revise(edge, "d9fd943b692b8c10ad07017377f65162a9d3d661");
         });
         assert!(
-            out.contains("Revision-changed linked assets:\n  uses 2"),
+            out.contains(
+                "Revision-changed linked assets:\n  uses arash2060/so101-generalist-pretrain-v1",
+            ),
             "{out}"
         );
         assert!(
@@ -410,11 +413,14 @@ mod tests {
     fn removed_link_is_reported() {
         let out = changed(|new| {
             new.1.retain(|row| {
-                !(column(row, "relation") == Some("uses") && column(row, "from") == Some("2"))
+                !(column(row, "relation") == Some("uses")
+                    && column(row, "from") == Some("arash2060/so101-generalist-pretrain-v1"))
             });
         });
         assert!(
-            out.contains("Removed linked assets:\n  uses 2  arash2060/"),
+            out.contains(
+                "Removed linked assets:\n  uses arash2060/so101-generalist-pretrain-v1  arash2060/",
+            ),
             "{out}"
         );
         assert!(out.contains("Added linked assets: none\n"), "{out}");

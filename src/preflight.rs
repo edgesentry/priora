@@ -782,6 +782,7 @@ mod tests {
             include_str!("hardware_validations/mod.rs"),
         ),
         ("front_matter.rs", include_str!("front_matter.rs")),
+        ("intent_compile.rs", include_str!("intent_compile.rs")),
         ("json.rs", include_str!("json.rs")),
         ("lib.rs", include_str!("lib.rs")),
         ("main.rs", include_str!("main.rs")),
@@ -1150,7 +1151,10 @@ mod tests {
             "/fixtures/overlays/so101-dataset-revision.json"
         ));
         for asset in ["DozenDucc/smolvla3", "SO-101"] {
-            let raw = base.replace("\"asset\": \"3\"", &format!("\"asset\": \"{asset}\""));
+            let raw = base.replace(
+                "\"asset\": \"youliangtan/so101-table-cleanup\"",
+                &format!("\"asset\": \"{asset}\""),
+            );
             let tmp = std::env::temp_dir().join(format!(
                 "priora-overlay-kind-{}-{}",
                 asset.replace('/', "-"),
@@ -1162,15 +1166,24 @@ mod tests {
             let _ = std::fs::remove_file(&tmp);
         }
         let linked_two = base
-            .replace("\"asset\": \"3\"", "\"asset\": \"2\"")
+            .replace(
+                "\"asset\": \"youliangtan/so101-table-cleanup\"",
+                "\"asset\": \"arash2060/so101-generalist-pretrain-v1\"",
+            )
             .replace(
                 "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
                 "d9fd943b692b8c10ad07017377f65162a9d3d661",
+            )
+            .replace(
+                "youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
+                "arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661",
             );
         let tmp = std::env::temp_dir().join(format!("priora-overlay-ds2-{}", std::process::id()));
         std::fs::write(&tmp, linked_two).expect("temp overlay");
-        let out = preflight_bundle(&dir, tmp.to_str().unwrap()).expect("dataset 2 pin");
-        assert!(out.contains("pins 2 at d9fd943b692b8c10ad07017377f65162a9d3d661"));
+        let out = preflight_bundle(&dir, tmp.to_str().unwrap()).expect("arash dataset pin");
+        assert!(out.contains(
+            "pins arash2060/so101-generalist-pretrain-v1 at d9fd943b692b8c10ad07017377f65162a9d3d661"
+        ));
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -1219,7 +1232,10 @@ mod tests {
             "so101-dataset-revision-example",
             "so101-disputed-dataset-example",
         )
-        .replace("\"asset\": \"3\"", "\"asset\": \"1\"")
+        .replace(
+            "\"asset\": \"youliangtan/so101-table-cleanup\"",
+            "\"asset\": \"lerobot/svla_so101_pickplace\"",
+        )
         .replace(
             "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
             "f641879e22172be7e8161d5e6c1503c2d2feb657",
@@ -1234,8 +1250,8 @@ mod tests {
         let out = preflight_bundle(&dir, tmp.to_str().unwrap()).expect("disputed dataset pin");
         let _ = std::fs::remove_file(&tmp);
         assert!(
-            !out.contains("  uses 1 "),
-            "must not invent a uses edge for disputed dataset 1:\n{out}"
+            !out.contains("  uses lerobot/svla_so101_pickplace "),
+            "must not invent a uses edge for the disputed svla dataset:\n{out}"
         );
         let (_, conflicts) = out
             .split_once("Unresolved public conflicts on affected assets:\n")
@@ -1262,7 +1278,7 @@ mod tests {
             "/fixtures/overlays/so101-dataset-revision.json"
         ))
         .replace(
-            "\"asset\": \"3\"",
+            "\"asset\": \"youliangtan/so101-table-cleanup\"",
             "\"asset\": \"armnet/armnetbench_v01_lerobot_so101\"",
         );
         let tmp =

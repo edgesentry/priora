@@ -176,8 +176,8 @@ fn query_help_documents_workflow_and_includes_executable_intent_example() {
         "query --help must point to priora schema:\n{help}"
     );
     assert!(
-        help.contains("ids and URLs present in the bundle"),
-        "query --help must state rows are limited to bundle ids and URLs:\n{help}"
+        !help.contains("only bundle ids and URLs"),
+        "query --help must not claim rows are limited to ids and URLs:\n{help}"
     );
     let example = priora::cli::query_help_intent_example_from_help(&help)
         .expect("query --help must end with an Intent JSON example");

@@ -253,6 +253,26 @@ pub(crate) fn conflicts_table(doc: &Json) -> Result<Table, String> {
 // Write one table as a Parquet file: every column an optional UTF-8 string,
 // uncompressed, one row group, no clock. The same table always writes the
 // same bytes.
+#[allow(dead_code)]
+pub(crate) fn remap_table_string_values(
+    path: &str,
+    map: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let rows = read_table(path)?;
+    let remapped: Vec<TableRow> = rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|(key, value)| {
+                    let value = value.map(|text| map.get(&text).cloned().unwrap_or(text));
+                    (key, value)
+                })
+                .collect()
+        })
+        .collect();
+    write_table(path, &Table::from_rows(&remapped))
+}
+
 pub(crate) fn write_table(path: &str, table: &Table) -> Result<(), String> {
     let rows = table
         .columns

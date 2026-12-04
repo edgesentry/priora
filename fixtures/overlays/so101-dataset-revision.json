@@ -3,7 +3,7 @@
   "format_version": "1",
   "overlay_id": "so101-dataset-revision-example",
   "pin": {
-    "asset": "3",
+    "asset": "youliangtan/so101-table-cleanup",
     "commit": "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
     "source_url": "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json"
   }

@@ -1,7 +1,8 @@
 use relate::{Connection, Value};
 
-use crate::ask::{compile_intent_file, load_graph};
+use crate::ask::load_graph;
 use crate::ask_search::load_conflicts;
+use crate::intent_compile::{compile_intent_file, explain_json};
 use crate::parquet::read_table;
 
 fn intent_starts_on_conflict(intent: &serde_json::Value) -> bool {
@@ -58,14 +59,27 @@ fn rows_to_json(columns: &[String], rows: &[Vec<Value>]) -> String {
     serde_json::to_string(&out).expect("JSON rows should serialize")
 }
 
-pub(crate) fn query_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<String, String> {
-    let compiled = compile_intent_file(intent_path)?;
+fn run_compiled(
+    compiled: &crate::intent_compile::CompiledQuery,
+    parquet_dir: &str,
+) -> Result<String, String> {
     let mut conn = open_graph(parquet_dir, &compiled.intent)?;
     let returned = conn
-        .query_with_params(&compiled.query, compiled.params)
+        .query_with_params(&compiled.query, compiled.params.clone())
         .map_err(|error| format!("error: the intent query failed: {error}"))?;
     Ok(format!(
         "{}\n",
         rows_to_json(&returned.header.columns, &returned.rows)
     ))
+}
+
+pub(crate) fn explain_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<String, String> {
+    let _ = parquet_dir;
+    let compiled = compile_intent_file(intent_path)?;
+    explain_json(&compiled)
+}
+
+pub(crate) fn query_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<String, String> {
+    let compiled = compile_intent_file(intent_path)?;
+    run_compiled(&compiled, parquet_dir)
 }

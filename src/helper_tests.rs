@@ -541,3 +541,35 @@ fn read_schema_skips_non_string_datatypes_and_reads_unconstrained_relationships(
     // A relationship without endpoint classes is unconstrained, not missing.
     assert_eq!(schema.relationship("r"), Some((None, None)));
 }
+
+#[test]
+#[ignore = "maintainer one-shot: remap numeric dataset ids to repository ids in fixtures"]
+fn maintainer_remap_numeric_dataset_ids_in_fixture_parquets() {
+    use std::collections::BTreeMap;
+
+    use crate::parquet::remap_table_string_values;
+
+    let mut map = BTreeMap::new();
+    map.insert("1".into(), "lerobot/svla_so101_pickplace".into());
+    map.insert("2".into(), "arash2060/so101-generalist-pretrain-v1".into());
+    map.insert("3".into(), "youliangtan/so101-table-cleanup".into());
+    for rel in [
+        "fixtures/live/nodes.parquet",
+        "fixtures/live/edges.parquet",
+        "fixtures/live-search/nodes.parquet",
+        "fixtures/live-search/edges.parquet",
+        "fixtures/bundles/so101-search/nodes.parquet",
+        "fixtures/bundles/so101-search/edges.parquet",
+        "fixtures/bundles/so101-pinned/nodes.parquet",
+        "fixtures/bundles/so101-pinned/edges.parquet",
+        "fixtures/bundles/so101-search-e1/nodes.parquet",
+        "fixtures/bundles/so101-search-e1/edges.parquet",
+        "fixtures/bundles/so101-search-hardware-preflight/nodes.parquet",
+        "fixtures/bundles/so101-search-hardware-preflight/edges.parquet",
+    ] {
+        let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), rel);
+        if std::path::Path::new(&path).exists() {
+            remap_table_string_values(&path, &map).expect("remap parquet");
+        }
+    }
+}

@@ -1,6 +1,6 @@
 Preflight so101-dataset-revision-example on bundle so101-search for SO-101 (Ontographia intents on Relate; local only, nothing written)
 Local pin:
-  local:so101-dataset-revision-example  pins 3 at f9b5e3f004d4dceee8bc8efbaf55cd013e46b707
+  local:so101-dataset-revision-example  pins youliangtan/so101-table-cleanup at f9b5e3f004d4dceee8bc8efbaf55cd013e46b707
     pin source_url: https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json
 Public assets linked to SO-101:
   describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
