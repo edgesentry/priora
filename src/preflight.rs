@@ -6,7 +6,9 @@ use crate::ask::{
 };
 use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup};
 use crate::bundle::load_bundle;
-use crate::compare::{link_row_entry, model_row_entry, section, Key};
+use crate::compare::{
+    preflight_link_row_entry, preflight_model_row_entry, readable_asset_id, section, Key,
+};
 use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
@@ -336,12 +338,15 @@ fn simulation_evaluation_affected(environment: &str, pin_asset: &str, local_id: 
 }
 
 fn evaluation_link_entry(
+    nodes: &[TableRow],
     model: &str,
     label: &str,
     evaluation: &str,
     environment: &str,
     source: &str,
 ) -> String {
+    let environment = readable_asset_id(nodes, environment);
+    let evaluation = readable_asset_id(nodes, evaluation);
     let mut out = format!("  {model}  {label}\n");
     out.push_str(&format!("    evaluation: {evaluation}\n"));
     out.push_str(&format!("    environment: {environment}\n"));
@@ -408,10 +413,11 @@ fn hardware_validation_affected(
     affected.contains(&link.model) || affected.contains(&link.validation)
 }
 
-fn hardware_validation_link_entry(link: &HardwareValidationLink) -> String {
+fn hardware_validation_link_entry(nodes: &[TableRow], link: &HardwareValidationLink) -> String {
+    let validation = readable_asset_id(nodes, &link.validation);
     format!(
         "  {}\n    validation: {}\n    asserting_source: {}\n",
-        link.model, link.validation, link.source
+        link.model, validation, link.source
     )
 }
 
@@ -475,7 +481,9 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
         .collect();
     let link_entries: Vec<String> = public_links
         .iter()
-        .map(|(relation, id, label, source)| link_row_entry(relation, id, label, source))
+        .map(|(relation, id, label, source)| {
+            preflight_link_row_entry(bundle_nodes, relation, id, label, source)
+        })
         .collect();
     section(
         &mut out,
@@ -485,7 +493,9 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
 
     let model_entries: Vec<String> = models
         .iter()
-        .map(|(model, label, dataset, source)| model_row_entry(model, label, dataset, source))
+        .map(|(model, label, dataset, source)| {
+            preflight_model_row_entry(bundle_nodes, model, label, dataset, source)
+        })
         .collect();
     section(
         &mut out,
@@ -500,7 +510,7 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
             simulation_evaluation_affected(environment, &overlay.pin.asset, &local_id)
         })
         .map(|(model, label, evaluation, environment, source)| {
-            evaluation_link_entry(model, label, evaluation, environment, source)
+            evaluation_link_entry(bundle_nodes, model, label, evaluation, environment, source)
         })
         .collect();
     section(
@@ -516,7 +526,7 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
         let hardware_entries: Vec<String> = hardware_links
             .iter()
             .filter(|link| hardware_validation_affected(link, &affected))
-            .map(hardware_validation_link_entry)
+            .map(|link| hardware_validation_link_entry(bundle_nodes, link))
             .collect();
         section(
             &mut out,
