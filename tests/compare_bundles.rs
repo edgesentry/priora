@@ -90,10 +90,14 @@ fn golden_and_reverse_comparison() {
     assert_eq!(success(compare(&pinned, &search)), expected);
 
     let reversed = success(compare(&search, &pinned));
-    assert!(
-        reversed.contains("Added linked assets: none\n"),
-        "{reversed}"
-    );
+    for expected in [
+        "Added linked assets: none\n",
+        "Added models: none\n",
+        "New unresolved conflicts: none\n",
+        "No longer recorded conflicts: none\n",
+    ] {
+        assert!(reversed.contains(expected), "{reversed}");
+    }
     assert!(
         reversed.contains(
             "Removed linked assets:\n  uses 1006labs/so101-table-clean-mujoco  1006labs/so101-table-clean-mujoco dataset\n"

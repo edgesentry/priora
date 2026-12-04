@@ -140,8 +140,17 @@ fn diff_conflicts(old: &Conflicts, new: &Conflicts) -> [Vec<String>; 3] {
     let mut persistent = Vec::new();
     let mut gone = Vec::new();
     for (key, claims) in new {
-        if old.contains_key(key) {
-            persistent.push(conflict_entry(key, claims));
+        if let Some(old_claims) = old.get(key) {
+            let mut entry = conflict_entry(key, claims);
+            if old_claims != claims {
+                entry.push_str("    claims changed since the old bundle; old claims:\n");
+                for (value, source) in old_claims {
+                    entry.push_str(&format!(
+                        "      old claim: {value}\n        source_url: {source}\n"
+                    ));
+                }
+            }
+            persistent.push(entry);
         } else {
             introduced.push(conflict_entry(key, claims));
         }
@@ -376,6 +385,59 @@ mod tests {
         assert!(out.contains("New unresolved conflicts: none\n"), "{out}");
         assert!(
             out.contains("No longer recorded conflicts: none\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn edited_persistent_conflict_prints_old_claims() {
+        let mut original = String::new();
+        let out = changed(|new| {
+            // Synthetic mutation: only the in-memory new rows are edited.
+            let claim = new
+                .2
+                .iter_mut()
+                .find(|row| column(row, "conflict_id") == Some("dataset-robot-type"))
+                .expect("recorded conflict claim");
+            original = column(claim, "claim_value")
+                .expect("recorded claim value")
+                .to_owned();
+            set(claim, "claim_value", "synthetic robot type");
+        });
+        assert!(
+            out.contains("Persistent unresolved conflicts:\n  [dataset-robot-type]"),
+            "{out}"
+        );
+        assert!(out.contains("    claim: synthetic robot type\n"), "{out}");
+        assert!(
+            out.contains("    claims changed since the old bundle; old claims:\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!("      old claim: {original}\n")),
+            "{out}"
+        );
+        assert_eq!(
+            out.matches("claims changed since the old bundle").count(),
+            1,
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn removed_persistent_conflict_claim_is_reported() {
+        let out = changed(|new| {
+            // Synthetic mutation: only the in-memory new rows are edited.
+            let index = new
+                .2
+                .iter()
+                .position(|row| column(row, "conflict_id") == Some("dataset-robot-type"))
+                .expect("recorded conflict claim");
+            new.2.remove(index);
+        });
+        assert_eq!(
+            out.matches("claims changed since the old bundle").count(),
+            1,
             "{out}"
         );
     }
