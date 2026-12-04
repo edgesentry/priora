@@ -1,6 +1,9 @@
+use std::collections::BTreeMap;
 use std::fs;
 
+use crate::embedded::load_committed_ontology;
 use crate::json::{Json, Parser};
+use ontographia_core::com::Datatype;
 
 // Snapshot envelope keys; everything else must be an ontology property or a violation.
 const SNAPSHOT_TOP_LEVEL_KEYS: [&str; 3] = ["nodes", "edges", "conflicts"];
@@ -365,13 +368,68 @@ pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String
     Err(message)
 }
 
-/// Committed ontology schema JSON (also printed by `priora schema`).
+/// Committed ontology schema JSON for snapshot `check` (otg output; no edge properties).
 pub const COMMITTED_SCHEMA_JSON: &str = crate::embedded::SCHEMA_JSON;
 
-pub(crate) fn print_committed_lineage_schema() -> Result<String, String> {
-    serde_json::from_str::<serde_json::Value>(COMMITTED_SCHEMA_JSON)
+fn schema_datatype_name(datatype: &Datatype) -> &'static str {
+    match datatype {
+        Datatype::String => "string",
+        Datatype::Integer => "integer",
+        Datatype::Float => "float",
+        Datatype::Boolean => "boolean",
+        Datatype::Date => "date",
+        Datatype::DateTime => "datetime",
+        Datatype::Iri => "iri",
+    }
+}
+
+/// Merge relationship property datatypes from the committed native ontology into otg `schema.json`.
+pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
+    let mut doc: serde_json::Value = serde_json::from_str(COMMITTED_SCHEMA_JSON)
         .map_err(|error| format!("error: committed schema.json is invalid JSON: {error}"))?;
-    Ok(format!("{COMMITTED_SCHEMA_JSON}\n"))
+    let ontology = load_committed_ontology()?;
+    let relationship_types = doc
+        .get_mut("relationship_types")
+        .and_then(|value| value.as_object_mut())
+        .ok_or("error: committed schema.json is missing relationship_types")?;
+    for relationship in &ontology.relationships {
+        if relationship.properties.is_empty() {
+            continue;
+        }
+        let Some(body) = relationship_types.get_mut(&relationship.name) else {
+            continue;
+        };
+        let Some(body) = body.as_object_mut() else {
+            continue;
+        };
+        let props: BTreeMap<String, String> = relationship
+            .properties
+            .iter()
+            .map(|property| {
+                (
+                    property.name.clone(),
+                    schema_datatype_name(&property.datatype).to_owned(),
+                )
+            })
+            .collect();
+        body.insert(
+            "properties".to_owned(),
+            serde_json::Value::Object(
+                props
+                    .into_iter()
+                    .map(|(key, value)| (key, serde_json::Value::String(value)))
+                    .collect(),
+            ),
+        );
+    }
+    Ok(doc)
+}
+
+pub(crate) fn print_committed_lineage_schema() -> Result<String, String> {
+    let doc = agent_lineage_schema_json()?;
+    let text = serde_json::to_string(&doc)
+        .map_err(|error| format!("error: cannot serialize lineage schema JSON: {error}"))?;
+    Ok(format!("{text}\n"))
 }
 
 pub(crate) fn check_snapshot(snapshot_path: &str, schema_path: &str) -> Result<String, String> {

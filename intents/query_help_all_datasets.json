@@ -1,0 +1,22 @@
+{
+  "start": {
+    "class": "Dataset",
+    "alias": "dataset"
+  },
+  "return": [
+    {
+      "alias": "dataset",
+      "property": "id",
+      "as_name": "id"
+    },
+    {
+      "alias": "dataset",
+      "property": "label",
+      "as_name": "label"
+    }
+  ],
+  "order_by": {
+    "alias": "id",
+    "descending": false
+  }
+}
