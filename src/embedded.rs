@@ -123,12 +123,6 @@ pub(crate) fn priora_repository_root_from(start: &Path) -> Option<PathBuf> {
     None
 }
 
-fn priora_repository_root_from_cwd() -> Option<PathBuf> {
-    std::env::current_dir()
-        .ok()
-        .and_then(|cwd| priora_repository_root_from(&cwd))
-}
-
 pub(crate) fn normalized_output_under_fixtures(normalized_output: &Path, repo_root: &Path) -> bool {
     let fixtures = repo_root.join("fixtures");
     normalized_output == fixtures || normalized_output.starts_with(fixtures)
@@ -140,7 +134,7 @@ pub(crate) fn guard_output_not_committed_fixtures(
     command: &str,
 ) -> Result<(), String> {
     let normalized = output_target_path(out_dir);
-    let Some(repo_root) = priora_repository_root_from_cwd() else {
+    let Some(repo_root) = priora_repository_root_from(&normalized) else {
         return Ok(());
     };
     if normalized_output_under_fixtures(&normalized, &repo_root) {
@@ -188,6 +182,34 @@ mod tests {
         }
         let probe = manifest.join("fixtures/live-search-guard-unit");
         assert!(!probe.exists(), "refusal must leave no directory behind");
+    }
+
+    #[test]
+    fn refuses_absolute_fixtures_path_when_cwd_is_outside_any_checkout() {
+        let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let outside =
+            std::env::temp_dir().join(format!("priora-outside-cwd-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&outside);
+        fs::create_dir_all(&outside).expect("outside cwd");
+        std::env::set_current_dir(&outside).expect("cwd");
+        assert!(!is_priora_repository_root(&outside));
+
+        let probe = manifest.join(format!(
+            "fixtures/issue-94-absolute-outside-cwd-unit-probe-{}",
+            std::process::id()
+        ));
+        let probe_text = probe.to_str().expect("absolute probe path");
+        let _ = fs::remove_dir_all(&probe);
+        assert!(!probe.exists());
+
+        let err = guard_output_not_committed_fixtures(probe_text, "live-search")
+            .expect_err("absolute fixtures path must be refused");
+        assert!(
+            err.contains("inside the committed 'fixtures/' directory"),
+            "{err}"
+        );
+        assert!(!probe.exists());
+        let _ = fs::remove_dir_all(&outside);
     }
 
     #[test]
