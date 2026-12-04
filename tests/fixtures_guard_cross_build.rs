@@ -109,3 +109,56 @@ fn binary_built_in_another_checkout_refuses_fixtures_under_this_repository() {
         "refused run must leave no directory under fixtures/"
     );
 }
+
+#[test]
+fn refuses_absolute_fixtures_path_when_cwd_is_outside_any_checkout() {
+    let outside = TempTree::new("outside-cwd");
+    let probe = Path::new(MANIFEST).join(format!(
+        "fixtures/issue-94-absolute-outside-cwd-probe-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&probe);
+    assert!(
+        !probe.exists(),
+        "probe directory must not exist before the refused run"
+    );
+    assert!(
+        !priora_repository_root_from_temp(outside.path()),
+        "temp cwd must not look like a priora checkout"
+    );
+
+    let bin = Path::new(env!("CARGO_BIN_EXE_priora"));
+    let output = Command::new(bin)
+        .current_dir(outside.path())
+        .args([
+            "live-search",
+            probe.to_str().expect("absolute fixtures probe"),
+        ])
+        .output()
+        .expect("run priora from outside checkout");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "must refuse before fetch; stderr:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("inside the committed 'fixtures/' directory"),
+        "stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("cannot fetch"),
+        "refusal must run before any network fetch:\n{stderr}"
+    );
+    assert!(
+        !probe.exists(),
+        "refused run must leave no directory under fixtures/"
+    );
+    let _ = fs::remove_dir_all(&probe);
+}
+
+fn priora_repository_root_from_temp(dir: &Path) -> bool {
+    dir.join("fixtures").is_dir()
+        && dir.join("intents").is_dir()
+        && dir.join("Cargo.toml").is_file()
+}
