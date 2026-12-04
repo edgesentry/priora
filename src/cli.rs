@@ -35,7 +35,7 @@ No arguments. Prints one JSON object with `labels` (node kinds and properties) a
 `relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source).
 
 Use this before writing Intent JSON for `priora query`. \
-The same filter operators as `priora query --help` apply to Intent filters.
+Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match).
 ";
 
 pub(crate) const QUERY_HELP: &str = "\
