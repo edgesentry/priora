@@ -72,3 +72,21 @@ fn runtime_intents_live_only_under_intents_with_goldens_beside_tests() {
         );
     }
 }
+
+#[test]
+fn compiled_intent_golden_files_end_with_a_trailing_newline() {
+    let golden_dir = manifest_dir().join("tests/golden/intents");
+    for entry in fs::read_dir(&golden_dir).expect("golden intents directory") {
+        let path = entry.expect("golden directory entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
+        assert!(
+            text.ends_with('\n'),
+            "compiled golden must end with a trailing newline: {}",
+            path.display()
+        );
+    }
+}

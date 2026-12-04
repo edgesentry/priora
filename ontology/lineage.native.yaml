@@ -12,6 +12,8 @@ classes:
     description: Model derived from a dataset
   - name: SimulationEvaluation
     description: Public simulation evaluation named by one source record; a provenance field the record lacks stays absent
+  - name: OpenedEvaluationSource
+    description: Opened public evaluation page recorded in the candidate list without a source-asserted linkable simulation evaluation
   - name: Conflict
     description: Recorded disagreement between two public claims, left unresolved
 
@@ -179,6 +181,27 @@ properties:
     datatype: string
   - name: score
     owner_class: SimulationEvaluation
+    datatype: string
+  - name: id
+    owner_class: OpenedEvaluationSource
+    datatype: string
+  - name: label
+    owner_class: OpenedEvaluationSource
+    datatype: string
+  - name: source_url
+    owner_class: OpenedEvaluationSource
+    datatype: iri
+  - name: retrieved_at
+    owner_class: OpenedEvaluationSource
+    datatype: datetime
+  - name: missing_required_field
+    owner_class: OpenedEvaluationSource
+    datatype: string
+  - name: seed
+    owner_class: OpenedEvaluationSource
+    datatype: string
+  - name: score
+    owner_class: OpenedEvaluationSource
     datatype: string
   - name: id
     owner_class: Conflict

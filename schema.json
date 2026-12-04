@@ -58,6 +58,18 @@
       },
       "unique_properties": []
     },
+    "OpenedEvaluationSource": {
+      "properties": {
+        "id": "string",
+        "label": "string",
+        "source_url": "iri",
+        "retrieved_at": "datetime",
+        "missing_required_field": "string",
+        "seed": "string",
+        "score": "string"
+      },
+      "unique_properties": []
+    },
     "Conflict": {
       "properties": {
         "id": "string",
