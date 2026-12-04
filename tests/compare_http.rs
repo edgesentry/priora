@@ -435,12 +435,19 @@ fn http_compare_rejects_github_and_huggingface_urls_without_contacting_network()
         "https://API.GITHUB.COM/repos/TheRobotStudio/SO-ARM100",
     ];
     for url in blocked {
-        let output = Command::new(env!("CARGO_BIN_EXE_priora"))
-            .env("PATH", "")
-            .args(["compare", url, &pinned])
-            .output()
-            .expect("run priora");
-        failure(&output, "GitHub or Hugging Face");
+        for blocked_first in [true, false] {
+            let args: [&str; 3] = if blocked_first {
+                ["compare", url, &pinned]
+            } else {
+                ["compare", &pinned, url]
+            };
+            let output = Command::new(env!("CARGO_BIN_EXE_priora"))
+                .env("PATH", "")
+                .args(args)
+                .output()
+                .expect("run priora");
+            failure(&output, "GitHub or Hugging Face");
+        }
     }
 }
 
