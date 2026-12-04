@@ -1,10 +1,13 @@
 //! Offline deterministic tests for `priora query <dir> <intent.json>` (issue #82).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use parquet::file::reader::SerializedFileReader;
+use parquet::record::reader::RowIter;
+use parquet::record::Field;
 use serde_json::Value;
 
 const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
@@ -73,10 +76,304 @@ fn query_rows(parquet_dir: &str, intent: &str) -> Vec<Value> {
 }
 
 fn asserting_source(row: &Value) -> &str {
-    row.get("asserting_source")
-        .or_else(|| row.get("source"))
+    let asserting = row
+        .get("asserting_source")
         .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("row must carry asserting_source: {row}"))
+        .unwrap_or_else(|| panic!("row must carry asserting_source key: {row}"));
+    if let Some(source) = row.get("source").and_then(Value::as_str) {
+        assert_eq!(
+            asserting, source,
+            "asserting_source must equal source when both are present: {row}"
+        );
+    }
+    asserting
+}
+
+fn json_text(row: &Value, key: &str) -> String {
+    match row.get(key) {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        other => panic!("unexpected JSON field '{key}': {other:?}"),
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct EvaluationFact {
+    model: String,
+    evaluation: String,
+    environment: String,
+    metric: String,
+    asserting_source: String,
+}
+
+fn evaluation_facts_from_ask(stdout: &str) -> Vec<EvaluationFact> {
+    let mut facts = Vec::new();
+    let mut section = false;
+    let mut model = String::new();
+    let mut evaluation = String::new();
+    let mut environment = String::new();
+    let mut metric = String::new();
+    let mut asserting = String::new();
+    let mut in_row = false;
+
+    let finish_row = |facts: &mut Vec<EvaluationFact>,
+                      model: &mut String,
+                      evaluation: &mut String,
+                      environment: &mut String,
+                      metric: &mut String,
+                      asserting: &mut String,
+                      in_row: &mut bool| {
+        if *in_row {
+            facts.push(EvaluationFact {
+                model: model.clone(),
+                evaluation: evaluation.clone(),
+                environment: environment.clone(),
+                metric: metric.clone(),
+                asserting_source: asserting.clone(),
+            });
+            *in_row = false;
+            model.clear();
+            evaluation.clear();
+            environment.clear();
+            metric.clear();
+            asserting.clear();
+        }
+    };
+
+    for line in stdout.lines() {
+        if line.starts_with("Simulation evaluations linked to ") {
+            finish_row(
+                &mut facts,
+                &mut model,
+                &mut evaluation,
+                &mut environment,
+                &mut metric,
+                &mut asserting,
+                &mut in_row,
+            );
+            section = !line.contains(": none");
+            continue;
+        }
+        if line.starts_with("Unlinked opened") {
+            finish_row(
+                &mut facts,
+                &mut model,
+                &mut evaluation,
+                &mut environment,
+                &mut metric,
+                &mut asserting,
+                &mut in_row,
+            );
+            break;
+        }
+        if !section {
+            continue;
+        }
+        if line.starts_with("  ") && !line.starts_with("    ") {
+            finish_row(
+                &mut facts,
+                &mut model,
+                &mut evaluation,
+                &mut environment,
+                &mut metric,
+                &mut asserting,
+                &mut in_row,
+            );
+            model = line.split_whitespace().next().unwrap().to_owned();
+            in_row = true;
+            continue;
+        }
+        if let Some(text) = line.strip_prefix("    evaluation: ") {
+            evaluation = text.to_owned();
+        } else if let Some(text) = line.strip_prefix("    environment: ") {
+            environment = text.to_owned();
+        } else if let Some(text) = line.strip_prefix("    metric: ") {
+            metric = text.to_owned();
+        } else if let Some(text) = line.strip_prefix("    asserting_source: ") {
+            asserting = text.to_owned();
+        }
+    }
+    finish_row(
+        &mut facts,
+        &mut model,
+        &mut evaluation,
+        &mut environment,
+        &mut metric,
+        &mut asserting,
+        &mut in_row,
+    );
+    facts.sort();
+    facts
+}
+
+fn evaluation_facts_from_query(rows: &[Value]) -> Vec<EvaluationFact> {
+    let mut facts: Vec<_> = rows
+        .iter()
+        .map(|row| EvaluationFact {
+            model: json_text(row, "model"),
+            evaluation: json_text(row, "evaluation"),
+            environment: json_text(row, "environment"),
+            metric: json_text(row, "metric"),
+            asserting_source: asserting_source(row).to_owned(),
+        })
+        .collect();
+    facts.sort();
+    facts
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct HardwareLinkedFact {
+    model: String,
+    validation: String,
+    metric: String,
+    asserting_source: String,
+}
+
+fn hardware_linked_facts_from_ask(stdout: &str) -> Vec<HardwareLinkedFact> {
+    let mut facts = Vec::new();
+    let mut section = false;
+    let mut model = String::new();
+    let mut validation = String::new();
+    let mut metric = String::new();
+    let mut asserting = String::new();
+    let mut in_row = false;
+
+    let finish_row = |facts: &mut Vec<HardwareLinkedFact>,
+                      model: &mut String,
+                      validation: &mut String,
+                      metric: &mut String,
+                      asserting: &mut String,
+                      in_row: &mut bool| {
+        if *in_row {
+            facts.push(HardwareLinkedFact {
+                model: model.clone(),
+                validation: validation.clone(),
+                metric: metric.clone(),
+                asserting_source: asserting.clone(),
+            });
+            *in_row = false;
+            model.clear();
+            validation.clear();
+            metric.clear();
+            asserting.clear();
+        }
+    };
+
+    for line in stdout.lines() {
+        if line.starts_with("Real-hardware validations linked to ") {
+            finish_row(
+                &mut facts,
+                &mut model,
+                &mut validation,
+                &mut metric,
+                &mut asserting,
+                &mut in_row,
+            );
+            section = !line.contains(": none");
+            continue;
+        }
+        if line.starts_with("Real-hardware validation absence") {
+            finish_row(
+                &mut facts,
+                &mut model,
+                &mut validation,
+                &mut metric,
+                &mut asserting,
+                &mut in_row,
+            );
+            break;
+        }
+        if !section {
+            continue;
+        }
+        if line.starts_with("  ") && !line.starts_with("    ") {
+            finish_row(
+                &mut facts,
+                &mut model,
+                &mut validation,
+                &mut metric,
+                &mut asserting,
+                &mut in_row,
+            );
+            model = line.split_whitespace().next().unwrap().to_owned();
+            in_row = true;
+            continue;
+        }
+        if let Some(text) = line.strip_prefix("    validation: ") {
+            validation = text.to_owned();
+        } else if let Some(text) = line.strip_prefix("    metric: ") {
+            metric = text.to_owned();
+        } else if let Some(text) = line.strip_prefix("    asserting_source: ") {
+            asserting = text.to_owned();
+        }
+    }
+    finish_row(
+        &mut facts,
+        &mut model,
+        &mut validation,
+        &mut metric,
+        &mut asserting,
+        &mut in_row,
+    );
+    facts.sort();
+    facts
+}
+
+fn hardware_linked_facts_from_query(rows: &[Value]) -> Vec<HardwareLinkedFact> {
+    let mut facts: Vec<_> = rows
+        .iter()
+        .map(|row| HardwareLinkedFact {
+            model: json_text(row, "model"),
+            validation: json_text(row, "validation"),
+            metric: json_text(row, "metric"),
+            asserting_source: asserting_source(row).to_owned(),
+        })
+        .collect();
+    facts.sort();
+    facts
+}
+
+type UnlinkedConflictPair = (String, String);
+
+fn node_kinds(parquet_dir: &str) -> BTreeMap<String, String> {
+    let path = Path::new(parquet_dir).join("nodes.parquet");
+    let file =
+        fs::File::open(&path).unwrap_or_else(|error| panic!("open {}: {error}", path.display()));
+    let reader = SerializedFileReader::new(file).expect("nodes parquet");
+    RowIter::from_file_into(Box::new(reader))
+        .map(|row| {
+            let row = row.expect("node row");
+            let mut id = None;
+            let mut kind = None;
+            for (name, field) in row.get_column_iter() {
+                let value = match field {
+                    Field::Str(text) => Some(text.as_str()),
+                    Field::Null => None,
+                    other => panic!("unexpected cell {other:?}"),
+                };
+                match name.as_str() {
+                    "id" => id = value.map(str::to_owned),
+                    "kind" => kind = value.map(str::to_owned),
+                    _ => {}
+                }
+            }
+            (id.expect("node id"), kind.unwrap_or_default())
+        })
+        .collect()
+}
+
+fn sim_asset_unlinked_from_ask_search(
+    stdout: &str,
+    parquet_dir: &str,
+) -> BTreeSet<UnlinkedConflictPair> {
+    let kinds = node_kinds(parquet_dir);
+    unlinked_rows_from_ask_search(stdout)
+        .into_iter()
+        .filter_map(|(id, _, conflict_id)| {
+            (kinds.get(&id).map(String::as_str) == Some("SimulationAsset"))
+                .then_some((id, conflict_id))
+        })
+        .collect()
 }
 
 struct TempIntent(PathBuf);
@@ -229,8 +526,14 @@ fn query_datasets_using_robot_matches_ask_on_live_fixture() {
     );
     for row in &rows {
         assert!(
+            row.get("asserting_source")
+                .and_then(Value::as_str)
+                .is_some(),
+            "each row must include asserting_source JSON key: {row}"
+        );
+        assert!(
             !asserting_source(row).is_empty(),
-            "each row must carry asserting_source"
+            "asserting_source must not be empty"
         );
     }
 }
@@ -308,8 +611,11 @@ fn unlinked_rows_from_ask_search(stdout: &str) -> BTreeSet<(String, String, Stri
     rows
 }
 
+/// Regression guard: the recorded `fixtures/live-search` slice has no unlinked
+/// simulation assets; we still compare `query` against `ask-search` rows whose
+/// node kind is `SimulationAsset` so an accidental divergence is caught.
 #[test]
-fn query_unlinked_sim_assets_intent_matches_ask_search_on_live_search_fixture() {
+fn query_unlinked_sim_assets_regression_guard_matches_ask_search_on_live_search_fixture() {
     let dir = fixture_dir("live-search");
     if !Path::new(&dir).is_dir() {
         eprintln!("skipping: fixtures/live-search not committed");
@@ -317,15 +623,24 @@ fn query_unlinked_sim_assets_intent_matches_ask_search_on_live_search_fixture() 
     }
     let intent = intent_path("unlinked_sim_assets_with_conflict");
     let ask_search = success(priora(&["ask-search", dir.as_str()]));
+    let expected = sim_asset_unlinked_from_ask_search(&ask_search, &dir);
     let rows = query_rows(&dir, &intent);
-    // The recorded widened slice pins one unlinked dataset, not a simulation asset.
-    assert!(
-        rows.is_empty(),
-        "the sim-asset unlinked intent should match ask-search's empty sim-asset unlinked rows"
+    let actual: BTreeSet<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row["id"].as_str().unwrap().to_owned(),
+                row["conflict_id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        actual, expected,
+        "query sim-asset unlinked rows must match ask-search SimulationAsset rows exactly"
     );
     assert!(
-        !ask_search.contains("Unlinked but named SO-101:\n  robotstudio"),
-        "sanity: the recording should not list unlinked sim assets"
+        expected.is_empty(),
+        "this fixture intentionally has no unlinked simulation assets; non-empty coverage needs another recording"
     );
 }
 
@@ -361,36 +676,14 @@ fn query_evaluations_intent_matches_ask_evaluations_on_latchbench_bundle() {
     let intent = intent_path("evaluations_on_robot_environment");
     let ask = success(priora(&["ask-evaluations", dir.as_str()]));
     let rows = query_rows(&dir, &intent);
-    assert!(
-        !rows.is_empty(),
-        "the latchbench bundle should answer the evaluation intent"
+    let ask_facts = evaluation_facts_from_ask(&ask);
+    let query_facts = evaluation_facts_from_query(&rows);
+    assert_eq!(
+        query_facts.len(),
+        ask_facts.len(),
+        "row count must match ask-evaluations exactly"
     );
-    for row in &rows {
-        let source = asserting_source(row);
-        assert!(
-            ask.contains(source),
-            "ask-evaluations must assert the same source URL as query for {row}"
-        );
-    }
-    let mut ask_models = BTreeSet::new();
-    let mut eval_section = false;
-    for line in ask.lines() {
-        if line.starts_with("Simulation evaluations linked to ") {
-            eval_section = !line.contains(": none");
-            continue;
-        }
-        if line.starts_with("Unlinked opened") {
-            break;
-        }
-        if eval_section && line.starts_with("  ") && !line.starts_with("    ") {
-            ask_models.insert(line.split_whitespace().next().unwrap().to_owned());
-        }
-    }
-    let query_models: BTreeSet<_> = rows
-        .iter()
-        .map(|row| row["model"].as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(query_models, ask_models);
+    assert_eq!(query_facts, ask_facts);
 }
 
 fn unlinked_evaluation_ids_from_ask(stdout: &str) -> BTreeSet<String> {
@@ -467,23 +760,24 @@ fn hardware_absence_from_ask(stdout: &str) -> (String, String, String) {
     (id, statement, source)
 }
 
+/// Regression guard: the recorded `so101-hardware-validations` bundle links no
+/// real-hardware validation rows; structured linked facts must still match
+/// `ask-hardware-validations` exactly (empty on both sides).
 #[test]
-fn query_hardware_validations_intent_matches_ask_hardware_on_bundle() {
+fn query_hardware_validations_linked_regression_guard_matches_ask_hardware_on_bundle() {
     let dir = fixture_dir("bundles/so101-hardware-validations");
     let intent = intent_path("hardware_validations_on_robot");
     let ask = success(priora(&["ask-hardware-validations", dir.as_str()]));
     let rows = query_rows(&dir, &intent);
-    assert!(
-        rows.is_empty(),
-        "the recorded bundle has no linked real-hardware validations"
+    let ask_facts = hardware_linked_facts_from_ask(&ask);
+    let query_facts = hardware_linked_facts_from_query(&rows);
+    assert_eq!(
+        query_facts, ask_facts,
+        "linked hardware rows must match ask-hardware-validations exactly"
     );
     assert!(
-        ask.contains("Real-hardware validations linked to SO-101"),
-        "ask-hardware-validations should print the linked section"
-    );
-    assert!(
-        ask.contains(": none\n"),
-        "linked hardware section should be empty on this fixture"
+        ask_facts.is_empty(),
+        "this fixture intentionally has no linked validations; non-empty coverage needs a bundle with a linked record"
     );
 }
 
