@@ -49,7 +49,9 @@ Workflow: open a bundle directory (including a `live-search` output directory), 
 field's `as_name` (including relationship properties such as asserting_source when bound as \
 `source`). `traverse` is optional and may list several hops; `order_by` is optional and its \
 `alias` must name a projected `as_name` or a bound pattern alias. \
-An Intent without `traverse` is valid and returns matching nodes whether or not they have edges.
+An Intent without `traverse` is valid and returns matching nodes whether or not they have edges. \
+Reverse relationship hops are not supported yet: traverse direction `in` or `both` cannot start from the \
+relationship range (`to_class`); use direction `out` from the `from_class` instead.
 
 ";
 

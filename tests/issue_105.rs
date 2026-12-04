@@ -223,6 +223,12 @@ fn query_help_and_schema_help_document_filter_operators_and_case_sensitivity() {
         query_help.contains("order_by") && query_help.contains("as_name"),
         "query --help must document order_by.alias"
     );
+    assert!(
+        query_help.contains("not supported yet")
+            && query_help.contains("to_class")
+            && query_help.contains("from_class"),
+        "query --help must state reverse traverse is unsupported"
+    );
     let schema_help_out = priora(&["schema", "--help"]);
     let schema_help = String::from_utf8_lossy(&schema_help_out.stdout);
     assert!(
@@ -291,7 +297,7 @@ fn query_in_operator_accepts_a_json_array_of_strings() {
 }
 
 #[test]
-fn query_traverse_direction_in_finds_models_derived_from_dataset() {
+fn query_rejects_reverse_traverse_in_direction_with_clear_error() {
     let body = format!(
         r#"{{
   "start": {{"class": "Dataset", "alias": "dataset"}},
@@ -301,10 +307,7 @@ fn query_traverse_direction_in_finds_models_derived_from_dataset() {
     "to": {{"class": "Model", "alias": "model"}}
   }}],
   "filter": [{{"alias": "dataset", "property": "id", "op": "eq", "value": "{TABLE}"}}],
-  "return": [
-    {{"alias": "model", "property": "id", "as_name": "model"}},
-    {{"alias": "dataset", "property": "id", "as_name": "dataset"}}
-  ]
+  "return": [{{"alias": "model", "property": "id", "as_name": "model"}}]
 }}"#
     );
     let intent = TempIntent::write("derived-in", &body);
@@ -313,18 +316,23 @@ fn query_traverse_direction_in_finds_models_derived_from_dataset() {
         fixture_dir("live-search").as_str(),
         intent.0.to_str().unwrap(),
     ]);
-    assert_eq!(
+    assert_ne!(
         output.status.code(),
         Some(0),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        "reverse traverse must not succeed"
     );
-    let rows: Vec<Value> =
-        serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).expect("rows");
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        rows.iter()
-            .any(|row| row["model"].as_str() == Some("DozenDucc/smolvla3")),
-        "reverse derived_from hop must reach the derived model: {rows:?}"
+        stderr.contains("derived_from"),
+        "stderr must name the relationship: {stderr}"
+    );
+    assert!(
+        stderr.contains("from_class 'Model'") && stderr.contains("to_class 'Dataset'"),
+        "stderr must name endpoint classes: {stderr}"
+    );
+    assert!(
+        stderr.contains("reverse traverse hops are not supported yet"),
+        "stderr must explain reverse hops are unsupported: {stderr}"
     );
 }
 

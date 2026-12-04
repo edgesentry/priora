@@ -48,7 +48,7 @@ fn copy_minimal_build_tree(dest: &Path) {
     for rel in ["Cargo.toml", "Cargo.lock", "schema.json"] {
         fs::copy(Path::new(MANIFEST).join(rel), dest.join(rel)).expect("copy file");
     }
-    for dir in ["src", "ontology", "intents", "searches", "third_party"] {
+    for dir in ["src", "ontology", "intents", "searches"] {
         copy_dir_recursive(&Path::new(MANIFEST).join(dir), &dest.join(dir));
     }
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use ontographia_core::com::{CanonicalOntology, Datatype};
 use ontographia_core::emit::{emit_query, Dialect};
-use ontographia_core::intent::{FilterOp, Intent};
+use ontographia_core::intent::{Direction, FilterOp, Intent, TraverseStep};
 use ontographia_core::validate::{build_ast, validate_intent, ValidatedIntent};
 use relate::Value;
 
@@ -13,6 +13,11 @@ use crate::schema::looks_like_datetime;
 pub(crate) const FILTER_OPERATORS_HELP: &str = "\
 Filter operators (string comparisons are case-sensitive): eq, neq, lt, lte, gt, gte, in, contains. \
 The in operator takes a JSON array of values. contains is a substring match on strings.\
+";
+
+pub(crate) const REVERSE_TRAVERSE_HELP: &str = "\
+Reverse relationship hops are not supported yet: traverse direction in or both cannot start from the \
+relationship range (to_class); use direction out from the from_class.\
 ";
 
 pub(crate) struct CompiledQuery {
@@ -199,6 +204,74 @@ fn collect_rel_aliases(intent: &Intent) -> Vec<(String, String)> {
         .collect()
 }
 
+fn prev_class_matches_range(
+    ontology: &CanonicalOntology,
+    prev_class: &str,
+    to_class: &str,
+) -> bool {
+    prev_class == to_class || ontology.is_subclass_of(prev_class, to_class)
+}
+
+fn reverse_traverse_violation(
+    ontology: &CanonicalOntology,
+    step: &TraverseStep,
+    prev_class: &str,
+) -> Option<(String, String)> {
+    if !matches!(step.direction, Direction::In | Direction::Both) {
+        return None;
+    }
+    let rel = ontology.resolve_relationship(&step.relationship)?;
+    let from_class = rel.from_class.clone()?;
+    let to_class = rel.to_class.clone()?;
+    if prev_class_matches_range(ontology, prev_class, &to_class) {
+        return Some((from_class, to_class));
+    }
+    None
+}
+
+fn reverse_traverse_error_message(
+    intent_path: &str,
+    relationship: &str,
+    from_class: &str,
+    to_class: &str,
+) -> String {
+    format!(
+        "error: cannot compile intent '{intent_path}': relationship '{relationship}' \
+         (from_class '{from_class}', to_class '{to_class}'): reverse traverse hops are not supported yet\n\
+         Hint: use direction out starting at '{from_class}', or run `priora schema`.\n\
+         {REVERSE_TRAVERSE_HELP}\n\
+         {FILTER_OPERATORS_HELP}"
+    )
+}
+
+fn validate_no_reverse_traverse(
+    ontology: &CanonicalOntology,
+    intent_path: &str,
+    intent: &Intent,
+) -> Result<(), String> {
+    let check_steps = |start_class: &str, steps: &[TraverseStep]| -> Result<(), String> {
+        let mut prev = start_class.to_string();
+        for step in steps {
+            if let Some((from_class, to_class)) = reverse_traverse_violation(ontology, step, &prev)
+            {
+                return Err(reverse_traverse_error_message(
+                    intent_path,
+                    &step.relationship,
+                    &from_class,
+                    &to_class,
+                ));
+            }
+            prev = step.to.class.clone();
+        }
+        Ok(())
+    };
+    check_steps(&intent.start.class, &intent.traverse)?;
+    for sub in &intent.not_exists {
+        check_steps(&sub.start.class, &sub.traverse)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn compile_intent_value(
     intent_path: &str,
     intent_json: &serde_json::Value,
@@ -213,6 +286,7 @@ pub(crate) fn compile_intent_value(
         &intent,
         &collect_rel_aliases(&intent),
     )?;
+    validate_no_reverse_traverse(&ontology, intent_path, &intent)?;
     let validated = validate_intent(&ontology, intent)
         .map_err(|error| intent_compile_error(intent_path, &error))?;
     emit_compiled(intent_path, intent_json, &ontology, validated)

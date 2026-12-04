@@ -476,7 +476,10 @@ fn linked_rows_from_query(rows: &[Value], relation: &str) -> BTreeSet<(String, S
 
 #[test]
 fn query_wrong_argument_count_exits_two() {
-    failure(&priora(&["query"]), "needs a Parquet directory and an intent");
+    failure(
+        &priora(&["query"]),
+        "needs a Parquet directory and an intent",
+    );
     failure(
         &priora(&["query", fixture_dir("live").as_str()]),
         "needs a Parquet directory and an intent",
