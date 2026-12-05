@@ -5,6 +5,8 @@ use std::process::{Command, Output};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use parquet::basic::Compression;
+use parquet::file::reader::{FileReader, SerializedFileReader};
 use priora::sha256::hex_digest;
 use serde_json::Value;
 
@@ -218,6 +220,38 @@ fn golden_tree_checksums_pointer_and_committed_compatibility() {
                 .as_str()
         )
     );
+}
+
+#[test]
+fn snappy_compressed_conflicts_are_read_and_published() {
+    let temp = TempDir::new("snappy");
+    let bundle = fixture("bundles/so101-search-snappy");
+    let reader = SerializedFileReader::new(
+        fs::File::open(bundle.join("conflicts.parquet")).expect("Snappy fixture"),
+    )
+    .expect("Snappy fixture metadata");
+    assert!(reader
+        .metadata()
+        .row_groups()
+        .iter()
+        .flat_map(|group| group.columns())
+        .all(|column| column.compression() == Compression::SNAPPY));
+
+    let out = temp.0.join("out");
+    assert_eq!(
+        success(publish(&bundle, &out)),
+        format!(
+            "Published so101-search-snappy: v1/latest -> v1/snapshots/so101-search-snappy (4 files) -> {}\n",
+            out.display()
+        )
+    );
+    let snapshot = out.join("v1/snapshots/so101-search-snappy");
+    assert!(out.join("v1/latest/manifest.json").is_file());
+    assert_eq!(
+        fs::read(snapshot.join("conflicts.parquet")).expect("published Snappy table"),
+        fs::read(bundle.join("conflicts.parquet")).expect("fixture Snappy table")
+    );
+    assert_manifest_checksums(&snapshot.join("manifest.json"), &snapshot);
 }
 
 #[test]

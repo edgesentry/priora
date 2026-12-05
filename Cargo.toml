@@ -11,10 +11,11 @@ relate = { version = "1.5.0", default-features = false }
 # the adapters crate loads the committed native-YAML ontology.
 ontographia-core = { version = "=0.1.12" }
 ontographia-adapters = { version = "=0.1.12" }
-# Parquet tables for `live`/`ask`, at the same major relate-storage uses, with
-# no features: the tables are flat optional UTF-8 string columns, uncompressed.
+# Parquet tables for `live`/`ask`, at the same major relate-storage uses.
+# Written tables are uncompressed flat optional UTF-8 string columns; Snappy-
+# compressed input can be read. No other compression features are enabled.
 # Relate's own `parquet` feature is NOT enabled; it is only its snapshot codec.
-parquet = { version = "60", default-features = false }
+parquet = { version = "60", default-features = false, features = ["snap"] }
 # Intent JSON and the compiled golden files; also a dev-dependency for the tests.
 serde_json = "1.0.154"
 

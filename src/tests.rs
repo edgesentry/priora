@@ -4967,9 +4967,10 @@ fn license_raw_is_bounded_to_maximum_length_on_collection_and_validation() {
 
 #[test]
 fn recorded_fixture_parquet_matches_production_writer_bytes() {
-    // Every committed recorded Parquet table must be byte-identical to
-    // reading it and writing it back through the production writer, so a
-    // later re-record cannot diverge on column order or encoding.
+    // Every committed recorded Parquet table except the explicit Snappy read
+    // fixture must be byte-identical to reading it and writing it back through
+    // the production writer, so a later re-record cannot diverge on column
+    // order or encoding.
     let fixtures = format!("{}/fixtures", env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
     visit_parquet_files(std::path::Path::new(&fixtures), &mut paths);
@@ -4992,6 +4993,9 @@ fn recorded_fixture_parquet_matches_production_writer_bytes() {
             .expect("fixture path")
             .display()
             .to_string();
+        if relative == "bundles/so101-search-snappy/conflicts.parquet" {
+            continue;
+        }
         let path_str = path.to_str().expect("utf-8 path");
         let rows = read_table(path_str)
             .unwrap_or_else(|error| panic!("cannot read fixtures/{relative}: {error}"));
