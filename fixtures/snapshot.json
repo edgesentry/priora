@@ -40,6 +40,8 @@
       "license": "Apache-2.0",
       "license_raw": "Apache-2.0",
       "format": "MJCF",
+      "describes_evidence_kind": "stated_in_prose",
+      "describes_asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
       "overview_commit": "608122e9ac330a753735f2e18aee73338e9ac407",
       "overview_commit_asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
       "upstream_commit": "aec17bbc256d1a7342d53aaa4950595d4c30b40d",
@@ -57,7 +59,7 @@
       "from": "robotstudio_so101",
       "to": "SO-101",
       "relation": "describes",
-      "asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101"
+      "asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
     }
   ],
   "conflicts": [

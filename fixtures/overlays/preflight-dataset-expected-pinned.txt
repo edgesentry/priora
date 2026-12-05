@@ -4,7 +4,7 @@ Local pin:
     pin source_url: https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json
 Public assets linked to SO-101:
   describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
-    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/tree/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
   uses arash2060/so101-generalist-pretrain-v1  arash2060/so101-generalist-pretrain-v1 dataset
     asserting_source: https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json
   uses youliangtan/so101-table-cleanup  youliangtan/so101-table-cleanup dataset

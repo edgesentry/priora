@@ -8,12 +8,14 @@ use relate::Value;
 use crate::ask::{compile_intents, INTENTS};
 use crate::ask_search::{compile_unlinked_intents, UNLINKED_INTENTS};
 use crate::cli::{run, usage_text};
+use crate::conflict::ClaimEvidenceKind;
 use crate::json::{serialize_snapshot, text, Json, Parser};
 use crate::live::{
     fetch_hook_installed, install_fetch_hook, pins_manifest, TempDirGuard, PINNED_REPOSITORY_IDS,
 };
 use crate::parquet::{
-    conflicts_table, edges_table, nodes_table, read_table, row_text, write_table,
+    conflicts_table, edges_table, nodes_table, read_table, read_table_column_names, row_text,
+    table_with_production_columns_named, write_table,
 };
 use crate::rebuild::{names_so101, rebuild_document};
 use crate::schema::check_texts;
@@ -185,13 +187,14 @@ fn listing_shows_the_committed_nodes_and_edges() {
          license: Apache-2.0\n    license_raw: apache-2.0\n    info_json_url: {DATASET2_INFO_URL}\n    \
          codebase_version: v3.0\n  [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    \
          source_url: {MENAGERIE_TREE_URL}\n    retrieved_at: {ASSET_RETRIEVED}\n    \
-         license: Apache-2.0\n    license_raw: Apache-2.0\n    format: MJCF\n    overview_commit: {OVERVIEW_SHA}\n    \
+         license: Apache-2.0\n    license_raw: Apache-2.0\n    format: MJCF\n    describes_evidence_kind: stated_in_prose\n    \
+         describes_asserting_source: {MENAGERIE_README_URL}\n    overview_commit: {OVERVIEW_SHA}\n    \
          overview_commit_asserting_source: {MENAGERIE_README_URL}\n    \
          upstream_commit: {DERIVATION_SHA}\n    \
          upstream_commit_asserting_source: {MENAGERIE_README_URL}\nEdges:\n  \
          [{ARASH_DATASET}] --uses--> [SO-101]\n    \
          asserting_source: {DATASET2_INFO_URL}\n  [{ASSET_ID}] --describes--> [SO-101]\n    \
-         asserting_source: {MENAGERIE_TREE_URL}\n{}",
+         asserting_source: {MENAGERIE_README_URL}\n{}",
         committed_conflicts_block()
     );
     assert_eq!(output, expected);
@@ -362,6 +365,14 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
     );
     assert_eq!(text(asset, "format", "node").expect("format"), "MJCF");
     assert_eq!(
+        text(asset, "describes_evidence_kind", "node").expect("describes_evidence_kind"),
+        ClaimEvidenceKind::StatedInProse.as_str()
+    );
+    assert_eq!(
+        text(asset, "describes_asserting_source", "node").expect("describes_asserting_source"),
+        MENAGERIE_README_URL
+    );
+    assert_eq!(
         text(asset, "overview_commit", "node").expect("overview_commit"),
         OVERVIEW_SHA
     );
@@ -410,7 +421,7 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
         edge_facts,
         vec![
             (ARASH_DATASET, "SO-101", "uses", DATASET2_INFO_URL),
-            (ASSET_ID, "SO-101", "describes", MENAGERIE_TREE_URL),
+            (ASSET_ID, "SO-101", "describes", MENAGERIE_README_URL),
         ],
         "edge order and facts are part of the committed bytes"
     );
@@ -435,9 +446,8 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
 #[test]
 fn every_committed_edge_source_is_recorded_on_an_endpoint_node() {
     // An edge may assert only what one of its endpoint nodes records:
-    // every asserting_source must be the source_url or info_json_url of
-    // the edge's `from` or `to` node, so no committed edge can cite a URL
-    // the snapshot does not carry.
+    // every asserting_source must be a source property of the edge's `from`
+    // or `to` node, so no committed edge can cite a URL the snapshot lacks.
     let doc = committed_doc();
     let nodes = doc
         .get("nodes")
@@ -453,7 +463,7 @@ fn every_committed_edge_source_is_recorded_on_an_endpoint_node() {
                     .unwrap_or(false)
             })
             .unwrap_or_else(|| panic!("edge endpoint '{id}' must be a committed node"));
-        ["source_url", "info_json_url"]
+        ["source_url", "info_json_url", "describes_asserting_source"]
             .iter()
             .filter_map(|key| node.get(key).and_then(Json::as_str))
             .collect()
@@ -969,7 +979,7 @@ fn listing_the_emitted_snapshot_keeps_the_committed_facts() {
         "{output}"
     );
     assert!(
-        output.contains(&format!("    asserting_source: {MENAGERIE_TREE_URL}\n")),
+        output.contains(&format!("    asserting_source: {MENAGERIE_README_URL}\n")),
         "{output}"
     );
     assert!(output.contains("status: resolved"), "{output}");
@@ -1510,8 +1520,8 @@ fn unresolved_conflicts_block() -> String {
 fn traverse_of_the_committed_fixture_lists_both_linked_assets() {
     // The walk over the committed facts: the arash2060 dataset `uses`
     // the SO-101 Robot, asserted by that dataset's own info.json, and
-    // the Menagerie SimulationAsset `describes` it, asserted by the tree
-    // page that carries the README — in walk order, and nothing else.
+    // the Menagerie SimulationAsset `describes` it in its README, which is
+    // the edge's asserting source — in walk order, and nothing else.
     // Dataset "1" is only named by a conflict claim, which asserts no
     // edge, so the walk must not mention it.
     let path = fixture_path();
@@ -1522,7 +1532,7 @@ fn traverse_of_the_committed_fixture_lists_both_linked_assets() {
         "Linked from SO-101:\n  [{ARASH_DATASET}] arash2060/so101-generalist-pretrain-v1 dataset\n    \
          kind: Dataset\n    relation: uses\n    asserting_source: {DATASET2_INFO_URL}\n  \
          [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    relation: describes\n    \
-         asserting_source: {MENAGERIE_TREE_URL}\n{}",
+         asserting_source: {MENAGERIE_README_URL}\n{}",
         committed_conflicts_block()
     );
     assert_eq!(output, expected);
@@ -1704,7 +1714,7 @@ fn traverse_lists_a_simulation_asset_that_describes_the_robot() {
         "Linked from SO-101:\n  [{ARASH_DATASET}] arash2060/so101-generalist-pretrain-v1 dataset\n    \
          kind: Dataset\n    relation: uses\n    asserting_source: {DATASET2_INFO_URL}\n  \
          [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    relation: describes\n    \
-         asserting_source: {MENAGERIE_TREE_URL}\n  [s1] so101 pick-place scene (synthetic)\n    \
+         asserting_source: {MENAGERIE_README_URL}\n  [s1] so101 pick-place scene (synthetic)\n    \
          kind: SimulationAsset\n    relation: describes\n    \
          asserting_source: https://example.com/claims/s1-describes-so101\n"
     );
@@ -2198,7 +2208,7 @@ fn ask_on_parquet_from_the_committed_pins_answers_the_pinned_links() {
     let expected = format!(
         "Linked to SO-101 (Ontographia intents on Relate):\n  \
          describes {ASSET_ID}  {ASSET_LABEL}\n    \
-         asserting_source: {MENAGERIE_TREE_URL}\n  \
+         asserting_source: {MENAGERIE_README_URL}\n  \
          uses      {ARASH_DATASET}  arash2060/so101-generalist-pretrain-v1 dataset\n    \
          asserting_source: {DATASET2_INFO_URL}\n\
          Models derived from datasets linked to SO-101: none\n{}",
@@ -2686,7 +2696,7 @@ const WIDENED_ROBOT_ENTRY: &str = r#"{
 const WIDENED_ASSET_README: &str = "\
 # someone/so101-urdf\n\
 \n\
-A URDF description for the SO-101 arm.\n\
+A URDF model for the SO-101 arm.\n\
 \n\
 ## Overview\n\
 \n\
@@ -3492,7 +3502,7 @@ fn ask_search_on_the_committed_pins_lists_the_plain_unlinked_dataset() {
     let expected = format!(
         "Linked to SO-101 (Ontographia intents on Relate):\n  \
          describes {ASSET_ID}  {ASSET_LABEL}\n    \
-         asserting_source: {MENAGERIE_TREE_URL}\n  \
+         asserting_source: {MENAGERIE_README_URL}\n  \
          uses      {ARASH_DATASET}  arash2060/so101-generalist-pretrain-v1 dataset\n    \
          asserting_source: {DATASET2_INFO_URL}\n\
          Models derived from datasets linked to SO-101: none\n\
@@ -3996,7 +4006,7 @@ fn a_full_cap_offline_live_search_stays_within_the_documented_request_budget() {
 const UNNAMED_ASSET_README: &str = "\
 # someone/robot-description\n\
 \n\
-A URDF description for the SO-101 arm.\n\
+A URDF model for the SO-101 arm.\n\
 \n\
 ## Overview\n\
 \n\
@@ -4578,19 +4588,37 @@ fn collection_normalises_license_and_keeps_raw_column_and_query_matches_both_sou
 }
 
 #[test]
-fn so101_ros_physical_ai_without_upstream_robot_claim_is_unlinked_in_ask_search() {
+fn so101_ros_physical_ai_prose_description_is_linked_in_ask_search() {
     // Issue #113: legalaspro/so101-ros-physical-ai's README states URDF and
-    // SO-101 (admitting it as a SimulationAsset) and its LICENSE states
-    // Apache-2.0, but the README links to huggingface.co/docs/lerobot/so101
-    // and never names or links TheRobotStudio/SO-ARM100. Name-based matching
-    // must not invent a `describes` edge; instead `ask-search` lists the
-    // asset under `Unlinked but named SO-101:`.
-    let sha = "58318c905a2c61289fa907de85cb8473322fbe68";
-    let readme = "\
+    // SO-101, and its LICENSE states Apache-2.0. Its Full SO-101 description
+    // line is prose evidence for `describes`, recorded as stated_in_prose
+    // with the README as source; `ask-search` lists the asset as linked.
+    assert_so101_ros_physical_ai_linkage(
+        "prose",
+        "\
 # SO-101 ROS Physical AI\n\n\
 Complete ROS 2 stack for the SO-101 robot arm in a leader/follower configuration.\n\n\
 | **URDF/Xacro Model** | Full SO-101 description with STL meshes |\n\n\
-Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to assemble and configure the arms.\n";
+Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to assemble and configure the arms.\n",
+        true,
+    );
+}
+
+#[test]
+fn so101_ros_physical_ai_name_only_readme_stays_unlinked_in_ask_search() {
+    assert_so101_ros_physical_ai_linkage(
+        "name-only",
+        "\
+# SO-101 ROS Physical AI\n\n\
+Complete ROS 2 stack for the SO-101 robot arm in a leader/follower configuration.\n\n\
+| **URDF/Xacro Model** | STL meshes |\n\n\
+Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to assemble and configure the arms.\n",
+        false,
+    );
+}
+
+fn assert_so101_ros_physical_ai_linkage(tag: &str, readme: &str, expect_describes: bool) {
+    let sha = "58318c905a2c61289fa907de85cb8473322fbe68";
     let license = "                                 Apache License\n                           Version 2.0, January 2004\n";
     let fetched = FetchedRepo {
         full_name: "legalaspro/so101-ros-physical-ai".to_owned(),
@@ -4607,7 +4635,7 @@ Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to 
     // Build a self-contained pins directory with the committed robot +
     // Menagerie asset plus legalaspro/so101-ros-physical-ai, no network.
     let pins_dir = format!(
-        "{}/priora-issue-113-pins-{}",
+        "{}/priora-issue-113-pins-{}-{tag}",
         std::env::temp_dir().display(),
         std::process::id()
     );
@@ -4663,7 +4691,6 @@ Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to 
 
     let snapshot = rebuild_document(&pins_dir).expect("rebuild temp pins");
 
-    // Verify no `describes` edge is invented for legalaspro/so101-ros-physical-ai.
     let nodes = snapshot.get("nodes").and_then(Json::as_arr).expect("nodes");
     let asset_node = nodes
         .iter()
@@ -4682,26 +4709,80 @@ Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to 
         Some("Apache-2.0")
     );
 
+    let menagerie_node = node_with_id(&snapshot, ASSET_ID);
+    assert_eq!(
+        menagerie_node
+            .get("describes_evidence_kind")
+            .and_then(Json::as_str),
+        Some(ClaimEvidenceKind::StatedInProse.as_str())
+    );
+    assert_eq!(
+        menagerie_node
+            .get("describes_asserting_source")
+            .and_then(Json::as_str),
+        Some(MENAGERIE_README_URL)
+    );
+
     let edges = snapshot.get("edges").and_then(Json::as_arr).expect("edges");
-    assert!(
-        !edges
-            .iter()
-            .any(|e| e.get("from").and_then(Json::as_str)
-                == Some("legalaspro/so101-ros-physical-ai")),
-        "no describes edge may be invented from name-based matching"
+    let menagerie_edge = edges
+        .iter()
+        .find(|edge| {
+            edge.get("from").and_then(Json::as_str) == Some(ASSET_ID)
+                && edge.get("to").and_then(Json::as_str) == Some("SO-101")
+                && edge.get("relation").and_then(Json::as_str) == Some("describes")
+        })
+        .expect("robotstudio_so101 still emits describes -> SO-101");
+    assert_eq!(
+        menagerie_edge
+            .get("asserting_source")
+            .and_then(Json::as_str),
+        Some(MENAGERIE_README_URL)
     );
-    assert!(
-        edges.iter().any(|e| {
-            e.get("from").and_then(Json::as_str) == Some("robotstudio_so101")
-                && e.get("to").and_then(Json::as_str) == Some("SO-101")
-                && e.get("relation").and_then(Json::as_str) == Some("describes")
-        }),
-        "robotstudio_so101 still emits describes -> SO-101"
-    );
+
+    let asset_edges: Vec<&Json> = edges
+        .iter()
+        .filter(|edge| {
+            edge.get("from").and_then(Json::as_str) == Some("legalaspro/so101-ros-physical-ai")
+        })
+        .collect();
+    if expect_describes {
+        assert_eq!(asset_edges.len(), 1, "the prose statement emits one edge");
+        let edge = asset_edges[0];
+        assert_eq!(edge.get("to").and_then(Json::as_str), Some("SO-101"));
+        assert_eq!(
+            edge.get("relation").and_then(Json::as_str),
+            Some("describes")
+        );
+        let readme_url =
+            format!("https://github.com/legalaspro/so101-ros-physical-ai/blob/{sha}/README.md");
+        assert_eq!(
+            edge.get("asserting_source").and_then(Json::as_str),
+            Some(readme_url.as_str())
+        );
+        assert_eq!(
+            asset_node
+                .get("describes_evidence_kind")
+                .and_then(Json::as_str),
+            Some(ClaimEvidenceKind::StatedInProse.as_str())
+        );
+        assert_eq!(
+            asset_node
+                .get("describes_asserting_source")
+                .and_then(Json::as_str),
+            Some(readme_url.as_str())
+        );
+    } else {
+        assert!(
+            asset_edges.is_empty(),
+            "a name-only README must not emit a describes edge"
+        );
+        assert!(asset_node.get("describes_evidence_kind").is_none());
+        assert!(asset_node.get("describes_asserting_source").is_none());
+    }
 
     // Write Parquet tables and run ask-search offline.
     let parquet_dir = format!(
-        "{}/priora-issue-113-parquet-{}",
+        "{}/priora-issue-113-parquet-{}-{tag}",
         std::env::temp_dir().display(),
         std::process::id()
     );
@@ -4726,7 +4807,7 @@ Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to 
     let answer = crate::ask_search::ask_search_parquet_dir(&parquet_dir)
         .expect("ask-search on temp parquet dir");
     let (linked_section, unlinked_tail) = answer
-        .split_once("Unlinked but named SO-101:\n")
+        .split_once("Unlinked but named SO-101:")
         .expect("Unlinked but named SO-101 section");
     let unlinked_section = unlinked_tail
         .split_once("Unresolved conflicts:")
@@ -4737,14 +4818,25 @@ Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to 
         linked_section.contains("describes robotstudio_so101"),
         "robotstudio_so101 must appear in Linked to SO-101:\n{linked_section}"
     );
-    assert!(
-        !linked_section.contains("legalaspro/so101-ros-physical-ai"),
-        "unlinked asset must not appear in Linked to SO-101:\n{linked_section}"
-    );
-    assert!(
-        unlinked_section.contains("legalaspro/so101-ros-physical-ai"),
-        "unlinked SimulationAsset named SO-101 must appear in Unlinked but named SO-101:\n{unlinked_section}"
-    );
+    if expect_describes {
+        assert!(
+            linked_section.contains("describes legalaspro/so101-ros-physical-ai"),
+            "the prose-describing asset must appear in Linked to SO-101:\n{linked_section}"
+        );
+        assert!(
+            !unlinked_section.contains("legalaspro/so101-ros-physical-ai"),
+            "a linked asset must not appear in Unlinked but named SO-101:\n{unlinked_section}"
+        );
+    } else {
+        assert!(
+            !linked_section.contains("legalaspro/so101-ros-physical-ai"),
+            "a name-only asset must not appear in Linked to SO-101:\n{linked_section}"
+        );
+        assert!(
+            unlinked_section.contains("legalaspro/so101-ros-physical-ai"),
+            "a name-only SimulationAsset must appear in Unlinked but named SO-101:\n{unlinked_section}"
+        );
+    }
     assert!(
         !unlinked_section.contains("robotstudio_so101"),
         "linked SimulationAsset must not appear in Unlinked but named SO-101:\n{unlinked_section}"
@@ -4871,4 +4963,75 @@ fn license_raw_is_bounded_to_maximum_length_on_collection_and_validation() {
             .any(|v| v.contains("license_raw") && v.contains("maximum length")),
         "expected license_raw max-length violation, got {violations:?}"
     );
+}
+
+#[test]
+fn recorded_fixture_parquet_matches_production_writer_bytes() {
+    // Every committed recorded Parquet table must be byte-identical to
+    // reading it and writing it back through the production writer, so a
+    // later re-record cannot diverge on column order or encoding.
+    let fixtures = format!("{}/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    visit_parquet_files(std::path::Path::new(&fixtures), &mut paths);
+    paths.sort();
+    assert!(
+        !paths.is_empty(),
+        "the fixtures tree must contain recorded Parquet tables"
+    );
+    let scratch = format!(
+        "{}/priora-production-parquet-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _guard = TempDirGuard(scratch.clone());
+    fs::create_dir_all(&scratch).expect("create rewrite scratch");
+    let mut mismatches = Vec::new();
+    for path in &paths {
+        let relative = path
+            .strip_prefix(&fixtures)
+            .expect("fixture path")
+            .display()
+            .to_string();
+        let path_str = path.to_str().expect("utf-8 path");
+        let rows = read_table(path_str)
+            .unwrap_or_else(|error| panic!("cannot read fixtures/{relative}: {error}"));
+        let present = read_table_column_names(path_str)
+            .unwrap_or_else(|error| panic!("cannot read columns of fixtures/{relative}: {error}"));
+        let table = table_with_production_columns_named(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .expect("file name"),
+            &present,
+            &rows,
+        )
+        .unwrap_or_else(|error| panic!("fixtures/{relative}: {error}"));
+        let rewritten = format!("{scratch}/{}", relative.replace('/', "__"));
+        if let Some(parent) = std::path::Path::new(&rewritten).parent() {
+            fs::create_dir_all(parent).expect("rewrite parent");
+        }
+        write_table(&rewritten, &table)
+            .unwrap_or_else(|error| panic!("cannot rewrite fixtures/{relative}: {error}"));
+        let committed = fs::read(path).expect("committed bytes");
+        let produced = fs::read(&rewritten).expect("produced bytes");
+        if committed != produced {
+            mismatches.push(format!("fixtures/{relative}"));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "these recorded tables are not byte-identical to a production-writer rewrite: {}",
+        mismatches.join(", ")
+    );
+}
+
+fn visit_parquet_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read fixtures") {
+        let entry = entry.expect("entry");
+        let path = entry.path();
+        if path.is_dir() {
+            visit_parquet_files(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("parquet") {
+            out.push(path);
+        }
+    }
 }

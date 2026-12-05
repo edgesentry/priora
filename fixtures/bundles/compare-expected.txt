@@ -1,5 +1,7 @@
 Compare so101-pinned -> so101-search for SO-101 (Ontographia intents on Relate)
 Added linked assets:
+  describes legalaspro/so101-ros-physical-ai  legalaspro/so101-ros-physical-ai simulation asset (URDF)
+    asserting_source: https://github.com/legalaspro/so101-ros-physical-ai/blob/58318c905a2c61289fa907de85cb8473322fbe68/README.md
   uses 1006labs/so101-table-clean-mujoco  1006labs/so101-table-clean-mujoco dataset
     asserting_source: https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco/blob/32491ac9aa4953fa031dce03bd3764ccad203518/meta/info.json
 Revision-changed linked assets: none

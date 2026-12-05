@@ -25,12 +25,9 @@ use crate::json::{obj, serialize_snapshot, string_value, text, Json, Parser};
 // because the rebuild never invents one.
 const SO101_ROBOT_ID: &str = "SO-101";
 
-// The Robot the manifest lists, with the GitHub repository its source_url
-// points at — what a SimulationAsset README links when it describes the
-// robot (TheRobotStudio/SO-ARM100 for the committed pins).
+// The Robot the manifest lists, to which source-stated assertions attach.
 struct PinnedRobot<'a> {
     id: &'a str,
-    repo: &'a str,
 }
 
 fn manifest_robot(entries: &[Json]) -> Result<PinnedRobot<'_>, String> {
@@ -41,11 +38,8 @@ fn manifest_robot(entries: &[Json]) -> Result<PinnedRobot<'_>, String> {
         if id != SO101_ROBOT_ID || entry.get("kind").and_then(Json::as_str) != Some("Robot") {
             continue;
         }
-        let source_url = text(entry, "source_url", &format!("Robot '{id}'"))?;
-        return Ok(PinnedRobot {
-            id,
-            repo: github_repo(source_url),
-        });
+        text(entry, "source_url", &format!("Robot '{id}'"))?;
+        return Ok(PinnedRobot { id });
     }
     Err(format!(
         "error: the manifest lists no Robot '{SO101_ROBOT_ID}' for the pinned assertions to attach to"
@@ -114,6 +108,14 @@ fn manifest_datasets(entries: &[Json]) -> Result<Vec<PinnedDataset>, String> {
 pub(crate) fn names_so101_text(text: &str) -> bool {
     let lowered = text.to_lowercase();
     lowered.contains("so101") || lowered.contains("so-101")
+}
+
+// One README line states the asset describes SO-101 when it carries the whole
+// word "description" and either robot-name spelling, both case-insensitively.
+fn states_so101_description(line: &str) -> bool {
+    line.split(|character: char| !character.is_ascii_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("description"))
+        && names_so101_text(line)
 }
 
 // Does the dataset's own name — repository URL or label — say so101, in
@@ -277,9 +279,9 @@ fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, Strin
 // facts, each asserted by the README URL the manifest records. Only the
 // derivation source is the upstream commit; two different derivation source
 // citations are the recorded disagreement, neither picked as a winner. One
-// citation form without the other fails the rebuild. When the README names
-// the Robot and links the Robot's own repository, it `describes` that Robot,
-// asserted by the tree URL the manifest records.
+// citation form without the other fails the rebuild. A README line containing
+// the whole word "description" and SO-101/SO101 asserts `describes` in prose,
+// recorded on the node and grounded in the README URL the manifest records.
 fn rebuild_simulation_asset(
     pins_dir: &str,
     entry: &Json,
@@ -325,12 +327,18 @@ fn rebuild_simulation_asset(
         fields.push(("format", string_value(asset_format)));
     }
 
-    if readme.contains("The Robot Studio SO101 robot") && readme.contains(robot.repo) {
+    if readme.lines().any(states_so101_description) {
+        let readme_url = text(entry, "readme_url", name)?;
+        fields.push((
+            "describes_evidence_kind",
+            string_value(ClaimEvidenceKind::StatedInProse.as_str()),
+        ));
+        fields.push(("describes_asserting_source", string_value(readme_url)));
         edges.push(obj(vec![
             ("from", string_value(id)),
             ("to", string_value(robot.id)),
             ("relation", string_value("describes")),
-            ("asserting_source", string_value(source_url)),
+            ("asserting_source", string_value(readme_url)),
         ]));
     }
 
