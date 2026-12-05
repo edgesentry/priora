@@ -11,6 +11,7 @@ use crate::embedded::SCHEMA_JSON;
 use crate::http_bundle::{fetch_static_bytes, validate_static_bundle_url};
 use crate::parquet::read_table_bytes;
 use crate::sha256::hex_digest;
+use crate::skipped::{read_skipped_bytes, SKIPPED_FILE};
 
 pub const DEFAULT_SNAPSHOT_BASE_URL: &str = "https://priora-snapshots.invalid";
 const FILES: [&str; 4] = [
@@ -130,7 +131,10 @@ fn parse_pointer(bytes: &[u8], label: &str, schema_notice: bool) -> Result<Point
         .and_then(Value::as_object)
         .ok_or_else(|| format!("error: {label} has no 'files' object\n"))?;
     let mut hashes = BTreeMap::new();
-    for name in FILES {
+    let names = FILES
+        .into_iter()
+        .chain(files.contains_key(SKIPPED_FILE).then_some(SKIPPED_FILE));
+    for name in names {
         let hash = files
             .get(name)
             .and_then(|entry| entry.get("sha256"))
@@ -144,6 +148,14 @@ fn parse_pointer(bytes: &[u8], label: &str, schema_notice: bool) -> Result<Point
         snapshot_path,
         hashes,
     })
+}
+
+fn file_names(pointer: &Pointer) -> Vec<&'static str> {
+    let mut names = FILES.to_vec();
+    if pointer.hashes.contains_key(SKIPPED_FILE) {
+        names.push(SKIPPED_FILE);
+    }
+    names
 }
 
 fn file<'a>(files: &'a SnapshotFiles, name: &str) -> &'a [u8] {
@@ -191,7 +203,11 @@ fn verify_snapshot_manifest(
         .get("files")
         .and_then(Value::as_object)
         .ok_or_else(|| format!("error: {label} has no 'files' object\n"))?;
-    for table in TABLES {
+    let mut tables = TABLES.to_vec();
+    if pointer.hashes.contains_key(SKIPPED_FILE) {
+        tables.push(SKIPPED_FILE);
+    }
+    for table in tables {
         let entry = entries
             .get(table)
             .ok_or_else(|| format!("error: {label} has no entry for '{table}'\n"))?;
@@ -209,11 +225,14 @@ fn verify_snapshot_manifest(
             .get("rows")
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("error: {label} has no row count for '{table}'\n"))?;
-        let rows = read_table_bytes(file(files, table), table)?;
-        if rows.len() as u64 != expected_rows {
+        let row_count = if table == SKIPPED_FILE {
+            read_skipped_bytes(file(files, table), table)?.len()
+        } else {
+            read_table_bytes(file(files, table), table)?.len()
+        };
+        if row_count as u64 != expected_rows {
             return Err(format!(
-                "error: table '{table}' row count mismatch: manifest rows {expected_rows}, parquet rows {}\n",
-                rows.len()
+                "error: table '{table}' row count mismatch: manifest rows {expected_rows}, parquet rows {row_count}\n"
             ));
         }
     }
@@ -236,8 +255,8 @@ fn snapshot_dir(cache: &Path, pointer: &Pointer) -> PathBuf {
         .join(&pointer.snapshot_id)
 }
 
-fn read_files(dir: &Path) -> Result<SnapshotFiles, String> {
-    FILES
+fn read_files(dir: &Path, pointer: &Pointer) -> Result<SnapshotFiles, String> {
+    file_names(pointer)
         .into_iter()
         .map(|name| {
             let path = dir.join(name);
@@ -252,7 +271,7 @@ fn read_files(dir: &Path) -> Result<SnapshotFiles, String> {
 
 fn cached_for_pointer(cache: &Path, pointer: &Pointer) -> Result<PathBuf, String> {
     let dir = snapshot_dir(cache, pointer);
-    let files = read_files(&dir)?;
+    let files = read_files(&dir, pointer)?;
     verify_files(pointer, &files, false)?;
     Ok(dir)
 }
@@ -289,7 +308,7 @@ fn reusable_cached_file(cache: &Path, pointer: &Pointer, name: &str) -> Option<V
 fn fetch_files(cache: &Path, base: &str, pointer: &Pointer) -> Result<SnapshotFiles, String> {
     let prefix = format!("{base}/v1/{}", pointer.snapshot_path);
     let mut files = Vec::new();
-    for name in FILES {
+    for name in file_names(pointer) {
         if let Some(bytes) = reusable_cached_file(cache, pointer, name) {
             files.push((name.to_owned(), bytes));
             continue;
@@ -360,7 +379,7 @@ fn install_files(
                 format!("error: cannot write cached '{}': {error}\n", path.display())
             })?;
         }
-        verify_files(pointer, &read_files(&staging)?, false)?;
+        verify_files(pointer, &read_files(&staging, pointer)?, false)?;
         let had_final = final_dir.exists();
         if had_final {
             fs::rename(&final_dir, &backup).map_err(|error| {

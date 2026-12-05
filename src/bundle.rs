@@ -7,6 +7,7 @@ use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{read_table, TableRow};
 use crate::schema::check_texts;
+use crate::skipped::SKIPPED_FILE;
 
 const FORMAT: &str = "priora-static-bundle";
 const LOCAL_OVERLAY_PREFIX: &str = "local:";
@@ -395,6 +396,17 @@ pub(crate) fn bundle(
             format!(
                 "error: cannot copy '{}' to '{}': {error}",
                 source.display(),
+                destination.display()
+            )
+        })?;
+    }
+    let skipped_source = bundle_path(parquet_dir, SKIPPED_FILE);
+    if skipped_source.is_file() {
+        let destination = bundle_path(bundle_dir, SKIPPED_FILE);
+        fs::copy(&skipped_source, &destination).map_err(|error| {
+            format!(
+                "error: cannot copy '{}' to '{}': {error}",
+                skipped_source.display(),
                 destination.display()
             )
         })?;

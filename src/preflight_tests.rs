@@ -210,6 +210,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("schema.rs", include_str!("schema.rs")),
     ("search.rs", include_str!("search.rs")),
     ("sha256.rs", include_str!("sha256.rs")),
+    ("skipped.rs", include_str!("skipped.rs")),
     ("traverse.rs", include_str!("traverse.rs")),
 ];
 

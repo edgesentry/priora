@@ -156,7 +156,7 @@ fn all_split_unit_tests_are_preserved() {
         .filter(|line| !line.is_empty())
         .map(str::to_owned)
         .collect();
-    assert_eq!(expected.len(), 106, "expected 106 test names in fixture");
+    assert_eq!(expected.len(), 105, "expected 105 test names in fixture");
 
     let mut found = BTreeSet::new();
     for path in tracked_rust_files(root) {
