@@ -68,6 +68,19 @@ fn fixture_path(rel: &str) -> String {
         .to_string()
 }
 
+fn copy_dir_contents(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).expect("read source directory") {
+        let entry = entry.expect("source directory entry");
+        let destination = to.join(entry.file_name());
+        if entry.file_type().expect("source file type").is_dir() {
+            fs::create_dir_all(&destination).expect("create copied directory");
+            copy_dir_contents(&entry.path(), &destination);
+        } else {
+            fs::copy(entry.path(), destination).expect("copy pinned file");
+        }
+    }
+}
+
 struct TempPath(PathBuf);
 
 impl TempPath {
@@ -199,7 +212,7 @@ fn every_claim_carries_an_evidence_kind_from_the_fixed_enum() {
             );
             count += 1;
         }
-        assert!(count >= 4, "expected conflict rows in {rel}");
+        assert!(count >= 2, "expected conflict rows in {rel}");
     }
 
     // 3. `priora check` rejects an unknown evidence_kind.
@@ -473,11 +486,91 @@ fn two_disagreeing_declared_claims_stay_unresolved() {
 }
 
 #[test]
-fn two_disagreeing_prose_claims_stay_unresolved() {
-    let out = TempPath::file("prose-snapshot.json");
+fn overview_and_derivation_commits_are_distinct_source_asserted_properties() {
+    let out = TempPath::file("distinct-commit-properties.json");
     success(priora(&[
         "rebuild",
         fixture_path("pins").as_str(),
+        out.0.to_str().unwrap(),
+    ]));
+    let doc: Value =
+        serde_json::from_str(&fs::read_to_string(&out.0).expect("read snapshot")).expect("json");
+    let asset = doc["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["id"].as_str() == Some("robotstudio_so101"))
+        .expect("Menagerie SimulationAsset");
+    let readme_url = "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md";
+    assert_eq!(
+        asset["overview_commit"].as_str(),
+        Some("608122e9ac330a753735f2e18aee73338e9ac407")
+    );
+    assert_eq!(
+        asset["overview_commit_asserting_source"].as_str(),
+        Some(readme_url)
+    );
+    assert_eq!(
+        asset["upstream_commit"].as_str(),
+        Some("aec17bbc256d1a7342d53aaa4950595d4c30b40d")
+    );
+    assert_eq!(
+        asset["upstream_commit_asserting_source"].as_str(),
+        Some(readme_url)
+    );
+    assert!(
+        !doc["conflicts"]
+            .as_array()
+            .expect("conflicts")
+            .iter()
+            .any(|conflict| conflict["id"].as_str() == Some("menagerie-upstream-commit")),
+        "different commit roles are not a disagreement: {}",
+        doc["conflicts"]
+    );
+
+    let schema_path = Path::new(MANIFEST).join("schema.json");
+    success(priora(&[
+        "check",
+        out.0.to_str().unwrap(),
+        schema_path.to_str().unwrap(),
+    ]));
+    let schema: Value =
+        serde_json::from_str(success(priora(&["schema"])).trim()).expect("schema json");
+    let properties = schema["labels"]["SimulationAsset"]["properties"]
+        .as_object()
+        .expect("SimulationAsset properties");
+    for (property, datatype) in [
+        ("overview_commit", "string"),
+        ("overview_commit_asserting_source", "iri"),
+        ("upstream_commit", "string"),
+        ("upstream_commit_asserting_source", "iri"),
+    ] {
+        assert_eq!(
+            properties.get(property).and_then(Value::as_str),
+            Some(datatype),
+            "schema must list {property}"
+        );
+    }
+}
+
+#[test]
+fn two_disagreeing_derivation_prose_claims_stay_unresolved() {
+    let pins = TempPath::dir("two-derivation-sources");
+    copy_dir_contents(Path::new(&fixture_path("pins")), &pins.0);
+    let readme_path = pins.0.join("robotstudio_so101/README.md");
+    let readme = fs::read_to_string(&readme_path).expect("read copied README");
+    let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    let edited = readme.replace(
+        "2. Rounded floats and reformatted the XML for readability.",
+        &format!("2. Copied `so101_new_calib.xml` again (commit SHA {second})."),
+    );
+    assert_ne!(edited, readme, "the second derivation step must change");
+    fs::write(&readme_path, edited).expect("write copied README");
+
+    let out = TempPath::file("two-derivation-sources.json");
+    success(priora(&[
+        "rebuild",
+        pins.0.to_str().unwrap(),
         out.0.to_str().unwrap(),
     ]));
     let doc: Value =
@@ -487,14 +580,77 @@ fn two_disagreeing_prose_claims_stay_unresolved() {
         .expect("conflicts")
         .iter()
         .find(|c| c["id"].as_str() == Some("menagerie-upstream-commit"))
-        .expect("menagerie-upstream-commit conflict");
+        .expect("two derivation sources must conflict");
     assert_eq!(conflict["status"].as_str(), Some("unresolved"));
     assert!(conflict.get("resolution_rule").is_none());
     let claims = conflict["claims"].as_array().expect("claims");
-    assert_eq!(claims.len(), 2);
+    let values: Vec<&str> = claims
+        .iter()
+        .map(|claim| claim["value"].as_str().expect("claim value"))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb (MJCF derivation step 2)",
+        ]
+    );
     for claim in claims {
         assert_eq!(claim["evidence_kind"].as_str(), Some("stated_in_prose"));
+        assert!(claim["source_url"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("/robotstudio_so101/README.md")));
     }
+    let asset = doc["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["id"].as_str() == Some("robotstudio_so101"))
+        .expect("Menagerie SimulationAsset");
+    assert_eq!(
+        asset["overview_commit"].as_str(),
+        Some("608122e9ac330a753735f2e18aee73338e9ac407")
+    );
+    assert!(
+        asset.get("upstream_commit").is_none(),
+        "neither disagreeing derivation source may be picked as upstream"
+    );
+}
+
+#[test]
+fn resolved_conflict_with_empty_claims_fails_check() {
+    let unresolved = r#"{
+  "nodes": [],
+  "edges": [],
+  "conflicts": [
+    {
+      "id": "empty-evidence",
+      "subject": "synthetic empty evidence",
+      "status": "unresolved",
+      "claims": []
+    }
+  ]
+}"#;
+    let ok_path = TempPath::file("empty-claims-unresolved.json");
+    fs::write(&ok_path.0, unresolved).expect("write unresolved fixture");
+    let schema_path = Path::new(MANIFEST).join("schema.json");
+    success(priora(&[
+        "check",
+        ok_path.0.to_str().unwrap(),
+        schema_path.to_str().unwrap(),
+    ]));
+
+    let resolved = unresolved.replace("\"status\": \"unresolved\"", "\"status\": \"resolved\"");
+    let bad_path = TempPath::file("empty-claims-resolved.json");
+    fs::write(&bad_path.0, resolved).expect("write resolved fixture");
+    failure(
+        &priora(&[
+            "check",
+            bad_path.0.to_str().unwrap(),
+            schema_path.to_str().unwrap(),
+        ]),
+        "conflict 'empty-evidence': status/resolution does not match evidence-kind resolution rule (expected status 'unresolved')",
+    );
 }
 
 #[test]

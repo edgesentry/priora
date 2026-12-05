@@ -74,6 +74,15 @@ fn schema_command_prints_committed_ontology_json_golden() {
 }
 
 #[test]
+fn committed_schema_json_has_no_trailing_newline() {
+    let bytes = fs::read(Path::new(MANIFEST).join("schema.json")).expect("schema.json");
+    assert!(
+        bytes.ends_with(b"}"),
+        "schema.json must match otg schema output and must not end with a trailing newline"
+    );
+}
+
+#[test]
 fn schema_json_includes_robot_kind_uses_edge_and_id_property() {
     let stdout = success(priora(&["schema"]));
     let doc: Value = serde_json::from_str(stdout.trim()).expect("schema must be one JSON object");

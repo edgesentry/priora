@@ -177,7 +177,7 @@ fn recorded_collect_search_reproduces_committed_bundle() {
     assert_eq!(
         success(collect(&parquet, &out, "so101-search")),
         format!(
-            "Collected so101-search: nodes 13, edges 5, conflicts 4 -> {}\n",
+            "Collected so101-search: nodes 13, edges 5, conflicts 2 -> {}\n",
             out.display()
         )
     );
@@ -250,9 +250,9 @@ fn collect_search_rejects_invalid_parquet_before_writing_bundle() {
             .iter()
             .find(|(name, _)| name == "conflict_id")
             .and_then(|(_, value)| value.as_deref())
-            == Some("menagerie-upstream-commit")
+            == Some("dataset-robot-type")
         {
-            set_column(row, "status", "resolved");
+            set_column(row, "status", "unresolved");
         }
     }
     write_parquet_rows(&conflicts_path, &conflicts);
@@ -268,7 +268,7 @@ fn collect_search_rejects_invalid_parquet_before_writing_bundle() {
 }
 
 #[test]
-fn collected_bundle_keeps_known_unresolved_conflicts() {
+fn collected_bundle_keeps_resolved_conflict_without_the_old_menagerie_conflict() {
     let temp = TempDir::new("conflicts-out");
     let out = temp.0.join("bundle");
     success(collect(&fixture("live-search"), &out, "so101-search"));
@@ -281,12 +281,14 @@ fn collected_bundle_keeps_known_unresolved_conflicts() {
                 .and_then(|(_, value)| value.clone())
         })
         .collect();
-    for conflict_id in ["dataset-robot-type", "menagerie-upstream-commit"] {
-        assert!(
-            ids.iter().any(|id| id == conflict_id),
-            "collect-search output missing conflict {conflict_id}: {ids:?}"
-        );
-    }
+    assert!(
+        ids.iter().any(|id| id == "dataset-robot-type"),
+        "collect-search output must keep the resolved conflict: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id == "menagerie-upstream-commit"),
+        "different README commit roles must not be bundled as a conflict: {ids:?}"
+    );
 }
 
 #[test]

@@ -336,8 +336,8 @@ pub(crate) fn disputed_node<'a>(
 // spelling) — the dispute relationship from the conflict to that node,
 // carrying as its asserting_source the URL of the claim that disagrees.
 // Nothing here records a new claim, resolves a conflict, or hides one:
-// every conflict stays in the table and prints in the conflicts section,
-// whatever this edge does.
+// every conflict stays in the table, while only unresolved conflicts print
+// in the unresolved-conflicts section, whatever this edge does.
 pub(crate) fn load_conflicts(
     conn: &mut Connection,
     nodes: &[TableRow],

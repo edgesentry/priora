@@ -583,11 +583,11 @@ mod tests {
     }
 
     #[test]
-    fn resolved_conflict_is_rejected() {
+    fn status_that_disagrees_with_claim_evidence_is_rejected() {
         let mut rows = rows("so101-pinned");
         for row in &mut rows.2 {
-            if column_text(row, "conflict_id") == Some("menagerie-upstream-commit") {
-                set(row, "status", "resolved");
+            if column_text(row, "conflict_id") == Some("dataset-robot-type") {
+                set(row, "status", "unresolved");
             }
         }
         assert_bad(&rows, "does not match evidence-kind resolution rule");

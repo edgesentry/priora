@@ -144,9 +144,9 @@ mod tests {
                         .iter()
                         .find(|(k, _)| k == "conflict_id")
                         .and_then(|(_, v)| v.as_deref())
-                        == Some("menagerie-upstream-commit")
+                        == Some("dataset-robot-type")
                     {
-                        set(row, "status", "resolved");
+                        set(row, "status", "unresolved");
                     }
                 }
             }),

@@ -63,7 +63,7 @@ fn bundling_is_deterministic_and_refuses_an_existing_manifest() {
     assert_eq!(
         success(priora(&args)),
         format!(
-            "Bundled so101-pinned: nodes 6, edges 4, conflicts 4 -> {}\n",
+            "Bundled so101-pinned: nodes 6, edges 4, conflicts 2 -> {}\n",
             out.display()
         )
     );

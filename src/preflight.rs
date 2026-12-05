@@ -1077,8 +1077,45 @@ mod tests {
     }
 
     #[test]
-    fn pin_commit_equals_claim_line_only_on_matching_claim() {
-        let bundle = search_bundle();
+    fn pin_commit_equals_claim_line_only_on_matching_derivation_claim() {
+        let mut bundle = search_bundle();
+        bundle
+            .conflicts
+            .retain(|row| column(row, "conflict_id") != Some("menagerie-upstream-commit"));
+        // The committed README no longer supplies this conflict. Add two
+        // synthetic derivation citations to exercise claim matching without
+        // reintroducing the Overview link as an upstream claim.
+        for (step, sha) in [
+            (1, "608122e9ac330a753735f2e18aee73338e9ac407"),
+            (2, "aec17bbc256d1a7342d53aaa4950595d4c30b40d"),
+        ] {
+            let mut row = bundle.conflicts[0].clone();
+            for (key, value) in &mut row {
+                *value = match key.as_str() {
+                    "conflict_id" => Some("menagerie-upstream-commit".to_owned()),
+                    "subject" => Some(
+                        "upstream commit of mujoco_menagerie robotstudio_so101 MJCF".to_owned(),
+                    ),
+                    "status" => Some("unresolved".to_owned()),
+                    "claim_value" => Some(format!("{sha} (MJCF derivation step {step})")),
+                    "claim_source_url" => Some("https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md".to_owned()),
+                    "claim_evidence_kind" => Some("stated_in_prose".to_owned()),
+                    "resolution_rule" | "resolved_value" | "resolved_source_url" => None,
+                    _ => value.clone(),
+                };
+            }
+            bundle.conflicts.push(row);
+        }
+
+        let source_url = "https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md";
+        let claim_one = "608122e9ac330a753735f2e18aee73338e9ac407 (MJCF derivation step 1)";
+        let claim_two = "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 2)";
+        let annotated = |claim: &str| {
+            format!(
+                "    claim: {claim}\n      source_url: {source_url}\n      the pin commit equals this claim; the conflict stays unresolved\n"
+            )
+        };
+
         let mut overlay = fixture_overlay();
         overlay.pin.commit = "608122e9ac330a753735f2e18aee73338e9ac407".to_owned();
         let out = run_preflight_on_joined(&bundle, &overlay);
@@ -1087,10 +1124,8 @@ mod tests {
             1,
             "{out}"
         );
-        assert!(
-            out.contains("claim: 608122e9ac330a753735f2e18aee73338e9ac407 (Overview"),
-            "{out}"
-        );
+        assert!(out.contains(&annotated(claim_one)), "{out}");
+        assert!(!out.contains(&annotated(claim_two)), "{out}");
 
         overlay.pin.commit = "aec17bbc256d1a7342d53aaa4950595d4c30b40d".to_owned();
         let out2 = run_preflight_on_joined(&bundle, &overlay);
@@ -1099,22 +1134,9 @@ mod tests {
             1,
             "{out2}"
         );
-        assert!(
-            out2.contains("claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF"),
-            "{out2}"
-        );
-        assert!(
-            !out2.contains(
-                "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)\n      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md\n      the pin commit equals this claim"
-            ),
-            "{out2}"
-        );
-        assert!(
-            out2.contains(
-                "claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)\n      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md\n      the pin commit equals this claim"
-            ),
-            "{out2}"
-        );
+        assert!(out2.contains(&annotated(claim_two)), "{out2}");
+        assert!(!out2.contains(&annotated(claim_one)), "{out2}");
+        assert!(!out2.contains("Overview link"), "{out2}");
     }
 
     #[test]

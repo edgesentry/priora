@@ -19,7 +19,11 @@
         "retrieved_at": "datetime",
         "license": "string",
         "license_raw": "string",
-        "format": "string"
+        "format": "string",
+        "overview_commit": "string",
+        "overview_commit_asserting_source": "iri",
+        "upstream_commit": "string",
+        "upstream_commit_asserting_source": "iri"
       },
       "unique_properties": []
     },

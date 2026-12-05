@@ -441,8 +441,8 @@ fn expected_rows() -> ExpectedRows {
 // ---- the recorded widened slice ----
 
 /// `ask-search` on the recorded widened Parquet answers exactly the rows the
-/// expected file pins — linked rows, model rows, and unlinked-with-conflict
-/// rows, compared in both directions — invents no link the Parquet does not
+/// expected file pins — linked rows, model rows, and plain or conflicted
+/// unlinked rows, compared in both directions — invents no link the Parquet does not
 /// assert, lists no linked node as unlinked, and lists no conflict as
 /// resolved. Skips cleanly, with a note on stderr, only while the recording
 /// is not committed yet.
@@ -477,7 +477,7 @@ fn ask_search_answers_exactly_the_recorded_widened_rows() {
     assert_eq!(
         unlinked_rows(&run.stdout),
         unlinked,
-        "the recorded unlinked-with-conflict rows must match {EXPECTED_REL} exactly, extra and missing both fail"
+        "the recorded unlinked rows must match {EXPECTED_REL} exactly, extra and missing both fail"
     );
 
     // The compiled queries return the asserted links and invent no edge: the
@@ -552,9 +552,9 @@ fn ask_search_answers_exactly_the_recorded_widened_rows() {
 
 /// `ask-search` on the committed narrow recording (issue #44's
 /// `fixtures/live`) keeps `ask`'s linked, model, and conflict sections
-/// byte-identical and adds exactly the one unlinked-with-conflict row the
-/// recording carries: the svla dataset, named SO-101 by its own repository,
-/// unlinked because its robot_type stays an unresolved conflict.
+/// byte-identical and adds exactly the one plain unlinked row the recording
+/// carries: the svla dataset, named SO-101 by its own repository, unlinked
+/// because its resolved robot_type conflict asserts no `uses` edge.
 #[test]
 fn ask_search_on_the_narrow_recording_adds_only_the_unlinked_section() {
     let dir = PathBuf::from(MANIFEST_DIR)

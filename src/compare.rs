@@ -326,7 +326,43 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         let read = |table| read_table(&format!("{dir}/{table}.parquet")).expect("recorded table");
-        (read("nodes"), read("edges"), read("conflicts"))
+        let mut conflicts = read("conflicts");
+        conflicts.retain(|row| column(row, "conflict_id") != Some("menagerie-upstream-commit"));
+        // Keep these compare-rendering tests independent of the committed
+        // README, whose distinct commit roles are no longer a conflict.
+        // Two synthetic derivation citations supply a valid unresolved group.
+        for (step, sha) in [
+            (1, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            (2, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+        ] {
+            conflicts.push(vec![
+                (
+                    "conflict_id".to_owned(),
+                    Some("menagerie-upstream-commit".to_owned()),
+                ),
+                (
+                    "subject".to_owned(),
+                    Some("upstream commit of synthetic asset MJCF".to_owned()),
+                ),
+                ("status".to_owned(), Some("unresolved".to_owned())),
+                (
+                    "claim_value".to_owned(),
+                    Some(format!("{sha} (MJCF derivation step {step})")),
+                ),
+                (
+                    "claim_source_url".to_owned(),
+                    Some("https://example.org/asset/README.md".to_owned()),
+                ),
+                (
+                    "claim_evidence_kind".to_owned(),
+                    Some("stated_in_prose".to_owned()),
+                ),
+                ("resolution_rule".to_owned(), None),
+                ("resolved_value".to_owned(), None),
+                ("resolved_source_url".to_owned(), None),
+            ]);
+        }
+        (read("nodes"), read("edges"), conflicts)
     }
 
     fn column<'a>(row: &'a TableRow, name: &str) -> Option<&'a str> {

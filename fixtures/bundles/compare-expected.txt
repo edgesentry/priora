@@ -8,10 +8,5 @@ Added models: none
 Revision-changed models: none
 Removed models: none
 New unresolved conflicts: none
-Persistent unresolved conflicts:
-  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF
-    claim: 608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)
-      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
-    claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)
-      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+Persistent unresolved conflicts: none
 No longer recorded conflicts: none

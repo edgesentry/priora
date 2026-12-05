@@ -260,7 +260,7 @@ fn check_conflict(conflict: &Json, index: usize, violations: &mut Vec<String>) {
             });
         }
     }
-    if claims.len() == claims_arr.len() && !claims.is_empty() {
+    if claims.len() == claims_arr.len() {
         let expected = evaluate_conflict(&claims);
         let actual_rule = conflict.get("resolution_rule").and_then(Json::as_str);
         let actual_value = conflict.get("resolved_value").and_then(Json::as_str);
