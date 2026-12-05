@@ -35,7 +35,8 @@ No arguments. Prints one JSON object with `labels` (node kinds and properties) a
 `relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source).
 
 Use this before writing Intent JSON for `priora query`. \
-Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match).
+Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match). \
+Traverse directions: out (from_class to to_class), in (to_class to from_class), both.
 ";
 
 pub(crate) const QUERY_HELP: &str = "\
@@ -50,8 +51,8 @@ field's `as_name` (including relationship properties such as asserting_source wh
 `source`). `traverse` is optional and may list several hops; `order_by` is optional and its \
 `alias` must name a projected `as_name` or a bound pattern alias. \
 An Intent without `traverse` is valid and returns matching nodes whether or not they have edges. \
-Reverse relationship hops are not supported yet: traverse direction `in` or `both` cannot start from the \
-relationship range (`to_class`); use direction `out` from the `from_class` instead.
+Traverse `direction` may be `out` (from `from_class` to `to_class`), `in` (from `to_class` to \
+`from_class`), or `both` (validated against the current class).
 
 ";
 

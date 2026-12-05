@@ -204,16 +204,28 @@ fn query_help_and_schema_help_document_filter_operators_and_case_sensitivity() {
         "query --help must document order_by.alias"
     );
     assert!(
-        query_help.contains("not supported yet")
-            && query_help.contains("to_class")
-            && query_help.contains("from_class"),
-        "query --help must state reverse traverse is unsupported"
+        !query_help.contains("not supported yet"),
+        "query --help must not claim reverse traverse is unsupported"
+    );
+    assert!(
+        query_help.contains("direction")
+            && query_help.contains("out")
+            && query_help.contains("in")
+            && query_help.contains("both"),
+        "query --help must document traverse direction and its allowed values"
     );
     let schema_help_out = priora(&["schema", "--help"]);
     let schema_help = String::from_utf8_lossy(&schema_help_out.stdout);
     assert!(
         schema_help.contains("eq") && schema_help.contains("contains"),
         "schema --help must mention filter operators"
+    );
+    assert!(
+        schema_help.contains("direction")
+            && schema_help.contains("out")
+            && schema_help.contains("in")
+            && schema_help.contains("both"),
+        "schema --help must document traverse direction and its allowed values"
     );
 }
 
@@ -331,8 +343,9 @@ fn query_in_operator_accepts_a_json_array_of_strings() {
 }
 
 #[test]
-fn query_rejects_reverse_traverse_in_direction_with_clear_error() {
-    let body = format!(
+fn query_supports_reverse_traverse_in_direction_matching_forward_intent() {
+    let dir = fixture_dir("live-search");
+    let reverse_body = format!(
         r#"{{
   "start": {{"class": "Dataset", "alias": "dataset"}},
   "traverse": [{{
@@ -344,29 +357,53 @@ fn query_rejects_reverse_traverse_in_direction_with_clear_error() {
   "return": [{{"alias": "model", "property": "id", "as_name": "model"}}]
 }}"#
     );
-    let intent = TempIntent::write("derived-in", &body);
-    let output = priora(&[
-        "query",
-        fixture_dir("live-search").as_str(),
-        intent.0.to_str().unwrap(),
-    ]);
-    assert_ne!(
-        output.status.code(),
+    let forward_body = format!(
+        r#"{{
+  "start": {{"class": "Model", "alias": "model"}},
+  "traverse": [{{
+    "relationship": "derived_from",
+    "direction": "out",
+    "to": {{"class": "Dataset", "alias": "dataset"}}
+  }}],
+  "filter": [{{"alias": "dataset", "property": "id", "op": "eq", "value": "{TABLE}"}}],
+  "return": [{{"alias": "model", "property": "id", "as_name": "model"}}]
+}}"#
+    );
+    let reverse_intent = TempIntent::write("derived-in", &reverse_body);
+    let forward_intent = TempIntent::write("derived-out", &forward_body);
+    let reverse_out = priora(&["query", dir.as_str(), reverse_intent.0.to_str().unwrap()]);
+    assert_eq!(
+        reverse_out.status.code(),
         Some(0),
-        "reverse traverse must not succeed"
+        "reverse traverse (in) must succeed: {}",
+        String::from_utf8_lossy(&reverse_out.stderr)
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("derived_from"),
-        "stderr must name the relationship: {stderr}"
+    let forward_out = priora(&["query", dir.as_str(), forward_intent.0.to_str().unwrap()]);
+    assert_eq!(
+        forward_out.status.code(),
+        Some(0),
+        "forward traverse (out) must succeed: {}",
+        String::from_utf8_lossy(&forward_out.stderr)
     );
+    let reverse_rows: Vec<Value> =
+        serde_json::from_str(String::from_utf8_lossy(&reverse_out.stdout).trim()).expect("rows");
+    let forward_rows: Vec<Value> =
+        serde_json::from_str(String::from_utf8_lossy(&forward_out.stdout).trim()).expect("rows");
+    let reverse_models: BTreeSet<_> = reverse_rows
+        .iter()
+        .map(|row| row["model"].as_str().unwrap().to_owned())
+        .collect();
+    let forward_models: BTreeSet<_> = forward_rows
+        .iter()
+        .map(|row| row["model"].as_str().unwrap().to_owned())
+        .collect();
     assert!(
-        stderr.contains("from_class 'Model'") && stderr.contains("to_class 'Dataset'"),
-        "stderr must name endpoint classes: {stderr}"
+        !forward_models.is_empty(),
+        "fixture must have derived models"
     );
-    assert!(
-        stderr.contains("reverse traverse hops are not supported yet"),
-        "stderr must explain reverse hops are unsupported: {stderr}"
+    assert_eq!(
+        reverse_models, forward_models,
+        "reverse in traverse must return the same models as forward out"
     );
 }
 

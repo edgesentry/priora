@@ -9,8 +9,8 @@ publish = false
 relate = { version = "1.5.0", default-features = false }
 # Ontographia compiles the committed Intent JSON to parameter-bound Cypher (`ask`);
 # the adapters crate loads the committed native-YAML ontology.
-ontographia-core = { version = "=0.1.11" }
-ontographia-adapters = { version = "=0.1.11" }
+ontographia-core = { version = "=0.1.12" }
+ontographia-adapters = { version = "=0.1.12" }
 # Parquet tables for `live`/`ask`, at the same major relate-storage uses, with
 # no features: the tables are flat optional UTF-8 string columns, uncompressed.
 # Relate's own `parquet` feature is NOT enabled; it is only its snapshot codec.
