@@ -4336,3 +4336,177 @@ fn collect_search_live_after_dataset_preflight_leaks_no_overlay() {
         }
     }
 }
+
+#[test]
+fn so101_ros_physical_ai_without_upstream_robot_claim_is_unlinked_in_ask_search() {
+    // Issue #113: legalaspro/so101-ros-physical-ai's README states URDF and
+    // SO-101 (admitting it as a SimulationAsset) and its LICENSE states
+    // Apache-2.0, but the README links to huggingface.co/docs/lerobot/so101
+    // and never names or links TheRobotStudio/SO-ARM100. Name-based matching
+    // must not invent a `describes` edge; instead `ask-search` lists the
+    // asset under `Unlinked but named SO-101:`.
+    let sha = "58318c905a2c61289fa907de85cb8473322fbe68";
+    let readme = "\
+# SO-101 ROS Physical AI\n\n\
+Complete ROS 2 stack for the SO-101 robot arm in a leader/follower configuration.\n\n\
+| **URDF/Xacro Model** | Full SO-101 description with STL meshes |\n\n\
+Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to assemble and configure the arms.\n";
+    let license = "                                 Apache License\n                           Version 2.0, January 2004\n";
+    let fetched = FetchedRepo {
+        full_name: "legalaspro/so101-ros-physical-ai".to_owned(),
+        sha: sha.to_owned(),
+        readme: readme.to_owned(),
+        license: Some(license.to_owned()),
+    };
+
+    let outcome = repo_pins(&fetched, PINNED_RETRIEVED);
+    let FetchOutcome::Node { entry, pins } = outcome else {
+        panic!("legalaspro/so101-ros-physical-ai must be admitted as a SimulationAsset");
+    };
+
+    // Build a self-contained pins directory with the committed robot +
+    // Menagerie asset plus legalaspro/so101-ros-physical-ai, no network.
+    let pins_dir = format!(
+        "{}/priora-issue-113-pins-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _pins_guard = TempDirGuard(pins_dir.clone());
+    fs::create_dir_all(&pins_dir).expect("create temp pins dir");
+    let committed_pins = format!("{}/fixtures/pins", env!("CARGO_MANIFEST_DIR"));
+    for rel in [
+        "so-arm100/README.md",
+        "so-arm100/LICENSE",
+        "robotstudio_so101/README.md",
+        "robotstudio_so101/LICENSE",
+    ] {
+        let dst = format!("{pins_dir}/{rel}");
+        if let Some(parent) = std::path::Path::new(&dst).parent() {
+            fs::create_dir_all(parent).expect("create pin parent");
+        }
+        fs::copy(format!("{committed_pins}/{rel}"), dst).expect("copy committed pin");
+    }
+    for (rel, body) in &pins {
+        let dst = format!("{pins_dir}/{rel}");
+        if let Some(parent) = std::path::Path::new(&dst).parent() {
+            fs::create_dir_all(parent).expect("create search pin parent");
+        }
+        fs::write(dst, body).expect("write search pin");
+    }
+
+    let manifest_raw = fs::read_to_string(format!("{committed_pins}/manifest.json"))
+        .expect("read committed manifest");
+    let manifest_doc = Parser::new(&manifest_raw)
+        .parse()
+        .expect("parse committed manifest");
+    let Json::Obj(manifest_fields) = manifest_doc else {
+        panic!("manifest must be an object");
+    };
+    let mut sources = manifest_fields
+        .into_iter()
+        .find_map(|(k, v)| match (k.as_str(), v) {
+            ("nodes", Json::Arr(items)) => Some(items),
+            _ => None,
+        })
+        .expect("manifest nodes")
+        .into_iter()
+        .filter(|s| {
+            matches!(
+                s.get("kind").and_then(Json::as_str),
+                Some("Robot" | "SimulationAsset")
+            )
+        })
+        .collect::<Vec<_>>();
+    sources.push(entry);
+    fs::write(format!("{pins_dir}/manifest.json"), pins_manifest(sources))
+        .expect("write temp manifest");
+
+    let snapshot = rebuild_document(&pins_dir).expect("rebuild temp pins");
+
+    // Verify no `describes` edge is invented for legalaspro/so101-ros-physical-ai.
+    let nodes = snapshot.get("nodes").and_then(Json::as_arr).expect("nodes");
+    let asset_node = nodes
+        .iter()
+        .find(|n| n.get("id").and_then(Json::as_str) == Some("legalaspro/so101-ros-physical-ai"))
+        .expect("SimulationAsset node for legalaspro/so101-ros-physical-ai");
+    assert_eq!(
+        asset_node.get("kind").and_then(Json::as_str),
+        Some("SimulationAsset")
+    );
+    assert_eq!(
+        asset_node.get("format").and_then(Json::as_str),
+        Some("URDF")
+    );
+    assert_eq!(
+        asset_node.get("license").and_then(Json::as_str),
+        Some("Apache-2.0")
+    );
+
+    let edges = snapshot.get("edges").and_then(Json::as_arr).expect("edges");
+    assert!(
+        !edges
+            .iter()
+            .any(|e| e.get("from").and_then(Json::as_str)
+                == Some("legalaspro/so101-ros-physical-ai")),
+        "no describes edge may be invented from name-based matching"
+    );
+    assert!(
+        edges.iter().any(|e| {
+            e.get("from").and_then(Json::as_str) == Some("robotstudio_so101")
+                && e.get("to").and_then(Json::as_str) == Some("SO-101")
+                && e.get("relation").and_then(Json::as_str) == Some("describes")
+        }),
+        "robotstudio_so101 still emits describes -> SO-101"
+    );
+
+    // Write Parquet tables and run ask-search offline.
+    let parquet_dir = format!(
+        "{}/priora-issue-113-parquet-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _parquet_guard = TempDirGuard(parquet_dir.clone());
+    fs::create_dir_all(&parquet_dir).expect("create temp parquet dir");
+    write_table(
+        &format!("{parquet_dir}/nodes.parquet"),
+        &nodes_table(&snapshot).expect("nodes table"),
+    )
+    .expect("write nodes.parquet");
+    write_table(
+        &format!("{parquet_dir}/edges.parquet"),
+        &edges_table(&snapshot).expect("edges table"),
+    )
+    .expect("write edges.parquet");
+    write_table(
+        &format!("{parquet_dir}/conflicts.parquet"),
+        &conflicts_table(&snapshot).expect("conflicts table"),
+    )
+    .expect("write conflicts.parquet");
+
+    let answer = crate::ask_search::ask_search_parquet_dir(&parquet_dir)
+        .expect("ask-search on temp parquet dir");
+    let (linked_section, unlinked_tail) = answer
+        .split_once("Unlinked but named SO-101:\n")
+        .expect("Unlinked but named SO-101 section");
+    let unlinked_section = unlinked_tail
+        .split_once("Unresolved conflicts:")
+        .map(|(head, _)| head)
+        .unwrap_or(unlinked_tail);
+
+    assert!(
+        linked_section.contains("describes robotstudio_so101"),
+        "robotstudio_so101 must appear in Linked to SO-101:\n{linked_section}"
+    );
+    assert!(
+        !linked_section.contains("legalaspro/so101-ros-physical-ai"),
+        "unlinked asset must not appear in Linked to SO-101:\n{linked_section}"
+    );
+    assert!(
+        unlinked_section.contains("legalaspro/so101-ros-physical-ai"),
+        "unlinked SimulationAsset named SO-101 must appear in Unlinked but named SO-101:\n{unlinked_section}"
+    );
+    assert!(
+        !unlinked_section.contains("robotstudio_so101"),
+        "linked SimulationAsset must not appear in Unlinked but named SO-101:\n{unlinked_section}"
+    );
+}

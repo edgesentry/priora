@@ -402,43 +402,52 @@ pub(crate) fn load_conflicts(
     Ok(groups)
 }
 
-// Dataset nodes that name SO-101 in their repository id or label, carry no
-// `uses` edge to the pinned robot, and are not already carried by the linked
-// or unlinked-with-conflict intents.
-fn plain_unlinked_named_datasets(
+fn expected_link_relation(kind: &str) -> Option<&'static str> {
+    match kind {
+        "Dataset" => Some("uses"),
+        "SimulationAsset" => Some("describes"),
+        _ => None,
+    }
+}
+
+// Dataset and SimulationAsset nodes that name SO-101 in their source URL or
+// label, carry no `uses`/`describes` edge to the pinned robot, and are not
+// already carried by the unlinked-with-conflict intents.
+fn plain_unlinked_named_nodes(
     nodes: &[TableRow],
     edges: &[TableRow],
     links: &[LinkRow],
     already: &BTreeSet<String>,
     robot_id: &str,
 ) -> Vec<(String, String)> {
-    let linked: BTreeSet<String> = edges
+    let linked: BTreeSet<(String, String)> = edges
         .iter()
         .filter_map(|row| {
             let relation = column(row, "relation")?;
             let to = column(row, "to")?;
             let from = column(row, "from")?;
-            (relation == "uses" && to == robot_id).then(|| from.to_owned())
+            (matches!(relation, "uses" | "describes") && to == robot_id)
+                .then(|| (relation.to_owned(), from.to_owned()))
         })
         .chain(
             links
                 .iter()
-                .filter(|(relation, _, _, _)| relation == "uses")
-                .map(|(_, id, _, _)| id.clone()),
+                .filter(|(relation, _, _, _)| matches!(relation.as_str(), "uses" | "describes"))
+                .map(|(relation, id, _, _)| (relation.clone(), id.clone())),
         )
         .collect();
     let mut rows = Vec::new();
     for row in nodes {
-        if column(row, "kind") != Some("Dataset") {
+        let Some(relation) = column(row, "kind").and_then(expected_link_relation) else {
             continue;
-        }
+        };
         let id = column(row, "id").unwrap_or("");
         let label = column(row, "label").unwrap_or("");
         let source_url = column(row, "source_url").unwrap_or("");
         if !names_so101(source_url, label) {
             continue;
         }
-        if linked.contains(id) || already.contains(id) {
+        if linked.contains(&(relation.to_owned(), id.to_owned())) || already.contains(id) {
             continue;
         }
         rows.push((id.to_owned(), label.to_owned()));
@@ -450,7 +459,7 @@ fn plain_unlinked_named_datasets(
 // The unlinked-but-named-SO-101 section: datasets and simulation assets
 // without a `uses`/`describes` link to the robot. Rows from the committed
 // unlinked intents carry an unresolved conflict; other SO-101-named datasets
-// from the recording appear with no conflict subsection.
+// and simulation assets from the recording appear with no conflict subsection.
 fn render_unlinked(
     conn: &mut Connection,
     intents: &[CompiledUnlinkedIntent],
@@ -483,7 +492,7 @@ fn render_unlinked(
     rows.sort_by(|a, b| (&a.0, &a.2, &a.3).cmp(&(&b.0, &b.2, &b.3)));
     rows.dedup();
     let conflict_ids: BTreeSet<String> = rows.iter().map(|(id, _, _, _)| id.clone()).collect();
-    for (id, label) in plain_unlinked_named_datasets(nodes, edges, links, &conflict_ids, robot_id) {
+    for (id, label) in plain_unlinked_named_nodes(nodes, edges, links, &conflict_ids, robot_id) {
         rows.push((id, label, String::new(), String::new()));
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));

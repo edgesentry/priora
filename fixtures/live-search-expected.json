@@ -43,6 +43,10 @@
       "label": "kmg0620/so101_bomb_pick_place_v1 dataset"
     },
     {
+      "id": "legalaspro/so101-ros-physical-ai",
+      "label": "legalaspro/so101-ros-physical-ai simulation asset (URDF)"
+    },
+    {
       "id": "lerobot/svla_so101_pickplace",
       "label": "lerobot/svla_so101_pickplace dataset",
       "conflict_id": "dataset-robot-type",
