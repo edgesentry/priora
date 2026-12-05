@@ -6,7 +6,8 @@
       "kind": "Dataset",
       "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
       "retrieved_at": "2026-12-01T10:38:30Z",
-      "license": "apache-2.0",
+      "license": "Apache-2.0",
+      "license_raw": "apache-2.0",
       "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
       "codebase_version": "v3.0"
     },
@@ -16,7 +17,8 @@
       "kind": "Robot",
       "source_url": "https://github.com/TheRobotStudio/SO-ARM100/tree/141aea7bcac2744d92998e30268c413202a56f96",
       "retrieved_at": "2026-12-02T02:28:25Z",
-      "license": "Apache-2.0"
+      "license": "Apache-2.0",
+      "license_raw": "Apache-2.0"
     },
     {
       "id": "arash2060/so101-generalist-pretrain-v1",
@@ -24,7 +26,8 @@
       "kind": "Dataset",
       "source_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1",
       "retrieved_at": "2026-12-02T02:28:25Z",
-      "license": "apache-2.0",
+      "license": "Apache-2.0",
+      "license_raw": "apache-2.0",
       "info_json_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json",
       "codebase_version": "v3.0"
     },
@@ -35,6 +38,7 @@
       "source_url": "https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101",
       "retrieved_at": "2026-12-02T10:02:43Z",
       "license": "Apache-2.0",
+      "license_raw": "Apache-2.0",
       "format": "MJCF"
     }
   ],

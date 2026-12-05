@@ -8,6 +8,7 @@ use crate::bundle::{load_bundle, validate_bundle_rows};
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
+use crate::front_matter::{clamp_license_raw, normalize_license};
 use crate::json::{obj, string_value, text, Json, Parser};
 use crate::parquet::{
     conflicts_table, edges_table, nodes_table, table_rows, write_table, Table, TableRow,
@@ -314,6 +315,13 @@ fn edge(from: &str, to: &str, relation: &str, source: &str) -> Json {
 
 fn latchbench_document(record: &Json) -> Result<Json, String> {
     let (retrieved, source) = checked_source(record)?;
+    let raw_license = page_text(record, &["license", "as_on_page"]);
+    let license_raw = if raw_license.is_empty() {
+        LICENSE_VALUE
+    } else {
+        raw_license
+    };
+    let normalized_license = normalize_license(license_raw).unwrap_or(LICENSE_VALUE);
     let model = "gr00t-n1.7-latchbench-finetunes";
     let evaluation = "latchbench-so101-rj45-insertion";
     let environment = "isaaclab-so101";
@@ -344,7 +352,8 @@ fn latchbench_document(record: &Json) -> Result<Json, String> {
             vec![
                 ("model_version", string_value(MODEL_VERSION)),
                 ("environment_version", string_value(ENVIRONMENT_VERSION)),
-                ("license", string_value(LICENSE_VALUE)),
+                ("license", string_value(normalized_license)),
+                ("license_raw", string_value(&clamp_license_raw(license_raw))),
                 ("metric", string_value(METRIC)),
                 ("score", Json::Null),
                 ("seed", Json::Null),
@@ -1209,6 +1218,28 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("forbidden video/weights metadata")),
             "{violations:?}"
+        );
+    }
+
+    #[test]
+    fn simulation_evaluation_emits_normalised_license_and_license_raw() {
+        let records = load_evaluation_records();
+        let record = latchbench_fixture_record(&records);
+        let doc = latchbench_document(record).expect("latchbench document");
+        let evaluation = doc
+            .get("nodes")
+            .and_then(Json::as_arr)
+            .expect("nodes")
+            .iter()
+            .find(|node| node.get("kind").and_then(Json::as_str) == Some("SimulationEvaluation"))
+            .expect("evaluation node");
+        assert_eq!(
+            evaluation.get("license").and_then(Json::as_str),
+            Some("Apache-2.0")
+        );
+        assert_eq!(
+            evaluation.get("license_raw").and_then(Json::as_str),
+            Some("License Apache-2.0.")
         );
     }
 }

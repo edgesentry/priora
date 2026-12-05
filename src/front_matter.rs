@@ -46,9 +46,8 @@ fn unquoted(value: &str) -> Option<&str> {
 }
 
 // The license a card states: the value on the `license:` line of its YAML
-// front-matter block, exactly as written (the pinned cards say
-// `apache-2.0`, which is not rewritten). No front-matter block, or no license
-// line inside it, states no license.
+// front-matter block, exactly as written (for example `apache-2.0`). No
+// front-matter block, or no license line inside it, states no license.
 pub(crate) fn card_license(card: &str) -> Option<&str> {
     let body = front_matter(card)?;
     for line in body.lines() {
@@ -59,6 +58,60 @@ pub(crate) fn card_license(card: &str) -> Option<&str> {
         }
     }
     None
+}
+
+// Small, explicit mapping from upstream licence spellings to SPDX identifiers.
+// Unrecognised or ambiguous strings return None so they stay null in the
+// normalised column and are never guessed.
+pub(crate) const MAX_LICENSE_RAW_LEN: usize = 256;
+
+pub(crate) fn clamp_license_raw(raw: &str) -> String {
+    raw.chars().take(MAX_LICENSE_RAW_LEN).collect()
+}
+
+pub(crate) fn push_license_fields(
+    fields: &mut Vec<(&'static str, crate::json::Json)>,
+    raw: Option<&str>,
+) {
+    let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+        return;
+    };
+    if let Some(normalized) = normalize_license(raw) {
+        fields.push(("license", crate::json::string_value(normalized)));
+    }
+    fields.push((
+        "license_raw",
+        crate::json::string_value(&clamp_license_raw(raw)),
+    ));
+}
+
+pub(crate) fn normalize_license(raw: &str) -> Option<&'static str> {
+    let key = raw
+        .trim()
+        .trim_matches(|ch| ch == '"' || ch == '\'')
+        .trim()
+        .to_ascii_lowercase();
+    match key.as_str() {
+        "apache-2.0" => Some("Apache-2.0"),
+        "mit" => Some("MIT"),
+        "bsd-3-clause" => Some("BSD-3-Clause"),
+        "bsd-2-clause" => Some("BSD-2-Clause"),
+        "isc" => Some("ISC"),
+        "mpl-2.0" => Some("MPL-2.0"),
+        "cc-by-4.0" => Some("CC-BY-4.0"),
+        "cc-by-sa-4.0" => Some("CC-BY-SA-4.0"),
+        "cc0-1.0" => Some("CC0-1.0"),
+        "unlicense" => Some("Unlicense"),
+        "gpl-3.0-only" => Some("GPL-3.0-only"),
+        "gpl-3.0-or-later" => Some("GPL-3.0-or-later"),
+        "gpl-2.0-only" => Some("GPL-2.0-only"),
+        "gpl-2.0-or-later" => Some("GPL-2.0-or-later"),
+        "lgpl-3.0-only" => Some("LGPL-3.0-only"),
+        "lgpl-3.0-or-later" => Some("LGPL-3.0-or-later"),
+        "agpl-3.0-only" => Some("AGPL-3.0-only"),
+        "agpl-3.0-or-later" => Some("AGPL-3.0-or-later"),
+        _ => None,
+    }
 }
 
 // The dataset repositories a model card's front-matter `datasets` names: the

@@ -509,6 +509,12 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
             "conflict_resolution_rules".to_owned(),
             schema_resolution_rules_json(),
         );
+        root.insert(
+            "property_notes".to_owned(),
+            serde_json::json!({
+                "license": "normalised to SPDX identifier (e.g. Apache-2.0); raw upstream value is kept in license_raw; unknown or missing licences are null"
+            }),
+        );
     }
     Ok(doc)
 }

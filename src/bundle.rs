@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
+use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{read_table, TableRow};
 use crate::schema::check_texts;
@@ -129,6 +130,17 @@ pub(crate) fn validate_bundle_rows(
             .map(|line| line.trim_start().to_owned())
             .collect(),
     };
+
+    for row in nodes {
+        if let Some(license_raw) = column_text(row, "license_raw") {
+            if license_raw.chars().count() > MAX_LICENSE_RAW_LEN {
+                let id = column_text(row, "id").unwrap_or("<unknown>");
+                violations.push(format!(
+                    "node '{id}': license_raw exceeds maximum length of {MAX_LICENSE_RAW_LEN} characters"
+                ));
+            }
+        }
+    }
 
     for (index, row) in edges.iter().enumerate() {
         let source = column_text(row, "asserting_source").unwrap_or("");
