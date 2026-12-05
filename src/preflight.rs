@@ -193,7 +193,8 @@ fn pin_asset_template<'a>(
 
 fn dataset_is_disputed(nodes: &[TableRow], groups: &[ConflictGroup], asset: &str) -> bool {
     groups.iter().any(|group| {
-        disputed_node(nodes, group).is_some_and(|(row, _)| column(row, "id") == Some(asset))
+        group.status == "unresolved"
+            && disputed_node(nodes, group).is_some_and(|(row, _)| column(row, "id") == Some(asset))
     })
 }
 
@@ -538,11 +539,18 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
     let mut on_asset = Vec::new();
     let mut other = Vec::new();
     for group in groups {
+        if group.status != "unresolved" {
+            continue;
+        }
         let key = (group.id.clone(), group.subject.clone());
         let disputed = disputed_node(bundle_nodes, group).and_then(|(row, _)| column(row, "id"));
         let attached = disputed.is_some_and(|id| affected.contains(id));
         if attached {
-            on_asset.push(conflict_entry_pin(&key, &group.claims, &overlay.pin.commit));
+            on_asset.push(conflict_entry_pin(
+                &key,
+                &group.claim_pairs(),
+                &overlay.pin.commit,
+            ));
         } else {
             other.push(format!("  [{}] {}\n", group.id, group.subject));
         }
@@ -775,6 +783,7 @@ mod tests {
         ("cli.rs", include_str!("cli.rs")),
         ("collect_search.rs", include_str!("collect_search.rs")),
         ("compare.rs", include_str!("compare.rs")),
+        ("conflict.rs", include_str!("conflict.rs")),
         ("embedded.rs", include_str!("embedded.rs")),
         ("evaluations.rs", include_str!("evaluations.rs")),
         (
@@ -1220,10 +1229,46 @@ mod tests {
 
     #[test]
     fn unlinked_disputed_dataset_pin_reports_conflict_without_inventing_uses_edge() {
-        let dir = format!(
+        use crate::parquet::{read_table, write_table, Table};
+
+        let src_dir = format!(
             "{}/fixtures/bundles/so101-search",
             env!("CARGO_MANIFEST_DIR")
         );
+        let bundle_dir = std::env::temp_dir().join(format!(
+            "priora-bundle-disputed-dataset-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&bundle_dir);
+        std::fs::create_dir_all(&bundle_dir).expect("temp bundle dir");
+        for name in ["manifest.json", "nodes.parquet", "edges.parquet"] {
+            std::fs::copy(format!("{src_dir}/{name}"), bundle_dir.join(name))
+                .expect("copy bundle file");
+        }
+        // Make dataset-robot-type an unresolved conflict between two declared structured fields.
+        let mut conflicts = read_table(&format!("{src_dir}/conflicts.parquet")).expect("conflicts");
+        for row in &mut conflicts {
+            if column(row, "conflict_id") == Some("dataset-robot-type") {
+                for (key, value) in row.iter_mut() {
+                    match key.as_str() {
+                        "status" => *value = Some("unresolved".to_owned()),
+                        "claim_evidence_kind" => {
+                            *value = Some("declared_structured_field".to_owned())
+                        }
+                        "resolution_rule" | "resolved_value" | "resolved_source_url" => {
+                            *value = None
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        write_table(
+            bundle_dir.join("conflicts.parquet").to_str().unwrap(),
+            &Table::from_rows(&conflicts),
+        )
+        .expect("write conflicts");
+
         let raw = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/fixtures/overlays/so101-dataset-revision.json"
@@ -1247,8 +1292,10 @@ mod tests {
         let tmp =
             std::env::temp_dir().join(format!("priora-overlay-disputed-{}", std::process::id()));
         std::fs::write(&tmp, raw).expect("temp overlay");
-        let out = preflight_bundle(&dir, tmp.to_str().unwrap()).expect("disputed dataset pin");
+        let out = preflight_bundle(bundle_dir.to_str().unwrap(), tmp.to_str().unwrap())
+            .expect("disputed dataset pin");
         let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&bundle_dir);
         assert!(
             !out.contains("  uses lerobot/svla_so101_pickplace "),
             "must not invent a uses edge for the disputed svla dataset:\n{out}"

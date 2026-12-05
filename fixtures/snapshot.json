@@ -56,15 +56,20 @@
     {
       "id": "dataset-robot-type",
       "subject": "robot type of lerobot/svla_so101_pickplace",
-      "status": "unresolved",
+      "status": "resolved",
+      "resolution_rule": "declared_structured_field_over_inferred_from_name",
+      "resolved_value": "so100_follower (meta/info.json declares robot_type so100_follower)",
+      "resolved_source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
       "claims": [
         {
           "value": "SO-101 (repository name implies SO-101)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace"
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
+          "evidence_kind": "inferred_from_name"
         },
         {
           "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
+          "evidence_kind": "declared_structured_field"
         }
       ]
     },
@@ -75,11 +80,13 @@
       "claims": [
         {
           "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+          "evidence_kind": "stated_in_prose"
         },
         {
           "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+          "evidence_kind": "stated_in_prose"
         }
       ]
     }

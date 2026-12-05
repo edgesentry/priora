@@ -210,13 +210,34 @@ pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, 
         .collect()
 }
 
+// One claim row recorded in the conflicts table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecordedClaim {
+    pub(crate) value: String,
+    pub(crate) source_url: String,
+    pub(crate) evidence_kind: Option<String>,
+}
+
 // One recorded conflict as the graph carries it: the (id, subject) pair the
-// claims are grouped under, the status, and the claims in table order.
+// claims are grouped under, the status, any resolution provenance, and the
+// claims in table order.
 pub(crate) struct ConflictGroup {
     pub(crate) id: String,
     pub(crate) subject: String,
-    status: String,
-    pub(crate) claims: Vec<(String, String)>,
+    pub(crate) status: String,
+    pub(crate) resolution_rule: Option<String>,
+    pub(crate) resolved_value: Option<String>,
+    pub(crate) resolved_source_url: Option<String>,
+    pub(crate) claims: Vec<RecordedClaim>,
+}
+
+impl ConflictGroup {
+    pub(crate) fn claim_pairs(&self) -> Vec<(String, String)> {
+        self.claims
+            .iter()
+            .map(|claim| (claim.value.clone(), claim.source_url.clone()))
+            .collect()
+    }
 }
 
 // The conflicts table grouped by (conflict_id, subject): the table is
@@ -231,16 +252,28 @@ pub(crate) fn conflict_groups(rows: &[TableRow]) -> Result<Vec<ConflictGroup>, S
         let status = row_text(row, "status", &name)?.to_owned();
         let claim_value = row_text(row, "claim_value", &name)?.to_owned();
         let claim_source = row_text(row, "claim_source_url", &name)?.to_owned();
+        let evidence_kind = column(row, "claim_evidence_kind").map(str::to_owned);
+        let resolution_rule = column(row, "resolution_rule").map(str::to_owned);
+        let resolved_value = column(row, "resolved_value").map(str::to_owned);
+        let resolved_source_url = column(row, "resolved_source_url").map(str::to_owned);
+        let claim = RecordedClaim {
+            value: claim_value,
+            source_url: claim_source,
+            evidence_kind,
+        };
         match groups
             .iter_mut()
             .find(|group| group.id == id && group.subject == subject)
         {
-            Some(group) => group.claims.push((claim_value, claim_source)),
+            Some(group) => group.claims.push(claim),
             None => groups.push(ConflictGroup {
                 id,
                 subject,
                 status,
-                claims: vec![(claim_value, claim_source)],
+                resolution_rule,
+                resolved_value,
+                resolved_source_url,
+                claims: vec![claim],
             }),
         }
     }
@@ -274,7 +307,7 @@ pub(crate) fn disputed_node<'a>(
                 key.ends_with("_url")
                     && value
                         .as_deref()
-                        .is_some_and(|url| group.claims.iter().any(|(_, claim)| claim == url))
+                        .is_some_and(|url| group.claims.iter().any(|claim| claim.source_url == url))
             })
         })
         .collect();
@@ -325,9 +358,9 @@ pub(crate) fn load_conflicts(
                 .claims
                 .iter()
                 .rev()
-                .find(|(_, claim)| Some(claim.as_str()) != column(node, "source_url"))
-                .map(|(_, claim)| claim.clone())
-                .or_else(|| group.claims.last().map(|(_, claim)| claim.clone()))?;
+                .find(|claim| Some(claim.source_url.as_str()) != column(node, "source_url"))
+                .map(|claim| claim.source_url.clone())
+                .or_else(|| group.claims.last().map(|claim| claim.source_url.clone()))?;
             Some((
                 kind.to_owned(),
                 relationship.to_owned(),
@@ -336,8 +369,8 @@ pub(crate) fn load_conflicts(
             ))
         });
 
-        for (claim_value, claim_source) in &group.claims {
-            let props = BTreeMap::from([
+        for claim in &group.claims {
+            let mut props = BTreeMap::from([
                 ("id".to_owned(), Value::String(group.id.as_str().into())),
                 (
                     "subject".to_owned(),
@@ -349,13 +382,37 @@ pub(crate) fn load_conflicts(
                 ),
                 (
                     "claim_value".to_owned(),
-                    Value::String(claim_value.as_str().into()),
+                    Value::String(claim.value.as_str().into()),
                 ),
                 (
                     "claim_source_url".to_owned(),
-                    Value::String(claim_source.as_str().into()),
+                    Value::String(claim.source_url.as_str().into()),
                 ),
             ]);
+            if let Some(evidence_kind) = &claim.evidence_kind {
+                props.insert(
+                    "claim_evidence_kind".to_owned(),
+                    Value::String(evidence_kind.as_str().into()),
+                );
+            }
+            if let Some(rule) = &group.resolution_rule {
+                props.insert(
+                    "resolution_rule".to_owned(),
+                    Value::String(rule.as_str().into()),
+                );
+            }
+            if let Some(value) = &group.resolved_value {
+                props.insert(
+                    "resolved_value".to_owned(),
+                    Value::String(value.as_str().into()),
+                );
+            }
+            if let Some(source_url) = &group.resolved_source_url {
+                props.insert(
+                    "resolved_source_url".to_owned(),
+                    Value::String(source_url.as_str().into()),
+                );
+            }
             let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
             conn.query_with_params("CREATE (n:Conflict $props)", params)
                 .map_err(|error| {
@@ -382,11 +439,11 @@ pub(crate) fn load_conflicts(
                 ),
                 (
                     "claim_val".to_owned(),
-                    Value::String(claim_value.as_str().into()),
+                    Value::String(claim.value.as_str().into()),
                 ),
                 (
                     "claim_src".to_owned(),
-                    Value::String(claim_source.as_str().into()),
+                    Value::String(claim.source_url.as_str().into()),
                 ),
                 ("node".to_owned(), Value::String(node_id.as_str().into())),
                 ("src".to_owned(), Value::String(edge_source.as_str().into())),
@@ -505,8 +562,11 @@ fn render_unlinked(
             .iter()
             .find(|group| group.id == *conflict_id && group.subject == *subject);
         if let Some(group) = group {
-            for (value, source) in &group.claims {
-                out.push_str(&format!("    claim: {value}\n      source_url: {source}\n"));
+            for claim in &group.claims {
+                out.push_str(&format!(
+                    "    claim: {}\n      source_url: {}\n",
+                    claim.value, claim.source_url
+                ));
             }
         }
     }

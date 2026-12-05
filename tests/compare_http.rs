@@ -388,7 +388,7 @@ fn http_compare_reports_revision_changes_matching_local_compare() {
     assert!(http_out.contains(old_sha), "{http_out}");
     assert!(http_out.contains("new asserting_source:"), "{http_out}");
     assert!(http_out.contains(new_sha), "{http_out}");
-    assert!(http_out.contains("[dataset-robot-type]"), "{http_out}");
+    assert!(!http_out.contains("[dataset-robot-type]"), "{http_out}");
     assert!(
         http_out.contains("[menagerie-upstream-commit]"),
         "{http_out}"

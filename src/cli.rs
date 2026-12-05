@@ -31,8 +31,9 @@ priora schema — print committed node kinds, edge kinds, and properties as JSON
 
 Usage: priora schema
 
-No arguments. Prints one JSON object with `labels` (node kinds and properties) and \
-`relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source).
+No arguments. Prints one JSON object with `labels` (node kinds and properties), \
+`relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source), \
+`claim_evidence_kinds`, and `conflict_resolution_rules`.
 
 Use this before writing Intent JSON for `priora query`. \
 Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match).

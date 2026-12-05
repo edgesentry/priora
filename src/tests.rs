@@ -534,7 +534,19 @@ fn committed_conflict_stays_unresolved_with_both_claims() {
         .expect("the dataset-robot-type conflict must stay committed");
     assert_eq!(
         text(conflict, "status", "conflict").expect("status"),
-        "unresolved"
+        "resolved"
+    );
+    assert_eq!(
+        text(conflict, "resolution_rule", "conflict").expect("resolution_rule"),
+        "declared_structured_field_over_inferred_from_name"
+    );
+    assert_eq!(
+        text(conflict, "resolved_value", "conflict").expect("resolved_value"),
+        "so100_follower (meta/info.json declares robot_type so100_follower)"
+    );
+    assert_eq!(
+        text(conflict, "resolved_source_url", "conflict").expect("resolved_source_url"),
+        INFO_URL
     );
     assert!(conflict.get("winner").is_none());
     let claims = conflict
@@ -553,6 +565,14 @@ fn committed_conflict_stays_unresolved_with_both_claims() {
     assert!(
         claim_urls.contains(&INFO_URL),
         "the info.json claim URL must stay: {claim_urls:?}"
+    );
+    let evidence_kinds: Vec<&str> = claims
+        .iter()
+        .map(|claim| text(claim, "evidence_kind", "claim").expect("claim evidence_kind"))
+        .collect();
+    assert_eq!(
+        evidence_kinds,
+        ["inferred_from_name", "declared_structured_field"]
     );
     for claim in claims {
         assert!(
@@ -1477,14 +1497,20 @@ fn committed_conflicts_block() -> String {
     let mut lines = vec![
         "Conflicts:".to_owned(),
         "  [dataset-robot-type] robot type of lerobot/svla_so101_pickplace".to_owned(),
-        "    status: unresolved".to_owned(),
+        "    status: resolved".to_owned(),
+        "    resolution_rule: declared_structured_field_over_inferred_from_name".to_owned(),
+        "    resolved_value: so100_follower (meta/info.json declares robot_type so100_follower)"
+            .to_owned(),
+        format!("    resolved_source_url: {INFO_URL}"),
         "    claim: SO-101 (repository name implies SO-101)".to_owned(),
     ];
     lines.push(format!("      source_url: {REPO_URL}"));
+    lines.push("      evidence_kind: inferred_from_name".to_owned());
     lines.push(
         "    claim: so100_follower (meta/info.json declares robot_type so100_follower)".to_owned(),
     );
     lines.push(format!("      source_url: {INFO_URL}"));
+    lines.push("      evidence_kind: declared_structured_field".to_owned());
     // The second committed conflict (issue #20): the two upstream
     // commits the Menagerie README cites for its MJCF, both written on
     // that one README, with no winner.
@@ -1495,20 +1521,27 @@ fn committed_conflicts_block() -> String {
     lines.push("    status: unresolved".to_owned());
     lines.push(format!("    claim: {OVERVIEW_CLAIM}"));
     lines.push(format!("      source_url: {MENAGERIE_README_URL}"));
+    lines.push("      evidence_kind: stated_in_prose".to_owned());
     lines.push(format!("    claim: {DERIVATION_CLAIM}"));
     lines.push(format!("      source_url: {MENAGERIE_README_URL}"));
+    lines.push("      evidence_kind: stated_in_prose".to_owned());
     lines.join("\n") + "\n"
 }
 
-// The committed conflicts as `ask` prints them: the committed block with
-// the `list` header swapped for `ask`'s.
+// The committed unresolved conflicts as `ask` prints them.
 fn unresolved_conflicts_block() -> String {
-    format!(
-        "Unresolved conflicts:\n{}",
-        committed_conflicts_block()
-            .strip_prefix("Conflicts:\n")
-            .expect("the committed block starts with 'Conflicts:'")
-    )
+    [
+        "Unresolved conflicts:".to_owned(),
+        "  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF"
+            .to_owned(),
+        "    status: unresolved".to_owned(),
+        format!("    claim: {OVERVIEW_CLAIM}"),
+        format!("      source_url: {MENAGERIE_README_URL}"),
+        format!("    claim: {DERIVATION_CLAIM}"),
+        format!("      source_url: {MENAGERIE_README_URL}"),
+    ]
+    .join("\n")
+        + "\n"
 }
 
 #[test]
@@ -1609,15 +1642,20 @@ const WALK_SNAPSHOT: &str = r#"{
     {
       "id": "dataset-robot-type",
       "subject": "robot type of lerobot/svla_so101_pickplace",
-      "status": "unresolved",
+      "status": "resolved",
+      "resolution_rule": "declared_structured_field_over_inferred_from_name",
+      "resolved_value": "so100_follower (meta/info.json declares robot_type so100_follower)",
+      "resolved_source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
       "claims": [
         {
           "value": "SO-101 (repository name implies SO-101)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace"
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
+          "evidence_kind": "inferred_from_name"
         },
         {
           "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
+          "evidence_kind": "declared_structured_field"
         }
       ]
     },
@@ -1628,11 +1666,13 @@ const WALK_SNAPSHOT: &str = r#"{
       "claims": [
         {
           "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+          "evidence_kind": "stated_in_prose"
         },
         {
           "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+          "evidence_kind": "stated_in_prose"
         }
       ]
     }
@@ -1815,15 +1855,20 @@ const WALK_DIAMOND_SNAPSHOT: &str = r#"{
     {
       "id": "dataset-robot-type",
       "subject": "robot type of lerobot/svla_so101_pickplace",
-      "status": "unresolved",
+      "status": "resolved",
+      "resolution_rule": "declared_structured_field_over_inferred_from_name",
+      "resolved_value": "so100_follower (meta/info.json declares robot_type so100_follower)",
+      "resolved_source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
       "claims": [
         {
           "value": "SO-101 (repository name implies SO-101)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace"
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
+          "evidence_kind": "inferred_from_name"
         },
         {
           "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
+          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
+          "evidence_kind": "declared_structured_field"
         }
       ]
     },
@@ -1834,11 +1879,13 @@ const WALK_DIAMOND_SNAPSHOT: &str = r#"{
       "claims": [
         {
           "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+          "evidence_kind": "stated_in_prose"
         },
         {
           "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+          "evidence_kind": "stated_in_prose"
         }
       ]
     }
@@ -3373,16 +3420,23 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
         "no edge may touch the conflicted dataset or the unlinked asset"
     );
 
-    // Two unresolved conflicts, one per disputed node, no winner anywhere.
+    // Two conflicts: dataset-robot-type is resolved in favour of the declared
+    // structured field, while menagerie-upstream-commit stays unresolved.
     let conflicts = doc
         .get("conflicts")
         .and_then(Json::as_arr)
         .expect("conflicts array");
     assert_eq!(conflicts.len(), 2);
     for conflict in conflicts {
+        let id = text(conflict, "id", "conflict").expect("id");
+        let expected_status = if id == "dataset-robot-type" {
+            "resolved"
+        } else {
+            "unresolved"
+        };
         assert_eq!(
             text(conflict, "status", "conflict").expect("status"),
-            "unresolved"
+            expected_status
         );
         assert!(conflict.get("winner").is_none());
         let claims = conflict
@@ -3413,9 +3467,6 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
 
     let answer = run(&args(&["ask-search", out_dir.as_str()]))
         .expect("ask-search on the widened tables should answer");
-    let mix_info_url = format!(
-        "https://huggingface.co/datasets/someone/so100-so101-mix/blob/{WIDENED_DATASET_SHA}/meta/info.json"
-    );
     let asset_readme_url =
         format!("https://github.com/someone/so101-urdf/blob/{WIDENED_ASSET_SHA}/README.md");
     let expected = format!(
@@ -3424,12 +3475,7 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
          asserting_source: {linked_info_url}\n\
          Models derived from datasets linked to SO-101: none\n\
          Unlinked but named SO-101:\n  \
-         someone/so100-so101-mix  someone/so100-so101-mix dataset\n    \
-         conflict: [dataset-robot-type] robot type of someone/so100-so101-mix\n    \
-         claim: SO-101 (repository name implies SO-101)\n      \
-         source_url: https://huggingface.co/datasets/someone/so100-so101-mix\n    \
-         claim: so100_follower (meta/info.json declares robot_type so100_follower)\n      \
-         source_url: {mix_info_url}\n  \
+         someone/so100-so101-mix  someone/so100-so101-mix dataset\n  \
          someone/so101-urdf  someone/so101-urdf simulation asset (URDF)\n    \
          conflict: [menagerie-upstream-commit] upstream commit of so101-urdf someone/so101-urdf URDF\n    \
          claim: {WIDENED_OVERVIEW_SHA} (Overview link to so101_new_calib.xml)\n      \
@@ -3437,12 +3483,6 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
          claim: {WIDENED_DERIVATION_SHA} (MJCF derivation step 1)\n      \
          source_url: {asset_readme_url}\n\
          Unresolved conflicts:\n  \
-         [dataset-robot-type] robot type of someone/so100-so101-mix\n    \
-         status: unresolved\n    \
-         claim: SO-101 (repository name implies SO-101)\n      \
-         source_url: https://huggingface.co/datasets/someone/so100-so101-mix\n    \
-         claim: so100_follower (meta/info.json declares robot_type so100_follower)\n      \
-         source_url: {mix_info_url}\n  \
          [menagerie-upstream-commit] upstream commit of so101-urdf someone/so101-urdf URDF\n    \
          status: unresolved\n    \
          claim: {WIDENED_OVERVIEW_SHA} (Overview link to so101_new_calib.xml)\n      \
@@ -3524,12 +3564,7 @@ fn ask_search_on_the_committed_pins_lists_the_unlinked_conflicted_dataset() {
          asserting_source: {DATASET2_INFO_URL}\n\
          Models derived from datasets linked to SO-101: none\n\
          Unlinked but named SO-101:\n  \
-         {SVLA_DATASET}  lerobot/svla_so101_pickplace dataset\n    \
-         conflict: [dataset-robot-type] robot type of lerobot/svla_so101_pickplace\n    \
-         claim: SO-101 (repository name implies SO-101)\n      \
-         source_url: {REPO_URL}\n    \
-         claim: so100_follower (meta/info.json declares robot_type so100_follower)\n      \
-         source_url: {INFO_URL}\n{}",
+         {SVLA_DATASET}  lerobot/svla_so101_pickplace dataset\n{}",
         unresolved_conflicts_block()
     );
     assert_eq!(
@@ -4244,7 +4279,11 @@ fn a_hyphenated_so_101_dataset_gets_its_conflict_and_dispute_edge() {
     );
     assert_eq!(
         text(conflict, "status", "conflict").expect("status"),
-        "unresolved"
+        "resolved"
+    );
+    assert_eq!(
+        text(conflict, "resolution_rule", "conflict").expect("resolution_rule"),
+        "declared_structured_field_over_inferred_from_name"
     );
     let claims = conflict
         .get("claims")
@@ -4259,8 +4298,9 @@ fn a_hyphenated_so_101_dataset_gets_its_conflict_and_dispute_edge() {
         "a conflict claim must not turn into an edge"
     );
 
-    // The answer: the dispute edge is drawn to the dataset the conflict
-    // belongs to, so the row appears unlinked with both claims.
+    // The answer: the hyphenated dataset stays unlinked (name-inferred SO-101
+    // never overrides the declared so100_follower value) and appears as an
+    // unlinked SO-101-named candidate.
     let (_, unlinked) = answer
         .split_once("Unlinked but named SO-101:\n")
         .expect("the answer carries the unlinked section");
@@ -4270,16 +4310,7 @@ fn a_hyphenated_so_101_dataset_gets_its_conflict_and_dispute_edge() {
         .0;
     assert!(
         unlinked.contains("someone/so-101-teleop"),
-        "the hyphenated dataset must appear in the unlinked-with-conflict answer:\n{unlinked}"
-    );
-    assert!(
-        unlinked.contains("[dataset-robot-type] robot type of someone/so-101-teleop"),
-        "its dispute edge draws the recorded disagreement:\n{unlinked}"
-    );
-    assert!(
-        unlinked
-            .contains("claim: so100_follower (meta/info.json declares robot_type so100_follower)"),
-        "the disagreement's own claim prints with the row:\n{unlinked}"
+        "the hyphenated dataset must appear in the unlinked section:\n{unlinked}"
     );
 }
 
