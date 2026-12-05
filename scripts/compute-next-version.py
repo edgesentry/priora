@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compute the next priora release version from the last v* tag and commits.
 
-The bump rule matches edgesentry/edgesentry-rs: with a previous tag, auto
-selects major on BREAKING CHANGE or a Conventional Commits '!' type, minor on
-feat, and patch otherwise. An explicit bump of patch, minor, or major overrides
-that rule. With no previous tag, the current Cargo.toml version is reused.
+With a previous tag, auto selects major from a subject type!: or a body/footer
+BREAKING CHANGE: token, minor from a subject feat:, and patch otherwise. An
+explicit bump of patch, minor, or major overrides that rule. With no previous
+tag, the current Cargo.toml version is reused.
 """
 
 from __future__ import annotations
@@ -18,12 +18,13 @@ from pathlib import Path
 
 VERSION_RE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?")
 CORE_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
-MAJOR_RE = re.compile(
-    r"BREAKING CHANGE|^[a-zA-Z0-9_-]+(\(.+\))?!:",
-    re.IGNORECASE | re.MULTILINE,
-)
-MINOR_RE = re.compile(r"^feat(\(.+\))?:", re.IGNORECASE | re.MULTILINE)
+TYPE_RE = re.compile(r"^[a-zA-Z0-9_-]+(?:\(.+\))?!?:", re.IGNORECASE)
+BANG_RE = re.compile(r"^[a-zA-Z0-9_-]+(?:\(.+\))?!:", re.IGNORECASE)
+MINOR_RE = re.compile(r"^feat(?:\(.+\))?:", re.IGNORECASE)
+BREAKING_RE = re.compile(r"^BREAKING[ -]CHANGE:", re.IGNORECASE | re.MULTILINE)
 BUMP_CHOICES = ("auto", "patch", "minor", "major")
+
+Commit = tuple[str, str]
 
 
 def read_package_version(cargo_toml: Path) -> str:
@@ -55,24 +56,55 @@ def last_v_tag() -> str:
     return ""
 
 
-def commits_since(tag: str) -> str:
+def commits_since(tag: str) -> list[Commit]:
     if not tag:
-        return ""
-    log = subprocess.run(
-        ["git", "log", "--format=%s%n%b", f"{tag}..HEAD"],
+        return []
+    revisions = subprocess.run(
+        ["git", "log", "--format=%H", f"{tag}..HEAD"],
         check=True,
         capture_output=True,
         text=True,
     )
-    return log.stdout
+    commits = []
+    for revision in revisions.stdout.splitlines():
+        details = subprocess.run(
+            ["git", "show", "-s", "--format=%s%x00%b", revision],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        subject, separator, body = details.stdout.partition("\0")
+        if not separator:
+            raise SystemExit(f"error: could not read commit {revision}")
+        commits.append((subject, body))
+    return commits
 
 
-def bump_kind_from_commits(commits: str) -> str:
-    if MAJOR_RE.search(commits):
-        return "major"
-    if MINOR_RE.search(commits):
-        return "minor"
-    return "patch"
+def commits_from_text(text: str) -> list[Commit]:
+    """Parse the legacy stdin format without matching types in body lines."""
+    commits: list[Commit] = []
+    for block in re.split(r"\n[\t ]*\n", text):
+        if not block.strip():
+            continue
+        block = block.strip("\r\n")
+        lines = block.splitlines()
+        first_line = lines[0]
+        if commits and (BREAKING_RE.match(first_line) or not TYPE_RE.match(first_line)):
+            subject, body = commits[-1]
+            commits[-1] = (subject, "\n\n".join(part for part in (body, block) if part))
+        else:
+            commits.append((first_line, "\n".join(lines[1:])))
+    return commits
+
+
+def bump_kind_from_commits(commits: list[Commit]) -> str:
+    minor = False
+    for subject, body in commits:
+        if BANG_RE.match(subject) or BREAKING_RE.search(body):
+            return "major"
+        if MINOR_RE.match(subject):
+            minor = True
+    return "minor" if minor else "patch"
 
 
 def apply_bump(current: str, kind: str) -> str:
@@ -98,7 +130,7 @@ def apply_bump(current: str, kind: str) -> str:
 def compute(
     current_version: str,
     last_tag: str,
-    commits: str,
+    commits: list[Commit],
     bump: str,
 ) -> dict[str, str]:
     if bump not in BUMP_CHOICES:
@@ -165,11 +197,12 @@ def main(argv: list[str]) -> int:
     else:
         last_tag = "" if args.last_tag is None else args.last_tag
         if args.commits_file is not None:
-            commits = args.commits_file.read_text(encoding="utf-8")
+            text = args.commits_file.read_text(encoding="utf-8")
         elif not sys.stdin.isatty():
-            commits = sys.stdin.read()
+            text = sys.stdin.read()
         else:
-            commits = ""
+            text = ""
+        commits = commits_from_text(text)
 
     result = compute(current, last_tag, commits, args.bump)
     for key in ("current_version", "last_tag", "bump_kind", "next_version"):

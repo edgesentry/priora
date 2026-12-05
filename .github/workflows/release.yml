@@ -160,6 +160,7 @@ jobs:
     outputs:
       version: ${{ needs.bump.outputs.version }}
       tag: ${{ needs.bump.outputs.tag }}
+      already_published: ${{ steps.release.outputs.already_published }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -167,6 +168,7 @@ jobs:
           fetch-tags: true
 
       - name: Create the GitHub Release
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.bump.outputs.tag }}
@@ -174,12 +176,14 @@ jobs:
           set -euo pipefail
           # Releases are immutable once published, so assets go onto a draft
           # and the publish job makes it public after every build succeeds.
+          ALREADY_PUBLISHED=false
           if IS_DRAFT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [[ "${IS_DRAFT}" != "true" ]]; then
-              echo "error: release ${TAG} is already published and immutable, so its assets cannot change; release a new version instead" >&2
-              exit 1
+            if [[ "${IS_DRAFT}" == "true" ]]; then
+              echo "draft release ${TAG} already exists; leaving notes unchanged"
+            else
+              ALREADY_PUBLISHED=true
+              echo "release ${TAG} is already published; leaving notes and assets unchanged"
             fi
-            echo "draft release ${TAG} already exists; leaving notes unchanged"
           else
             gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
@@ -188,6 +192,7 @@ jobs:
               --verify-tag \
               --draft
           fi
+          echo "already_published=${ALREADY_PUBLISHED}" >> "${GITHUB_OUTPUT}"
 
   build:
     needs: prepare
@@ -241,6 +246,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           TAG: ${{ needs.prepare.outputs.tag }}
           PLATFORM: ${{ matrix.platform }}
+          ALREADY_PUBLISHED: ${{ needs.prepare.outputs.already_published }}
         run: |
           set -euo pipefail
           cargo build --release --locked
@@ -261,9 +267,13 @@ jobs:
             echo "error: unexpected sha256 value: ${SHA}" >&2
             exit 1
           fi
-          gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
-            --repo "${GITHUB_REPOSITORY}" \
-            --clobber
+          if [[ "${ALREADY_PUBLISHED}" == "true" ]]; then
+            echo "release ${TAG} is already published; leaving assets unchanged"
+          else
+            gh release upload "${TAG}" "${ARCHIVE}" "${ARCHIVE}.sha256" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber
+          fi
 
   publish:
     needs: [prepare, build]
@@ -274,8 +284,13 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          ALREADY_PUBLISHED: ${{ needs.prepare.outputs.already_published }}
         run: |
           set -euo pipefail
+          if [[ "${ALREADY_PUBLISHED}" == "true" ]]; then
+            echo "release ${TAG} is already published; leaving notes and assets unchanged"
+            exit 0
+          fi
           ASSETS="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json assets --jq '.assets[].name')"
           for name in "priora-${VERSION}-macos-arm64.tar.gz" "priora-${VERSION}-linux-x86_64.tar.gz"; do
             for file in "${name}" "${name}.sha256"; do

@@ -77,6 +77,82 @@ fn expect(
     );
 }
 
+fn git(dir: &Path, args: &[&str]) -> Output {
+    let output = Command::new("git")
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "priora-test")
+        .env("GIT_AUTHOR_EMAIL", "priora-test@example.com")
+        .env("GIT_COMMITTER_NAME", "priora-test")
+        .env("GIT_COMMITTER_EMAIL", "priora-test@example.com")
+        .args(args)
+        .output()
+        .expect("git");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "git {args:?}\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
+}
+
+fn expect_from_git_commit(
+    current: &str,
+    last_tag: &str,
+    subject: &str,
+    body: &str,
+    bump: &str,
+    next: &str,
+    kind: &str,
+) {
+    let root = Path::new(MANIFEST).join(format!(
+        "target/compute-next-version-git-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("temp git dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "priora-test"]);
+    git(&root, &["config", "user.email", "priora-test@example.com"]);
+    fs::write(root.join("README"), "base\n").expect("write base");
+    git(&root, &["add", "README"]);
+    git(&root, &["commit", "-m", "initial"]);
+    git(&root, &["tag", last_tag]);
+    fs::write(root.join("README"), "changed\n").expect("write change");
+    git(&root, &["add", "README"]);
+    git(&root, &["commit", "-m", subject, "-m", body]);
+    let output = Command::new("python3")
+        .current_dir(&root)
+        .arg(script())
+        .args([
+            "--from-git",
+            "--current-version",
+            current,
+            "--last-tag",
+            last_tag,
+            "--bump",
+            bump,
+        ])
+        .output()
+        .expect("compute-next-version.py --from-git");
+    let got = fields(&output);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(
+        (
+            got.get("next_version").map(String::as_str),
+            got.get("bump_kind").map(String::as_str),
+            got.get("current_version").map(String::as_str)
+        ),
+        (Some(next), Some(kind), Some(current)),
+        "from-git subject={subject:?} body={body:?} bump={bump} got={got:?}"
+    );
+}
+
 #[test]
 fn no_previous_tag_reuses_the_current_version() {
     expect(
@@ -219,6 +295,45 @@ fn explicit_bump_overrides_the_commit_rule() {
         "auto",
         "0.2.0",
         "minor",
+    );
+}
+
+#[test]
+fn body_only_feat_line_under_a_fix_subject_is_patch() {
+    expect_from_git_commit(
+        "0.1.4",
+        "v0.1.4",
+        "fix: typo in the help text",
+        "feat: this is only in the body",
+        "auto",
+        "0.1.5",
+        "patch",
+    );
+}
+
+#[test]
+fn body_only_bang_type_under_a_fix_subject_is_patch() {
+    expect_from_git_commit(
+        "0.1.4",
+        "v0.1.4",
+        "fix: typo in the help text",
+        "feat!: this is only in the body",
+        "auto",
+        "0.1.5",
+        "patch",
+    );
+}
+
+#[test]
+fn breaking_change_footer_under_a_fix_subject_is_still_major() {
+    expect_from_git_commit(
+        "0.1.4",
+        "v0.1.4",
+        "fix: typo in the help text",
+        "BREAKING CHANGE: drop the old flag",
+        "auto",
+        "1.0.0",
+        "major",
     );
 }
 

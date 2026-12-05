@@ -194,3 +194,58 @@ fn release_workflow_is_one_click_from_main() {
         "build must check out the release tag, not the pre-bump commit"
     );
 }
+
+#[test]
+fn already_published_release_allows_tap_retry() {
+    let text = release_workflow();
+    let jobs = top_level_section(&text, "jobs");
+    let prepare = job_block(jobs, "prepare");
+    let build = job_block(jobs, "build");
+    let publish = job_block(jobs, "publish");
+    let tap = job_block(jobs, "tap");
+
+    let prepare_blocks_rerun =
+        prepare.contains("already published and immutable") && prepare.contains("exit 1");
+    assert!(
+        !prepare_blocks_rerun,
+        "prepare must not exit 1 when the release is already published, so a later tap retry can run"
+    );
+    assert!(
+        prepare.contains("already_published"),
+        "prepare must record that the release is already published so later jobs can skip mutations"
+    );
+
+    assert!(
+        build.contains("already_published"),
+        "build must see the already-published flag and skip asset uploads"
+    );
+    let upload_idx = build
+        .find("gh release upload")
+        .expect("build must still contain gh release upload for the first-publish path");
+    let before_upload = &build[..upload_idx];
+    assert!(
+        before_upload.contains("already_published")
+            || before_upload.contains("IS_DRAFT")
+            || before_upload.contains("isDraft"),
+        "gh release upload must be guarded so a published release's assets are not changed"
+    );
+
+    assert!(
+        parse_needs(&publish).iter().any(|name| name == "build"),
+        "publish must still depend on build"
+    );
+    let tap_needs = parse_needs(&tap);
+    assert!(
+        tap_needs.iter().any(|name| name == "publish"),
+        "tap must still depend on publish; needs={tap_needs:?}"
+    );
+    let tap_runs_if_publish_skipped = tap.contains("skipped")
+        && (tap.contains("needs.publish.result") || tap.contains("needs['publish']"));
+    let publish_still_runs = !publish.contains("if:")
+        || publish.contains("already_published")
+        || publish.contains("if: ${{ always() }}");
+    assert!(
+        tap_runs_if_publish_skipped || publish_still_runs,
+        "tap must still run when the release is already published, either because publish is a successful no-op or because tap runs when publish is skipped"
+    );
+}
