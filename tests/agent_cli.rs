@@ -279,3 +279,48 @@ fn query_datasets_using_robot_json_matches_golden_on_live_fixture() {
         "`query` JSON on fixtures/live must stay golden-stable"
     );
 }
+
+#[test]
+fn schema_json_and_help_state_license_is_normalised() {
+    let stdout = success(priora(&["schema"]));
+    let doc: Value = serde_json::from_str(stdout.trim()).expect("schema JSON");
+    let note = doc
+        .get("property_notes")
+        .and_then(Value::as_object)
+        .and_then(|notes| notes.get("license"))
+        .and_then(Value::as_str)
+        .expect("schema property_notes.license must be present");
+    assert!(
+        note.contains("normalised"),
+        "schema property_notes.license must state it is normalised: {note}"
+    );
+    let labels = doc
+        .get("labels")
+        .and_then(Value::as_object)
+        .expect("labels");
+    for class in [
+        "Robot",
+        "SimulationAsset",
+        "Dataset",
+        "Model",
+        "SimulationEvaluation",
+        "RealHardwareValidation",
+    ] {
+        let props = labels
+            .get(class)
+            .and_then(Value::as_object)
+            .and_then(|c| c.get("properties"))
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("{class} must have properties"));
+        assert_eq!(
+            props.get("license_raw").and_then(Value::as_str),
+            Some("string"),
+            "{class} must declare license_raw"
+        );
+    }
+    let help = success(priora(&["schema", "--help"]));
+    assert!(
+        help.contains("normalised"),
+        "schema --help must state that license is normalised:\n{help}"
+    );
+}
