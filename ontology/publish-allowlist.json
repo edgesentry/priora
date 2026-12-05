@@ -1,0 +1,62 @@
+{
+  "description": "Publish only allow-listed identifiers, relationships, source URLs and bounded short values.",
+  "default_max_len": 256,
+  "tables": {
+    "nodes.parquet": {
+      "columns": {
+        "id": {},
+        "kind": {},
+        "checked_source_count": {},
+        "claim_evidence_kind": {},
+        "claim_source_url": { "max_len": 512 },
+        "claim_value": {},
+        "codebase_version": {},
+        "environment_version": {},
+        "format": {},
+        "hardware_version": {},
+        "info_json_url": { "max_len": 512 },
+        "label": {},
+        "license": {},
+        "license_raw": { "requires": "source_url" },
+        "metric": {},
+        "missing_required_field": {},
+        "model_version": {},
+        "overview_commit": {},
+        "overview_commit_asserting_source": { "max_len": 512 },
+        "resolution_rule": {},
+        "resolved_source_url": { "max_len": 512 },
+        "resolved_value": {},
+        "retrieved_at": {},
+        "score": {},
+        "seed": {},
+        "source_url": { "max_len": 512 },
+        "statement": {},
+        "status": {},
+        "subject": {},
+        "upstream_commit": {},
+        "upstream_commit_asserting_source": { "max_len": 512 }
+      }
+    },
+    "edges.parquet": {
+      "columns": {
+        "from": {},
+        "to": {},
+        "relation": {},
+        "asserting_source": { "max_len": 512 }
+      }
+    },
+    "conflicts.parquet": {
+      "columns": {
+        "conflict_id": {},
+        "subject": {},
+        "status": {},
+        "claim_value": { "requires": "claim_source_url" },
+        "claim_source_url": { "max_len": 512 },
+        "claim_evidence_kind": {},
+        "resolution_rule": {},
+        "resolved_value": {},
+        "resolved_source_url": { "max_len": 512 }
+      }
+    }
+  }
+}
