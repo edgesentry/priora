@@ -9,6 +9,7 @@ use crate::intent_compile::FILTER_OPERATORS_HELP;
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
 use crate::publish_layout::publish_layout;
+use crate::publish_upload_plan::publish_upload_plan;
 use crate::query::{explain_parquet_dir, query_parquet_dir};
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
@@ -69,6 +70,32 @@ bundles, conflicting snapshots, and write failures exit 2. Other data-format maj
 are never read, written, or removed.
 ";
 
+pub(crate) const PUBLISH_UPLOAD_PLAN_HELP: &str = "\
+priora publish-upload-plan — print a deterministic dry-run object upload plan
+
+Usage: priora publish-upload-plan <TREE_DIR> [--key-prefix <PREFIX>] [--freeze-major <N>...]
+
+TREE_DIR is a publish-layout tree. The command reads local files only: it is a dry run with no \
+network access, no credentials, no bucket creation, and no upload. Stdout is one \
+priora-upload-plan JSON object containing source paths, destination keys, content types, sha256 \
+checksums, and byte lengths. Manifest checksums are verified when listed.
+
+Snapshot objects are sorted lexicographically by destination key and written first. All \
+v<N>/latest/manifest.json pointer objects follow, also sorted by key, so every latest pointer is \
+last. Expected snapshot objects are nodes.parquet, edges.parquet, conflicts.parquet, and \
+manifest.json. Hidden .tmp- staging directories are ignored.
+
+--key-prefix <PREFIX> prepends PREFIX/ to every destination key while source stays tree-relative. \
+Prefixes have no leading slash and no empty, '.' or '..' components. Without it, key equals source.
+--freeze-major <N> omits major v<N>, including its snapshots and latest pointer. Repeat the flag \
+to freeze several majors. N contains digits only, without a v prefix. Freezing every major is an error.
+Flags may appear before or after TREE_DIR and may be combined.
+
+A tree with both v1/ and v2/ dual-writes both majors unless a major is frozen. This supports a \
+breaking-major transition without moving a frozen major's latest pointer. Invalid trees, flags, \
+checksums, and argument counts exit 2 without printing a plan.
+";
+
 pub(crate) const QUERY_HELP: &str = "\
 priora query — compile a caller Intent and print JSON rows
 
@@ -109,6 +136,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "ask-search",
     "bundle",
     "publish-layout",
+    "publish-upload-plan",
     "compare",
     "collect-search",
     "preflight",
@@ -136,6 +164,7 @@ Usage: priora [OPTIONS]
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora publish-layout <BUNDLE_DIR> <OUT_DIR>
+       priora publish-upload-plan <TREE_DIR>
        priora compare <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
@@ -182,6 +211,8 @@ Commands:
                                         Package recorded tables as a versioned static bundle
   publish-layout <BUNDLE_DIR> <OUT_DIR>  Publish an immutable v1 snapshot and latest pointer;
                                         run `priora publish-layout --help` for the manifest layout
+  publish-upload-plan <TREE_DIR>          Print a deterministic dry-run object upload plan;
+                                        run `priora publish-upload-plan --help` for plan options
   compare <OLD_BUNDLE> <NEW_BUNDLE>     Compare two static bundles (local directories or
                                         static HTTP URLs) in-process with no query server
   collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
@@ -248,6 +279,7 @@ fn help_for(args: &[String]) -> String {
         match args.first().map(String::as_str) {
             Some("schema") => return SCHEMA_HELP.to_owned(),
             Some("publish-layout") => return PUBLISH_LAYOUT_HELP.to_owned(),
+            Some("publish-upload-plan") => return PUBLISH_UPLOAD_PLAN_HELP.to_owned(),
             Some("query") => return query_help_text(),
             _ => {}
         }
@@ -392,6 +424,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             publish_layout(&args[1], &args[2])
         }
+        Some("publish-upload-plan") => publish_upload_plan(args),
         Some("compare") => {
             if args.len() != 3 {
                 return Err(format!(

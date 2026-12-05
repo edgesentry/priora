@@ -336,14 +336,55 @@ fn workflow_template_is_documented_for_manual_push() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/collect-search-schedule.yml");
     let text =
         fs::read_to_string(&path).expect("workflow template must be committed for manual push");
-    assert!(
-        text.contains("collect-search"),
-        "template must name the scheduled-collection command"
-    );
+    for command in ["collect-search", "publish-layout", "publish-upload-plan"] {
+        assert!(text.contains(command), "template must run {command}");
+    }
     assert!(
         text.contains("paths:") && text.contains(".github/workflows/"),
         "template must tell maintainers to push the workflow file themselves"
     );
+    assert!(text.contains("cron: '0 6 * * 1'"));
+    assert!(text.contains("#43") && text.contains("#46"));
+    assert!(!text.contains("cargo run") && !text.contains("dtolnay/rust-toolchain"));
+    assert!(text.contains("https://github.com/edgesentry/priora/releases"));
+    assert!(text.contains("PRIORA_VERSION") && text.contains(".sha256"));
+    assert!(
+        text.contains("type: boolean") && text.contains("default: false"),
+        "manual upload must be a boolean input that defaults to false"
+    );
+    assert!(
+        text.contains("github.event_name == 'workflow_dispatch' && inputs.upload"),
+        "the real upload must be gated to an explicit manual request"
+    );
+    assert!(text.contains("aws") && text.contains("--endpoint-url"));
+    assert!(
+        text.contains("plan[\"objects\"]"),
+        "upload must consume plan order"
+    );
+    for name in [
+        "OBJECT_STORE_ACCESS_KEY_ID",
+        "OBJECT_STORE_SECRET_ACCESS_KEY",
+        "OBJECT_STORE_ENDPOINT",
+        "OBJECT_STORE_BUCKET",
+    ] {
+        let reference = format!("${{{{ secrets.{name} }}}}");
+        assert!(
+            text.contains(&reference),
+            "missing secret reference {reference}"
+        );
+        for line in text.lines().filter(|line| line.contains(name)) {
+            assert!(
+                line.contains(&reference),
+                "secret name {name} must occur only in its secrets context: {line}"
+            );
+        }
+    }
+    for forbidden in ["AKIA", "-----BEGIN", "r2.cloudflarestorage.com"] {
+        assert!(
+            !text.contains(forbidden),
+            "template contains a secret-like or account-specific value"
+        );
+    }
     assert!(
         text.ends_with('\n'),
         "workflow template must end with a trailing newline"
