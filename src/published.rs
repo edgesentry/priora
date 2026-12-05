@@ -66,22 +66,14 @@ fn numeric_version_cmp(left: &str, right: &str) -> Option<Ordering> {
     Some(Ordering::Equal)
 }
 
-fn parse_pointer(bytes: &[u8], label: &str, schema_notice: bool) -> Result<Pointer, String> {
-    let doc: Value = serde_json::from_slice(bytes)
-        .map_err(|error| format!("error: invalid {label}: {error}\n"))?;
-    let format = field(&doc, "format", label)?;
-    if format != "priora-snapshot-pointer" {
-        return Err(format!(
-            "error: unsupported published snapshot format '{format}'\n"
-        ));
-    }
-    let major = field(&doc, "data_format_major", label)?;
+fn check_compatibility(doc: &Value, label: &str, schema_notice: bool) -> Result<(), String> {
+    let major = field(doc, "data_format_major", label)?;
     if major != "1" {
         return Err(format!(
             "error: unsupported published snapshot data_format_major '{major}'; only major 1 is supported\n"
         ));
     }
-    let minimum = field(&doc, "min_priora_version", label)?;
+    let minimum = field(doc, "min_priora_version", label)?;
     match numeric_version_cmp(env!("CARGO_PKG_VERSION"), minimum) {
         Some(Ordering::Less) => {
             return Err(format!(
@@ -95,7 +87,7 @@ fn parse_pointer(bytes: &[u8], label: &str, schema_notice: bool) -> Result<Point
         }
         _ => {}
     }
-    let schema = field(&doc, "schema_version", label)?;
+    let schema = field(doc, "schema_version", label)?;
     let valid_schema = schema
         .strip_prefix("schema-sha256:")
         .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
@@ -111,6 +103,19 @@ fn parse_pointer(bytes: &[u8], label: &str, schema_notice: bool) -> Result<Point
             "notice: published snapshot schema differs from the embedded schema; continuing with data format major 1"
         );
     }
+    Ok(())
+}
+
+fn parse_pointer(bytes: &[u8], label: &str, schema_notice: bool) -> Result<Pointer, String> {
+    let doc: Value = serde_json::from_slice(bytes)
+        .map_err(|error| format!("error: invalid {label}: {error}\n"))?;
+    let format = field(&doc, "format", label)?;
+    if format != "priora-snapshot-pointer" {
+        return Err(format!(
+            "error: unsupported published snapshot format '{format}'\n"
+        ));
+    }
+    check_compatibility(&doc, label, schema_notice)?;
 
     let snapshot_id = field(&doc, "snapshot_id", label)?.to_owned();
     validate_snapshot_id(&snapshot_id)?;
@@ -162,14 +167,22 @@ fn verify_pointer_hashes(pointer: &Pointer, files: &SnapshotFiles) -> Result<(),
     Ok(())
 }
 
-fn verify_snapshot_manifest(pointer: &Pointer, files: &SnapshotFiles) -> Result<(), String> {
+fn verify_snapshot_manifest(
+    pointer: &Pointer,
+    files: &SnapshotFiles,
+    schema_notice: bool,
+) -> Result<(), String> {
     let doc: Value = serde_json::from_slice(file(files, "manifest.json"))
         .map_err(|error| format!("error: invalid published snapshot manifest: {error}\n"))?;
     let label = "published snapshot manifest";
-    if field(&doc, "format", label)? != "priora-snapshot"
-        || field(&doc, "data_format_major", label)? != "1"
-        || field(&doc, "snapshot_id", label)? != pointer.snapshot_id
-    {
+    let format = field(&doc, "format", label)?;
+    if format != "priora-snapshot" {
+        return Err(format!(
+            "error: unsupported published snapshot format '{format}'\n"
+        ));
+    }
+    check_compatibility(&doc, label, schema_notice)?;
+    if field(&doc, "snapshot_id", label)? != pointer.snapshot_id {
         return Err(
             "error: published snapshot manifest metadata does not match its pointer\n".to_owned(),
         );
@@ -207,9 +220,13 @@ fn verify_snapshot_manifest(pointer: &Pointer, files: &SnapshotFiles) -> Result<
     Ok(())
 }
 
-fn verify_files(pointer: &Pointer, files: &SnapshotFiles) -> Result<(), String> {
+fn verify_files(
+    pointer: &Pointer,
+    files: &SnapshotFiles,
+    schema_notice: bool,
+) -> Result<(), String> {
     verify_pointer_hashes(pointer, files)?;
-    verify_snapshot_manifest(pointer, files)
+    verify_snapshot_manifest(pointer, files, schema_notice)
 }
 
 fn snapshot_dir(cache: &Path, pointer: &Pointer) -> PathBuf {
@@ -236,7 +253,7 @@ fn read_files(dir: &Path) -> Result<SnapshotFiles, String> {
 fn cached_for_pointer(cache: &Path, pointer: &Pointer) -> Result<PathBuf, String> {
     let dir = snapshot_dir(cache, pointer);
     let files = read_files(&dir)?;
-    verify_files(pointer, &files)?;
+    verify_files(pointer, &files, false)?;
     Ok(dir)
 }
 
@@ -248,10 +265,35 @@ fn load_cached(cache: &Path) -> Result<PathBuf, String> {
     cached_for_pointer(cache, &pointer)
 }
 
-fn fetch_files(base: &str, pointer: &Pointer) -> Result<SnapshotFiles, String> {
+fn reusable_cached_file(cache: &Path, pointer: &Pointer, name: &str) -> Option<Vec<u8>> {
+    let expected = pointer.hashes.get(name)?;
+    let mut dirs = vec![snapshot_dir(cache, pointer)];
+    if let Ok(bytes) = fs::read(cache.join("v1/latest.json")) {
+        if let Ok(previous) = parse_pointer(&bytes, "cached latest.json", false) {
+            let previous_dir = snapshot_dir(cache, &previous);
+            if previous_dir != dirs[0] {
+                dirs.push(previous_dir);
+            }
+        }
+    }
+    for dir in dirs {
+        if let Ok(bytes) = fs::read(dir.join(name)) {
+            if hex_digest(&bytes).eq_ignore_ascii_case(expected) {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+fn fetch_files(cache: &Path, base: &str, pointer: &Pointer) -> Result<SnapshotFiles, String> {
     let prefix = format!("{base}/v1/{}", pointer.snapshot_path);
     let mut files = Vec::new();
     for name in FILES {
+        if let Some(bytes) = reusable_cached_file(cache, pointer, name) {
+            files.push((name.to_owned(), bytes));
+            continue;
+        }
         let url = format!("{prefix}/{name}");
         files.push((name.to_owned(), fetch_static_bytes(&url)?));
     }
@@ -318,7 +360,7 @@ fn install_files(
                 format!("error: cannot write cached '{}': {error}\n", path.display())
             })?;
         }
-        verify_files(pointer, &read_files(&staging)?)?;
+        verify_files(pointer, &read_files(&staging)?, false)?;
         let had_final = final_dir.exists();
         if had_final {
             fs::rename(&final_dir, &backup).map_err(|error| {
@@ -369,8 +411,8 @@ fn online(cache: &Path, base: &str) -> Result<PathBuf, String> {
         write_latest(cache, &pointer_bytes)?;
         return Ok(dir);
     }
-    let files = fetch_files(base, &pointer)?;
-    verify_files(&pointer, &files)?;
+    let files = fetch_files(cache, base, &pointer)?;
+    verify_files(&pointer, &files, true)?;
     install_files(cache, &pointer, &pointer_bytes, &files)
 }
 

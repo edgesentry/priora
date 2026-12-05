@@ -547,3 +547,218 @@ fn one_positional_explain_needs_no_endpoint_and_local_form_rejects_published_fla
         "two-positional query is local-only",
     );
 }
+
+fn edit_snapshot_manifest(root: &Path, edit: impl FnOnce(&mut Value)) {
+    let path = remote_snapshot(root).join("manifest.json");
+    let mut doc = read_json(&path);
+    edit(&mut doc);
+    let bytes = write_json(&path, &doc);
+    edit_pointer(root, |pointer| {
+        pointer["files"]["manifest.json"]["sha256"] = Value::String(hex_digest(&bytes));
+    });
+}
+
+fn rewrite_table_hashes(root: &Path) {
+    let snapshot = remote_snapshot(root);
+    let mut snapshot_manifest = read_json(&snapshot.join("manifest.json"));
+    for name in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        let hash = hex_digest(&fs::read(snapshot.join(name)).expect("table bytes"));
+        snapshot_manifest["files"][name]["sha256"] = Value::String(hash);
+    }
+    let snapshot_bytes = write_json(&snapshot.join("manifest.json"), &snapshot_manifest);
+    edit_pointer(root, |pointer| {
+        pointer["files"]["manifest.json"]["sha256"] = Value::String(hex_digest(&snapshot_bytes));
+        for name in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+            let hash = hex_digest(&fs::read(snapshot.join(name)).expect("table bytes"));
+            pointer["files"][name]["sha256"] = Value::String(hash);
+        }
+    });
+}
+
+#[test]
+fn snapshot_manifest_compatibility_is_enforced_like_the_pointer() {
+    let update = "this snapshot needs priora >= 99.0.0; update priora";
+
+    let temp = TempDir::new("manifest-version");
+    let (remote, server) = publish(&temp);
+    let cache = temp.0.join("cache");
+    let expected = success(query(&server.url(), &cache, false));
+    let snapshot = cached_snapshot(&cache);
+    let before_snapshot = tree_bytes(&snapshot);
+    let before_latest = fs::read(cache.join("v1/latest.json")).expect("latest");
+    edit_snapshot_manifest(&remote, |manifest| {
+        manifest["min_priora_version"] = Value::String("99.0.0".to_owned());
+    });
+
+    let output = query(&server.url(), &cache, false);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(update),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(tree_bytes(&snapshot), before_snapshot);
+    assert_eq!(
+        fs::read(cache.join("v1/latest.json")).expect("latest"),
+        before_latest
+    );
+    assert_no_staging(&cache);
+
+    let empty = temp.0.join("empty-cache");
+    failure(&query(&server.url(), &empty, false), update);
+    assert!(!empty.join("v1/latest.json").exists());
+    assert_no_staging(&empty);
+
+    let temp = TempDir::new("manifest-schema");
+    let (remote, server) = publish(&temp);
+    let cache = temp.0.join("cache");
+    success(query(&server.url(), &cache, false));
+    edit_snapshot_manifest(&remote, |manifest| {
+        manifest["schema_version"] = Value::String("schema-sha256:nope".to_owned());
+    });
+    let before_latest = fs::read(cache.join("v1/latest.json")).expect("latest");
+    let output = query(&server.url(), &cache, false);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("INCOMPATIBLE"));
+    assert_eq!(
+        fs::read(cache.join("v1/latest.json")).expect("latest"),
+        before_latest
+    );
+    let empty = temp.0.join("empty-cache");
+    failure(&query(&server.url(), &empty, false), "INCOMPATIBLE");
+    assert!(!empty.join("v1/latest.json").exists());
+
+    let temp = TempDir::new("manifest-major");
+    let (remote, server) = publish(&temp);
+    let cache = temp.0.join("cache");
+    success(query(&server.url(), &cache, false));
+    server.clear_requests();
+    edit_snapshot_manifest(&remote, |manifest| {
+        manifest["data_format_major"] = Value::String("2".to_owned());
+    });
+    let output = query(&server.url(), &cache, false);
+    assert_eq!(output.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unsupported") && stderr.contains("data_format_major '2'"),
+        "stderr:\n{stderr}"
+    );
+    let empty = temp.0.join("empty-cache");
+    failure(
+        &query(&server.url(), &empty, false),
+        "data_format_major '2'",
+    );
+    assert!(!empty.join("v1/latest.json").exists());
+    let requests = server.requests();
+    assert!(requests.iter().all(|path| path.starts_with("/v1/")));
+    assert!(!requests.iter().any(|path| path.starts_with("/v2/")));
+}
+
+#[test]
+fn stale_cache_downloads_only_files_whose_checksum_changed() {
+    let temp = TempDir::new("incremental");
+    let (remote, server) = publish(&temp);
+    let cache = temp.0.join("cache");
+    success(query(&server.url(), &cache, false));
+
+    let edges = remote_snapshot(&remote).join("edges.parquet");
+    let mut rows = read_table(&edges.display().to_string()).expect("edges");
+    let source = rows
+        .iter_mut()
+        .flat_map(|row| row.iter_mut())
+        .find(|(name, _)| name == "asserting_source")
+        .and_then(|(_, value)| value.as_mut())
+        .expect("asserting_source");
+    source.push_str("-next");
+    let columns = rows[0]
+        .iter()
+        .map(|(name, _)| name.clone())
+        .collect::<Vec<_>>();
+    let table = table_with_production_columns_named("edges.parquet", &columns, &rows)
+        .expect("rewritten edges");
+    write_table(&edges.display().to_string(), &table).expect("rewrite edges");
+    rewrite_table_hashes(&remote);
+
+    server.clear_requests();
+    let output = query(&server.url(), &cache, false);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests = server.requests();
+    assert!(
+        requests.contains(&"/v1/latest/manifest.json".to_owned()),
+        "requests: {requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|path| path.ends_with("/manifest.json") && path.contains("/snapshots/")),
+        "requests: {requests:?}"
+    );
+    assert!(
+        requests.iter().any(|path| path.ends_with("/edges.parquet")),
+        "requests: {requests:?}"
+    );
+    assert!(
+        !requests.iter().any(|path| path.ends_with("/nodes.parquet")),
+        "unchanged nodes.parquet was re-fetched: {requests:?}"
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|path| path.ends_with("/conflicts.parquet")),
+        "unchanged conflicts.parquet was re-fetched: {requests:?}"
+    );
+    assert_no_staging(&cache);
+}
+
+fn recorded_h1_remote(temp: &TempDir) -> PathBuf {
+    let remote = temp.0.join("remote");
+    let snapshot = remote.join("v1/snapshots/so101-search");
+    fs::create_dir_all(remote.join("v1/latest")).expect("latest dir");
+    fs::create_dir_all(&snapshot).expect("snapshot dir");
+    fs::copy(
+        fixture("tests/golden/publish_layout/v1/latest/manifest.json"),
+        remote.join("v1/latest/manifest.json"),
+    )
+    .expect("copy recorded pointer");
+    fs::copy(
+        fixture("tests/golden/publish_layout/v1/snapshots/so101-search/manifest.json"),
+        snapshot.join("manifest.json"),
+    )
+    .expect("copy recorded snapshot manifest");
+    for name in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        fs::copy(
+            fixture(&format!("fixtures/bundles/so101-search/{name}")),
+            snapshot.join(name),
+        )
+        .expect("copy recorded table");
+    }
+    remote
+}
+
+#[test]
+fn recorded_h1_tree_schema_query_and_offline_reuse() {
+    let temp = TempDir::new("recorded-h1");
+    let remote = recorded_h1_remote(&temp);
+    let server = StaticServer::start(remote);
+    let cache = temp.0.join("cache");
+    let schema = success(priora(&["schema"]));
+    let expected_schema =
+        fs::read_to_string(fixture("tests/golden/schema/committed.json")).expect("schema golden");
+    assert_eq!(schema, expected_schema);
+    let expected = local_rows();
+    assert_eq!(success(query(&server.url(), &cache, false)), expected);
+    assert!(server
+        .requests()
+        .contains(&"/v1/latest/manifest.json".to_owned()));
+    assert!(cache.join("v1/latest.json").exists());
+    server.clear_requests();
+    assert_eq!(success(query(&server.url(), &cache, true)), expected);
+    assert!(server.requests().is_empty());
+}
