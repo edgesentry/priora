@@ -1,0 +1,21 @@
+{
+  "format": "priora-snapshot",
+  "data_format_major": "1",
+  "snapshot_id": "so101-search",
+  "schema_version": "schema-sha256:80a43acebf06a7e76d356259d8d02d0df800b0b2a6a9e0d80308cdc4f552b6ee",
+  "min_priora_version": "0.1.5",
+  "files": {
+    "nodes.parquet": {
+      "sha256": "07afe83db1b703db7f4db3418a7457fc0edcc29bdbf86d5bbcef362a8c2119fb",
+      "rows": 13
+    },
+    "edges.parquet": {
+      "sha256": "ba2b4e8e685501c3d2dcdd66a400f4c13551074b388283abb8fe4eb7534cd1fc",
+      "rows": 6
+    },
+    "conflicts.parquet": {
+      "sha256": "fe9b7e35151c21df8ceb92891e6049520b4c1eb3365b5ad2b59b9fb6bbfd4cbe",
+      "rows": 2
+    }
+  }
+}

@@ -8,6 +8,7 @@ use crate::http_bundle::compare_bundle_sources;
 use crate::intent_compile::FILTER_OPERATORS_HELP;
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
+use crate::publish_layout::publish_layout;
 use crate::query::{explain_parquet_dir, query_parquet_dir};
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
@@ -39,6 +40,30 @@ normalised to SPDX; raw upstream values stay in `license_raw`).
 Use this before writing Intent JSON for `priora query`. \
 Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match). \
 Traverse directions: out (from_class to to_class), in (to_class to from_class), both.
+";
+
+pub(crate) const PUBLISH_LAYOUT_HELP: &str = "\
+priora publish-layout — write an immutable, checksummed snapshot upload tree
+
+Usage: priora publish-layout <BUNDLE_DIR> <OUT_DIR>
+
+Validates BUNDLE_DIR with the local bundle reader, then writes only beneath OUT_DIR/v1, with no \
+network access. The three Parquet tables are copied byte-for-byte to \
+v1/snapshots/<snapshot_id>/ beside manifest.json. The snapshot manifest has format \
+priora-snapshot and records data_format_major, snapshot_id, schema_version, \
+min_priora_version, and each table's row count and sha256.
+
+v1/latest/manifest.json is a priora-snapshot-pointer manifest with the same compatibility \
+fields, a relative snapshot_path (snapshots/<snapshot_id>), and sha256 values for the snapshot \
+manifest and all three tables. It is replaced by a temporary-file rename after the snapshot is \
+complete and verified. Remote base URLs are intentionally not recorded.
+
+Snapshots are staged under a hidden `.tmp-` directory next to the final one and renamed into \
+place; stale `.tmp-` directories are ignored. Snapshot directories are immutable: republishing \
+identical bytes succeeds and rewrites the pointer, but any differing or additional file is an \
+error and writes nothing, and a partial final snapshot is refused rather than replaced. Invalid \
+bundles, conflicting snapshots, and write failures exit 2. Other data-format majors, such as v2, \
+are never read, written, or removed.
 ";
 
 pub(crate) const QUERY_HELP: &str = "\
@@ -80,6 +105,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "live-search",
     "ask-search",
     "bundle",
+    "publish-layout",
     "compare",
     "collect-search",
     "preflight",
@@ -106,6 +132,7 @@ Usage: priora [OPTIONS]
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
+       priora publish-layout <BUNDLE_DIR> <OUT_DIR>
        priora compare <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
@@ -150,6 +177,8 @@ Commands:
                                         and the unresolved conflicts
   bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
                                         Package recorded tables as a versioned static bundle
+  publish-layout <BUNDLE_DIR> <OUT_DIR>  Publish an immutable v1 snapshot and latest pointer;
+                                        run `priora publish-layout --help` for the manifest layout
   compare <OLD_BUNDLE> <NEW_BUNDLE>     Compare two static bundles (local directories or
                                         static HTTP URLs) in-process with no query server
   collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
@@ -215,6 +244,7 @@ fn help_for(args: &[String]) -> String {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         match args.first().map(String::as_str) {
             Some("schema") => return SCHEMA_HELP.to_owned(),
+            Some("publish-layout") => return PUBLISH_LAYOUT_HELP.to_owned(),
             Some("query") => return query_help_text(),
             _ => {}
         }
@@ -350,6 +380,14 @@ pub fn run(args: &[String]) -> Result<String, String> {
                 ));
             }
             bundle(&args[1], &args[2], &args[3])
+        }
+        Some("publish-layout") => {
+            if args.len() != 3 {
+                return Err(format!(
+                    "error: 'publish-layout' needs exactly two arguments: a bundle directory and an output directory\n\n{USAGE}"
+                ));
+            }
+            publish_layout(&args[1], &args[2])
         }
         Some("compare") => {
             if args.len() != 3 {

@@ -7,6 +7,8 @@ pub(crate) const ONTOLOGY_NATIVE_YAML: &str = include_str!("../ontology/lineage.
 
 pub(crate) const SCHEMA_JSON: &str = include_str!("../schema.json");
 
+pub(crate) const SNAPSHOT_COMPAT_JSON: &str = include_str!("../ontology/snapshot-compat.json");
+
 pub(crate) const SEARCH_SO101_JSON: &str = include_str!("../searches/so101.json");
 
 /// Intent JSON with `traverse`, printed in `priora query --help`.

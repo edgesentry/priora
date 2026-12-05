@@ -10,7 +10,7 @@ use crate::schema::check_texts;
 
 const FORMAT: &str = "priora-static-bundle";
 const LOCAL_OVERLAY_PREFIX: &str = "local:";
-const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
+pub(crate) const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
 
 pub(crate) struct Bundle {
     pub(crate) snapshot_id: String,
@@ -354,20 +354,26 @@ fn manifest(snapshot_id: &str, counts: &[usize; 3]) -> Json {
     ])
 }
 
-pub(crate) fn bundle(
-    parquet_dir: &str,
-    bundle_dir: &str,
-    snapshot_id: &str,
-) -> Result<String, String> {
+pub(crate) fn validate_snapshot_id(snapshot_id: &str) -> Result<(), String> {
     if snapshot_id.is_empty()
+        || snapshot_id.starts_with('.')
         || !snapshot_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
     {
         return Err(format!(
-            "error: invalid snapshot id '{snapshot_id}': use only ASCII letters, digits, '.', '_', and '-'"
+            "error: invalid snapshot id '{snapshot_id}': must start with a letter, digit, '_' or '-' and use only ASCII letters, digits, '.', '_', and '-'"
         ));
     }
+    Ok(())
+}
+
+pub(crate) fn bundle(
+    parquet_dir: &str,
+    bundle_dir: &str,
+    snapshot_id: &str,
+) -> Result<String, String> {
+    validate_snapshot_id(snapshot_id)?;
     let nodes = read_table(&bundle_path(parquet_dir, TABLES[0]).to_string_lossy())?;
     let edges = read_table(&bundle_path(parquet_dir, TABLES[1]).to_string_lossy())?;
     let conflicts = read_table(&bundle_path(parquet_dir, TABLES[2]).to_string_lossy())?;

@@ -17,11 +17,13 @@ pub mod json;
 pub mod live;
 pub mod parquet;
 pub mod preflight;
+pub mod publish_layout;
 pub mod query;
 pub mod rebuild;
 pub mod render;
 pub mod schema;
 pub mod search;
+pub mod sha256;
 pub mod traverse;
 
 #[cfg(test)]
