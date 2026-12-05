@@ -7,7 +7,7 @@
       "rows": 16
     },
     "edges.parquet": {
-      "rows": 8
+      "rows": 9
     },
     "conflicts.parquet": {
       "rows": 2

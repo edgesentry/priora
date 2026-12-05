@@ -5,8 +5,10 @@ Local pin:
 Public assets linked to SO-101:
   describes isaaclab-so101  isaaclab-so101 12a3ecc (IsaacLab-Arena aa36f19)
     asserting_source: https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90
+  describes legalaspro/so101-ros-physical-ai  legalaspro/so101-ros-physical-ai simulation asset (URDF)
+    asserting_source: https://github.com/legalaspro/so101-ros-physical-ai/blob/58318c905a2c61289fa907de85cb8473322fbe68/README.md
   describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
-    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/tree/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
   uses 1006labs/so101-table-clean-mujoco  1006labs/so101-table-clean-mujoco dataset
     asserting_source: https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco/blob/32491ac9aa4953fa031dce03bd3764ccad203518/meta/info.json
   uses arash2060/so101-generalist-pretrain-v1  arash2060/so101-generalist-pretrain-v1 dataset

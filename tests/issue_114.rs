@@ -554,6 +554,102 @@ fn overview_and_derivation_commits_are_distinct_source_asserted_properties() {
 }
 
 #[test]
+fn committed_menagerie_describes_provenance_is_declared_in_schema() {
+    let doc: Value = serde_json::from_str(
+        &fs::read_to_string(fixture_path("snapshot.json")).expect("read committed snapshot"),
+    )
+    .expect("committed snapshot json");
+    let asset = doc["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["id"].as_str() == Some("robotstudio_so101"))
+        .expect("Menagerie SimulationAsset");
+    let readme_url = "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md";
+    assert_eq!(
+        asset["describes_evidence_kind"].as_str(),
+        Some(ClaimEvidenceKind::StatedInProse.as_str())
+    );
+    assert_eq!(
+        asset["describes_asserting_source"].as_str(),
+        Some(readme_url)
+    );
+    let edge = doc["edges"]
+        .as_array()
+        .expect("edges")
+        .iter()
+        .find(|edge| {
+            edge["from"].as_str() == Some("robotstudio_so101")
+                && edge["relation"].as_str() == Some("describes")
+        })
+        .expect("Menagerie describes edge");
+    assert_eq!(edge["to"].as_str(), Some("SO-101"));
+    assert_eq!(edge["asserting_source"].as_str(), Some(readme_url));
+
+    let schema: Value =
+        serde_json::from_str(success(priora(&["schema"])).trim()).expect("schema json");
+    let properties = schema["labels"]["SimulationAsset"]["properties"]
+        .as_object()
+        .expect("SimulationAsset properties");
+    assert_eq!(
+        properties
+            .get("describes_evidence_kind")
+            .and_then(Value::as_str),
+        Some("string")
+    );
+    assert_eq!(
+        properties
+            .get("describes_asserting_source")
+            .and_then(Value::as_str),
+        Some("iri")
+    );
+}
+
+#[test]
+fn rebuilt_describes_provenance_checks_and_is_optional_for_other_relations() {
+    let out = TempPath::file("describes-provenance.json");
+    success(priora(&[
+        "rebuild",
+        fixture_path("pins").as_str(),
+        out.0.to_str().unwrap(),
+    ]));
+    let schema_path = Path::new(MANIFEST).join("schema.json");
+    success(priora(&[
+        "check",
+        out.0.to_str().unwrap(),
+        schema_path.to_str().unwrap(),
+    ]));
+
+    let mut doc: Value =
+        serde_json::from_str(&fs::read_to_string(&out.0).expect("read snapshot")).expect("json");
+    for node in doc["nodes"].as_array_mut().expect("nodes") {
+        if node["id"].as_str() == Some("robotstudio_so101") {
+            let fields = node.as_object_mut().expect("node object");
+            fields.remove("describes_evidence_kind");
+            fields.remove("describes_asserting_source");
+        }
+    }
+    let edges = doc["edges"].as_array_mut().expect("edges");
+    edges.retain(|edge| edge["relation"].as_str() == Some("uses"));
+    assert_eq!(
+        edges.len(),
+        1,
+        "the other relation remains without the optional describes properties"
+    );
+    let other_relation = TempPath::file("other-relation-without-describes-provenance.json");
+    fs::write(
+        &other_relation.0,
+        serde_json::to_string_pretty(&doc).unwrap(),
+    )
+    .expect("write snapshot without describes provenance");
+    success(priora(&[
+        "check",
+        other_relation.0.to_str().unwrap(),
+        schema_path.to_str().unwrap(),
+    ]));
+}
+
+#[test]
 fn two_disagreeing_derivation_prose_claims_stay_unresolved() {
     let pins = TempPath::dir("two-derivation-sources");
     copy_dir_contents(Path::new(&fixture_path("pins")), &pins.0);
