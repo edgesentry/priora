@@ -17,6 +17,7 @@ pub mod json;
 pub mod live;
 pub mod parquet;
 pub mod preflight;
+pub mod publish_check;
 pub mod publish_layout;
 pub mod query;
 pub mod rebuild;

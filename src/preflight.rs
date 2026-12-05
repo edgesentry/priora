@@ -797,6 +797,7 @@ mod tests {
         ("main.rs", include_str!("main.rs")),
         ("parquet.rs", include_str!("parquet.rs")),
         ("preflight.rs", include_str!("preflight.rs")),
+        ("publish_check.rs", include_str!("publish_check.rs")),
         ("publish_layout.rs", include_str!("publish_layout.rs")),
         ("query.rs", include_str!("query.rs")),
         ("rebuild.rs", include_str!("rebuild.rs")),

@@ -47,8 +47,11 @@ priora publish-layout — write an immutable, checksummed snapshot upload tree
 
 Usage: priora publish-layout <BUNDLE_DIR> <OUT_DIR>
 
-Validates BUNDLE_DIR with the local bundle reader, then writes only beneath OUT_DIR/v1, with no \
-network access. The three Parquet tables are copied byte-for-byte to \
+Checks BUNDLE_DIR against the allow-list in ontology/publish-allowlist.json and validates it \
+with the local bundle reader before writing only beneath OUT_DIR/v1, with no network access. \
+Publish-layout refuses tables, columns or values outside the allow-list. Every string value is \
+length-bounded in characters: only ids, relationships, source URLs and short values are \
+published, never upstream document bodies. The three Parquet tables are copied byte-for-byte to \
 v1/snapshots/<snapshot_id>/ beside manifest.json. The snapshot manifest has format \
 priora-snapshot and records data_format_major, snapshot_id, schema_version, \
 min_priora_version, and each table's row count and sha256.

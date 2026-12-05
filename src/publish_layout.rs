@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::bundle::{load_bundle, validate_snapshot_id, TABLES};
 use crate::embedded::{SCHEMA_JSON, SNAPSHOT_COMPAT_JSON};
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
+use crate::parquet::read_table;
+use crate::publish_check::publish_violations;
 use crate::sha256::hex_digest;
 
 pub const DATA_FORMAT_MAJOR: &str = "1";
@@ -227,6 +229,21 @@ fn write_pointer(dir: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, String> {
+    let mut raw = Vec::new();
+    for name in TABLES {
+        let path = Path::new(bundle_dir).join(name);
+        raw.push(read_table(&path.to_string_lossy())?);
+    }
+    let violations = publish_violations(&raw[0], &raw[1], &raw[2]);
+    if !violations.is_empty() {
+        let mut message =
+            "error: publish allow-list violations (ontology/publish-allowlist.json):\n".to_owned();
+        for violation in violations {
+            message.push_str(&format!("  {violation}\n"));
+        }
+        return Err(message);
+    }
+
     let bundle = load_bundle(bundle_dir)?;
     validate_snapshot_id(&bundle.snapshot_id)?;
     let counts = [
