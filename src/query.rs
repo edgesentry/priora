@@ -81,10 +81,26 @@ fn unresolved_conflicts_by_node(
     Ok(by_node)
 }
 
+fn node_identity_as_names(intent: &serde_json::Value) -> BTreeSet<String> {
+    intent
+        .get("return")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|column| {
+            (column.get("property").and_then(serde_json::Value::as_str) == Some("id"))
+                .then(|| column.get("as_name").and_then(serde_json::Value::as_str))
+                .flatten()
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 fn rows_to_json(
     columns: &[String],
     rows: &[Vec<Value>],
     conflicts_by_node: &BTreeMap<String, Vec<String>>,
+    identity_columns: &BTreeSet<String>,
 ) -> String {
     let out: Vec<serde_json::Value> = rows
         .iter()
@@ -98,7 +114,13 @@ fn rows_to_json(
                 object.insert(column.clone(), cell);
             }
             let mut conflict_ids = BTreeSet::new();
-            for cell in row.iter().filter_map(Value::as_string) {
+            for (index, column) in columns.iter().enumerate() {
+                if !identity_columns.contains(column) {
+                    continue;
+                }
+                let Some(cell) = row.get(index).and_then(Value::as_string) else {
+                    continue;
+                };
                 if let Some(ids) = conflicts_by_node.get(cell) {
                     conflict_ids.extend(ids.iter().cloned());
                 }
@@ -133,7 +155,12 @@ fn run_compiled(
     let conflicts_by_node = unresolved_conflicts_by_node(&nodes, &conflicts)?;
     Ok(format!(
         "{}\n",
-        rows_to_json(&returned.header.columns, &returned.rows, &conflicts_by_node,)
+        rows_to_json(
+            &returned.header.columns,
+            &returned.rows,
+            &conflicts_by_node,
+            &node_identity_as_names(&compiled.intent),
+        )
     ))
 }
 

@@ -135,6 +135,68 @@ fn write_conflicts_parquet(path: &Path, rows: &[[Option<&str>; 9]]) {
     writer.close().expect("close writer");
 }
 
+fn write_string_table(path: &Path, rows: &[priora::parquet::TableRow]) {
+    assert!(!rows.is_empty(), "nodes table must not be empty");
+    let columns: Vec<String> = rows[0].iter().map(|(name, _)| name.clone()).collect();
+    let fields: Vec<String> = columns
+        .iter()
+        .map(|name| format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"))
+        .collect();
+    let schema = parse_message_type(&format!("message priora {{ {}}}", fields.join(" ")))
+        .expect("parquet schema");
+    let props = WriterProperties::builder()
+        .set_compression(Compression::UNCOMPRESSED)
+        .build();
+    let file = fs::File::create(path).expect("create parquet");
+    let mut writer =
+        SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props)).expect("parquet writer");
+    let mut group = writer.next_row_group().expect("row group");
+    for (col_idx, name) in columns.iter().enumerate() {
+        let mut column = group.next_column().expect("next col").expect("col");
+        let mut batch = Vec::new();
+        let mut levels = Vec::new();
+        for row in rows {
+            assert_eq!(row[col_idx].0, *name, "column order");
+            match &row[col_idx].1 {
+                Some(text) => {
+                    batch.push(ByteArray::from(text.as_str()));
+                    levels.push(1i16);
+                }
+                None => levels.push(0i16),
+            }
+        }
+        column
+            .typed::<ByteArrayType>()
+            .write_batch(&batch, Some(&levels), None)
+            .expect("write batch");
+        column.close().expect("close col");
+    }
+    group.close().expect("close group");
+    writer.close().expect("close writer");
+}
+
+fn set_node_label(path: &Path, node_id: &str, label: &str) {
+    let mut rows =
+        priora::parquet::read_table(path.to_str().expect("utf8 path")).expect("read nodes");
+    let mut found = false;
+    for row in &mut rows {
+        let id = row
+            .iter()
+            .find(|(key, _)| key == "id")
+            .and_then(|(_, value)| value.as_deref());
+        if id == Some(node_id) {
+            for (key, value) in row.iter_mut() {
+                if key == "label" {
+                    *value = Some(label.to_owned());
+                    found = true;
+                }
+            }
+        }
+    }
+    assert!(found, "missing node {node_id}");
+    write_string_table(path, &rows);
+}
+
 fn mixed_fixture(name: &str) -> TempPath {
     let dir = TempPath::dir(name);
     for table in ["nodes.parquet", "edges.parquet"] {
@@ -372,5 +434,37 @@ fn reserved_return_as_name_is_rejected_at_compile_time_for_query_and_explain() {
             intent.0.to_str().unwrap(),
         ]),
         expected,
+    );
+}
+
+#[test]
+fn a_label_equal_to_a_disputed_node_id_does_not_mark_an_undisputed_row() {
+    let fixture = mixed_fixture("spoofed-label");
+    set_node_label(
+        &fixture.0.join("nodes.parquet"),
+        OTHER_DATASET,
+        DISPUTED_DATASET,
+    );
+    let rows = query_rows(
+        &fixture,
+        &all_datasets_intent("all-datasets-spoofed-label.json"),
+    );
+
+    let spoofed = row(&rows, OTHER_DATASET);
+    assert_eq!(spoofed["label"].as_str(), Some(DISPUTED_DATASET));
+    assert_eq!(spoofed["id"].as_str(), Some(OTHER_DATASET));
+    assert_eq!(spoofed["unresolved_conflict_ids"], json!([]));
+    assert!(!spoofed["unresolved_conflict_ids"]
+        .as_array()
+        .expect("array")
+        .contains(&json!(UNRESOLVED_ID)));
+
+    assert_eq!(
+        row(&rows, DISPUTED_DATASET)["unresolved_conflict_ids"],
+        json!([UNRESOLVED_ID])
+    );
+    assert_eq!(
+        row(&rows, RESOLVED_DATASET)["unresolved_conflict_ids"],
+        json!([])
     );
 }
