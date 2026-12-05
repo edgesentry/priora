@@ -259,6 +259,53 @@ fn publish_length_checks_do_not_change_local_query_or_compare() {
 }
 
 #[test]
+fn a_node_claim_without_its_source_is_refused() {
+    let temp = TempDir::new("node-claim-source");
+    let bundle = temp.0.join("bundle");
+    copy_bundle(&bundle);
+    update_rows(&bundle.join("nodes.parquet"), |rows| {
+        let robot = rows
+            .iter_mut()
+            .find(|row| value(row, "id") == Some("SO-101"))
+            .expect("SO-101 robot");
+        set(robot, "claim_value", "short claim");
+        set(robot, "claim_source_url", "");
+    });
+    let out = temp.0.join("out");
+    let stderr = failure(&publish(&bundle, &out));
+    assert!(
+        stderr.contains(
+            "nodes.parquet: row 'SO-101' column 'claim_value' requires 'claim_source_url' to be non-null and non-empty"
+        ),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "refused input created output");
+}
+
+#[test]
+fn a_resolved_value_without_its_source_is_refused() {
+    let temp = TempDir::new("resolved-source");
+    let bundle = temp.0.join("bundle");
+    copy_bundle(&bundle);
+    let mut id = String::new();
+    update_rows(&bundle.join("conflicts.parquet"), |rows| {
+        id = value(&rows[0], "conflict_id")
+            .expect("conflict id")
+            .to_owned();
+        set(&mut rows[0], "resolved_source_url", "");
+    });
+    let out = temp.0.join("out");
+    let stderr = failure(&publish(&bundle, &out));
+    assert!(
+        stderr.contains(&format!(
+            "conflicts.parquet: row '{id}' column 'resolved_value' requires 'resolved_source_url' to be non-null and non-empty"
+        )),
+        "{stderr}"
+    );
+    assert!(!out.exists(), "refused input created output");
+}
+
+#[test]
 fn help_documents_the_allowlist_and_length_bounds() {
     let help = success(priora(&["publish-layout", "--help"]));
     for required in [

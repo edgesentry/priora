@@ -183,6 +183,61 @@ mod tests {
             publish_violations(&[node], &[], &[]),
             ["nodes.parquet: row 'robot:test' column 'license_raw' requires 'source_url' to be non-null and non-empty"]
         );
+
+        let node_claim = row(&[
+            ("id", Some("conflict:node")),
+            ("kind", Some("Conflict")),
+            ("claim_value", Some("short claim")),
+            ("claim_source_url", Some("")),
+        ]);
+        assert_eq!(
+            publish_violations(&[node_claim], &[], &[]),
+            ["nodes.parquet: row 'conflict:node' column 'claim_value' requires 'claim_source_url' to be non-null and non-empty"]
+        );
+
+        let node_resolved = row(&[
+            ("id", Some("conflict:node")),
+            ("kind", Some("Conflict")),
+            ("resolved_value", Some("short resolved")),
+            ("resolved_source_url", None),
+        ]);
+        assert_eq!(
+            publish_violations(&[node_resolved], &[], &[]),
+            ["nodes.parquet: row 'conflict:node' column 'resolved_value' requires 'resolved_source_url' to be non-null and non-empty"]
+        );
+
+        let conflict_resolved = row(&[
+            ("conflict_id", Some("conflict:test")),
+            ("resolved_value", Some("short resolved")),
+            ("resolved_source_url", Some("")),
+        ]);
+        assert_eq!(
+            publish_violations(&[], &[], &[conflict_resolved]),
+            ["conflicts.parquet: row 'conflict:test' column 'resolved_value' requires 'resolved_source_url' to be non-null and non-empty"]
+        );
+    }
+
+    #[test]
+    fn excerpt_columns_on_every_table_require_their_sources() {
+        let expected = [
+            ("claim_value", "claim_source_url"),
+            ("resolved_value", "resolved_source_url"),
+            ("license_raw", "source_url"),
+        ];
+        let doc: Value = serde_json::from_str(PUBLISH_ALLOWLIST_JSON).expect("allow-list JSON");
+        for (table_name, table) in doc["tables"].as_object().expect("tables") {
+            let columns = table["columns"].as_object().expect("columns");
+            for (column, required) in expected {
+                if !columns.contains_key(column) {
+                    continue;
+                }
+                assert_eq!(
+                    columns[column]["requires"].as_str(),
+                    Some(required),
+                    "{table_name}.{column} must require {required}"
+                );
+            }
+        }
     }
 
     #[test]
