@@ -1107,6 +1107,15 @@ mod tests {
             bundle.conflicts.push(row);
         }
 
+        let source_url = "https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md";
+        let claim_one = "608122e9ac330a753735f2e18aee73338e9ac407 (MJCF derivation step 1)";
+        let claim_two = "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 2)";
+        let annotated = |claim: &str| {
+            format!(
+                "    claim: {claim}\n      source_url: {source_url}\n      the pin commit equals this claim; the conflict stays unresolved\n"
+            )
+        };
+
         let mut overlay = fixture_overlay();
         overlay.pin.commit = "608122e9ac330a753735f2e18aee73338e9ac407".to_owned();
         let out = run_preflight_on_joined(&bundle, &overlay);
@@ -1115,12 +1124,8 @@ mod tests {
             1,
             "{out}"
         );
-        assert!(
-            out.contains(
-                "claim: 608122e9ac330a753735f2e18aee73338e9ac407 (MJCF derivation step 1)"
-            ),
-            "{out}"
-        );
+        assert!(out.contains(&annotated(claim_one)), "{out}");
+        assert!(!out.contains(&annotated(claim_two)), "{out}");
 
         overlay.pin.commit = "aec17bbc256d1a7342d53aaa4950595d4c30b40d".to_owned();
         let out2 = run_preflight_on_joined(&bundle, &overlay);
@@ -1129,12 +1134,8 @@ mod tests {
             1,
             "{out2}"
         );
-        assert!(
-            out2.contains(
-                "claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 2)"
-            ),
-            "{out2}"
-        );
+        assert!(out2.contains(&annotated(claim_two)), "{out2}");
+        assert!(!out2.contains(&annotated(claim_one)), "{out2}");
         assert!(!out2.contains("Overview link"), "{out2}");
     }
 
