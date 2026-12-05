@@ -7,6 +7,8 @@ mod live_ask;
 mod live_search;
 mod parquet_bytes;
 mod rebuild;
+mod scheduled_offline;
+mod scheduled_support;
 mod search_offline;
 mod support;
 mod traverse;

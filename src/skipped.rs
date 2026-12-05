@@ -16,15 +16,21 @@ const COLUMNS: [&str; 3] = ["id", "source_url", "reason"];
 pub enum SkipReason {
     MissingMetadataFile,
     UnsupportedRepoType,
+    SearchTruncated,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 2] = [Self::MissingMetadataFile, Self::UnsupportedRepoType];
+    pub const ALL: [Self; 3] = [
+        Self::MissingMetadataFile,
+        Self::UnsupportedRepoType,
+        Self::SearchTruncated,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MissingMetadataFile => "missing_metadata_file",
             Self::UnsupportedRepoType => "unsupported_repo_type",
+            Self::SearchTruncated => "search_truncated",
         }
     }
 
@@ -32,6 +38,7 @@ impl SkipReason {
         match code {
             "missing_metadata_file" => Ok(Self::MissingMetadataFile),
             "unsupported_repo_type" => Ok(Self::UnsupportedRepoType),
+            "search_truncated" => Ok(Self::SearchTruncated),
             _ => Err(format!("unknown skipped reason code '{code}'")),
         }
     }

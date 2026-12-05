@@ -444,12 +444,69 @@ fn live_mode_refuses_fixtures_output_directory() {
 }
 
 #[test]
+fn scheduled_mode_requires_a_nonempty_token_before_curl_or_bundle_creation() {
+    for empty in [false, true] {
+        let mode = if empty { "empty" } else { "unset" };
+        let temp = TempDir::new(&format!("scheduled-token-{mode}"));
+        let bin = temp.0.join("bin");
+        fs::create_dir(&bin).expect("stub bin");
+        let marker = temp.0.join("curl-called");
+        write_stub(
+            &bin.join("curl"),
+            &format!("#!/bin/sh\nprintf called > \"{}\"\n", marker.display()),
+        );
+        let bundle = temp.0.join("bundle");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_priora"));
+        command
+            .args([
+                "collect-search",
+                "scheduled",
+                bundle.to_str().expect("UTF-8 bundle"),
+                "scheduled-test",
+            ])
+            .env("PATH", &bin);
+        if empty {
+            command.env("PRIORA_GITHUB_TOKEN", "");
+        } else {
+            command.env_remove("PRIORA_GITHUB_TOKEN");
+        }
+        let output = command.output().expect("run scheduled priora");
+        failure(
+            &output,
+            "collect-search scheduled requires PRIORA_GITHUB_TOKEN; it does not fall back to unauthenticated GitHub REST",
+        );
+        assert!(!marker.exists(), "{mode} token invoked curl");
+        assert!(!bundle.exists(), "{mode} token created a bundle");
+    }
+}
+
+#[test]
 fn workflow_template_is_documented_for_manual_push() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/collect-search-schedule.yml");
     let text =
         fs::read_to_string(&path).expect("workflow template must be committed for manual push");
-    for command in ["collect-search", "publish-layout", "publish-upload-plan"] {
+    for command in [
+        "collect-search scheduled",
+        "publish-layout",
+        "publish-upload-plan",
+    ] {
         assert!(text.contains(command), "template must run {command}");
+    }
+    let token_secret = "${{ secrets.PRIORA_COLLECT_GITHUB_TOKEN }}";
+    assert!(text.contains("PRIORA_GITHUB_TOKEN: ${{ secrets.PRIORA_COLLECT_GITHUB_TOKEN }}"));
+    assert!(text.contains(": \"${PRIORA_GITHUB_TOKEN:?the PRIORA_COLLECT_GITHUB_TOKEN secret is required; scheduled collection does not run unauthenticated}\""));
+    for line in text
+        .lines()
+        .filter(|line| line.contains("PRIORA_COLLECT_GITHUB_TOKEN"))
+    {
+        assert!(
+            line.contains(token_secret) || line.contains("${PRIORA_GITHUB_TOKEN:?"),
+            "secret name occurs outside its secrets reference or shell guard: {line}"
+        );
+    }
+    assert!(!text.contains("collect-search live"));
+    for token_like in ["ghp_", "github_pat_"] {
+        assert!(!text.contains(token_like));
     }
     assert!(
         text.contains("paths:") && text.contains(".github/workflows/"),
@@ -497,8 +554,9 @@ fn workflow_template_is_documented_for_manual_push() {
             "template contains a secret-like or account-specific value"
         );
     }
+    assert!(text.contains("searches/so101-scheduled.json"));
     assert!(
-        !text.contains("so101-scheduled"),
+        !text.contains("SNAPSHOT_ID=\"so101-scheduled"),
         "the collect-search snapshot id must not be a fixed literal"
     );
     assert!(
@@ -576,10 +634,44 @@ fn snapshot_id_from_template(date: &str, run_id: &str, attempt: &str) -> String 
         .env("STUB_DATE", date)
         .env("RUN_ID", run_id)
         .env("RUN_ATTEMPT", attempt)
+        .env("PRIORA_GITHUB_TOKEN", "snapshot-id-test-token")
         .status()
         .expect("run collect step");
     assert!(status.success(), "collect step script failed: {status}");
     fs::read_to_string(&recorded).expect("recorded snapshot id")
+}
+
+#[test]
+fn emit_step_token_guard_runs_before_priora() {
+    let temp = TempDir::new("emit-token-guard");
+    let bin = temp.0.join("bin");
+    fs::create_dir(&bin).expect("stub bin");
+    let marker = temp.0.join("priora-called");
+    write_stub(
+        &bin.join("priora"),
+        &format!("#!/bin/sh\nprintf called > \"{}\"\n", marker.display()),
+    );
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = Command::new("bash")
+        .arg("-c")
+        .arg(step_script(&template_text(), "Emit static bundle"))
+        .env("PATH", path)
+        .env_remove("PRIORA_GITHUB_TOKEN")
+        .output()
+        .expect("run token-guarded emit step");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("PRIORA_COLLECT_GITHUB_TOKEN")
+            && stderr.contains("scheduled collection does not run unauthenticated"),
+        "unexpected guard stderr: {stderr}"
+    );
+    assert!(!marker.exists(), "token guard invoked stub priora");
 }
 
 fn bundle_with_id(root: &Path, snapshot_id: &str) -> PathBuf {
@@ -684,18 +776,42 @@ fn scheduled_runs_get_unique_snapshot_keys_and_the_same_run_is_idempotent() {
     assert_eq!(same_snapshots, first_snapshots);
 }
 
-// The recorded SO-101 search tables plus one skip per reason from the collection predicates.
-fn write_recorded_collection(dest: &Path) -> [&'static str; 2] {
-    use priora::skipped::{dataset_skip, repository_skip, write_skipped_table};
-    let ids = ["example-lab/so101-no-info", "example-lab/so101-notes"];
-    copy_live_search_tables(dest);
-    let skips = [
-        dataset_skip(ids[0], Some("---\nlicense: apache-2.0\n---\n"), None),
-        repository_skip(ids[1], "# SO-101 build notes\n"),
-    ];
-    let skips = skips.map(|skip| skip.expect("recorded candidate is skipped"));
-    write_skipped_table(dest.to_str().expect("UTF-8 path"), &skips).expect("skipped table");
-    ids
+// The scheduled path's recorded tables, including every closed skip reason.
+fn write_recorded_collection(dest: &Path) -> Vec<String> {
+    fs::create_dir(dest).expect("scheduled parquet directory");
+    for table in [
+        "nodes.parquet",
+        "edges.parquet",
+        "conflicts.parquet",
+        "skipped.parquet",
+    ] {
+        fs::copy(fixture("scheduled-search").join(table), dest.join(table))
+            .expect("scheduled parquet copy");
+    }
+    read_parquet_rows(&dest.join("skipped.parquet"))
+        .iter()
+        .map(|row| {
+            row.iter()
+                .find(|(name, _)| name == "id")
+                .and_then(|(_, value)| value.clone())
+                .expect("scheduled skip id")
+        })
+        .collect()
+}
+
+fn assert_tree_lacks_bytes(root: &Path, needle: &[u8]) {
+    if root.is_dir() {
+        for entry in fs::read_dir(root).expect("published tree") {
+            assert_tree_lacks_bytes(&entry.expect("tree entry").path(), needle);
+        }
+    } else {
+        let bytes = fs::read(root).expect("published file");
+        assert!(
+            !bytes.windows(needle.len()).any(|window| window == needle),
+            "{} contains the sentinel token",
+            root.display()
+        );
+    }
 }
 
 fn listed_sha256(manifest: &Path, file: &str) -> String {
@@ -723,7 +839,7 @@ fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collecti
     write_stub(
         &bin.join("priora"),
         &format!(
-            "#!/bin/sh\nif [ \"$1\" = collect-search ] && [ \"$2\" = live ]; then\n  exec \"{real}\" collect-search \"{}\" \"$3\" \"$4\"\nfi\nexec \"{real}\" \"$@\"\n",
+            "#!/bin/sh\nif [ \"$1\" = collect-search ] && [ \"$2\" = scheduled ]; then\n  exec \"{real}\" collect-search \"{}\" \"$3\" \"$4\"\nfi\nexec \"{real}\" \"$@\"\n",
             recorded.display()
         ),
     );
@@ -733,6 +849,7 @@ fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collecti
         std::env::var("PATH").unwrap_or_default()
     );
     let template = template_text();
+    let sentinel = "sentinel-template-token-156";
     for step in [
         "Emit static bundle",
         "Publish snapshot tree",
@@ -757,6 +874,7 @@ fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collecti
             .env_remove("PRIORA_CACHE_DIR")
             .envs([("PATH", path.as_str()), ("STUB_DATE", "20260101")])
             .envs([("RUN_ID", "7"), ("RUN_ATTEMPT", "1"), ("KEY_PREFIX", "")])
+            .env("PRIORA_GITHUB_TOKEN", sentinel)
             .env("TMPDIR", &tmp)
             .output()
             .expect("run template step");
@@ -772,6 +890,12 @@ fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collecti
             "{step} wrote unexpected stderr:\n{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        for stream in [&output.stdout, &output.stderr] {
+            assert!(
+                !String::from_utf8_lossy(stream).contains(sentinel),
+                "{step} leaked the sentinel token"
+            );
+        }
     }
 
     let snapshot_id = "so101-20260101-7-1";
@@ -810,10 +934,17 @@ fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collecti
     }
     let (keys, latest) = plan_keys(&published);
     assert_eq!(latest, "v1/latest/manifest.json");
-    for file in ["search-index.parquet", "skipped.parquet"] {
+    for file in [
+        "nodes.parquet",
+        "edges.parquet",
+        "conflicts.parquet",
+        "search-index.parquet",
+        "skipped.parquet",
+    ] {
         let key = format!("v1/snapshots/{snapshot_id}/{file}");
         assert!(keys[..keys.len() - 1].contains(&key), "plan lacks {key}");
     }
+    assert_tree_lacks_bytes(root, sentinel.as_bytes());
 
     // Keep the listener bound for the rest of the test; offline runs still pass --base-url.
     let server = StaticServer::start(published);
@@ -860,7 +991,7 @@ fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collecti
     );
     for id in skipped_ids {
         assert!(
-            published_ask.contains(id),
+            published_ask.contains(&id),
             "answer lacks skipped {id}:\n{published_ask}"
         );
     }

@@ -26,6 +26,8 @@ pub use publish_layout::search_index;
 pub mod query;
 pub mod rebuild;
 pub mod render;
+pub mod scheduled;
+pub mod scheduled_fetch;
 pub mod schema;
 pub mod search;
 pub mod sha256;

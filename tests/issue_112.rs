@@ -227,7 +227,11 @@ fn collection_skip_helpers_and_writer_cover_every_existing_skip_path() {
 fn reason_codes_are_a_closed_two_value_enum_and_raw_text_is_rejected() {
     assert_eq!(
         SkipReason::ALL.map(|reason| reason.as_str()),
-        ["missing_metadata_file", "unsupported_repo_type"]
+        [
+            "missing_metadata_file",
+            "unsupported_repo_type",
+            "search_truncated"
+        ]
     );
     for reason in SkipReason::ALL {
         assert_eq!(SkipReason::parse(reason.as_str()), Ok(reason));

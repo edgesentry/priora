@@ -133,7 +133,7 @@ pub(crate) fn load_committed_search() -> Result<SearchDefinition, String> {
 
 // A query string as a URL parameter: spaces become `+`, every character
 // safe in an RFC 3986 query passes through, and the rest is percent-encoded.
-fn encode_query(query: &str) -> String {
+pub(crate) fn encode_query(query: &str) -> String {
     let mut out = String::new();
     for byte in query.bytes() {
         match byte {
@@ -166,21 +166,29 @@ fn encode_query(query: &str) -> String {
     out
 }
 
-// The two search requests the committed definition pins.
-pub(crate) fn hf_datasets_search_url(definition: &SearchDefinition) -> String {
+// Search request URLs share their encoding with the separately capped scheduled definition.
+pub(crate) fn hf_datasets_query_url(query: &str, limit: usize) -> String {
     format!(
         "https://huggingface.co/api/datasets?search={}&limit={}&sort=downloads&direction=-1",
-        encode_query(&definition.hf_query),
-        definition.hf_datasets
+        encode_query(query),
+        limit
+    )
+}
+
+pub(crate) fn hf_datasets_search_url(definition: &SearchDefinition) -> String {
+    hf_datasets_query_url(&definition.hf_query, definition.hf_datasets)
+}
+
+pub(crate) fn github_repositories_query_url(query: &str, limit: usize) -> String {
+    format!(
+        "https://api.github.com/search/repositories?q={}&per_page={}",
+        encode_query(query),
+        limit
     )
 }
 
 pub(crate) fn github_repositories_search_url(definition: &SearchDefinition) -> String {
-    format!(
-        "https://api.github.com/search/repositories?q={}&per_page={}",
-        encode_query(&definition.github_query),
-        definition.github_repos
-    )
+    github_repositories_query_url(&definition.github_query, definition.github_repos)
 }
 
 // A repository id the public APIs state — `owner/name` on both hosts — is
@@ -411,10 +419,10 @@ pub(crate) fn repo_pins(fetched: &FetchedRepo, retrieved_at: &str) -> FetchOutco
 }
 
 // One Hugging Face dataset the search listing named, fetched at its current
-// API revision through the same unauthenticated curl the pinned fetch uses:
+// API revision through the same fetch_text transport the pinned fetch uses:
 // the revision's sha, then the README and meta/info.json at that sha through
 // the resolver, each kept only when the revision carries a readable one.
-fn fetch_dataset(repo: &str) -> Result<FetchedDataset, String> {
+pub(crate) fn fetch_dataset(repo: &str) -> Result<FetchedDataset, String> {
     let api_url = format!("https://huggingface.co/api/datasets/{repo}");
     let sha = response_sha(&api_url, &fetch_text(&api_url)?)?;
     let card_url = format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/README.md");
@@ -434,7 +442,7 @@ fn fetch_dataset(repo: &str) -> Result<FetchedDataset, String> {
 // through raw.githubusercontent.com. The README is the admission evidence
 // itself, so a revision without a readable one fails the fetch; a revision
 // without a readable LICENSE simply records no license file.
-fn fetch_repository(full_name: &str) -> Result<FetchedRepo, String> {
+pub(crate) fn fetch_repository(full_name: &str) -> Result<FetchedRepo, String> {
     let head_url = format!("https://api.github.com/repos/{full_name}/commits/HEAD");
     let sha = response_sha(&head_url, &fetch_text(&head_url)?)?;
     let readme_url = format!("https://raw.githubusercontent.com/{full_name}/{sha}/README.md");
@@ -515,7 +523,7 @@ fn search_pins(
 // Every manifest entry id must be unique: the widened slice lists nodes from
 // two hosts, and a duplicate id would attach one source's edges to the
 // other's node in the graph.
-fn ensure_unique_ids(entries: &[Json]) -> Result<(), String> {
+pub(crate) fn ensure_unique_ids(entries: &[Json]) -> Result<(), String> {
     let mut seen: Vec<&str> = Vec::new();
     for entry in entries {
         let id = text(entry, "id", "manifest entry")?;

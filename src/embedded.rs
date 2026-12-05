@@ -13,6 +13,9 @@ pub(crate) const PUBLISH_ALLOWLIST_JSON: &str = include_str!("../ontology/publis
 
 pub(crate) const SEARCH_SO101_JSON: &str = include_str!("../searches/so101.json");
 
+pub(crate) const SEARCH_SO101_SCHEDULED_JSON: &str =
+    include_str!("../searches/so101-scheduled.json");
+
 /// Intent JSON with `traverse`, printed in `priora query --help`.
 pub const QUERY_HELP_TRAVERSE_INTENT_EXAMPLE: &str =
     include_str!("../intents/datasets_using_robot.json");
