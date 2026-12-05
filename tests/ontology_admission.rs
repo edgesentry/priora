@@ -1,3 +1,4 @@
+#![allow(clippy::ptr_arg)] // case functions share one `fn(&mut Vec<_>)` type
 //! Issue #147: ontology admission is held while the published graph is built.
 //! Every case is offline and starts from a recorded fixture.
 

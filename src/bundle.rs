@@ -164,13 +164,60 @@ pub(crate) fn validate_bundle_rows(
             .iter()
             .find(|row| column_text(row, "id") == Some(from));
         let to_row = nodes.iter().find(|row| column_text(row, "id") == Some(to));
-        if edge_asserting_source_is_grounded(from_row, to_row, relation, source) {
+        if !edge_asserting_source_is_grounded(from_row, to_row, relation, source) {
+            violations.push(format!(
+                "edge {}: asserting_source '{source}' is not recorded on either endpoint",
+                index + 1
+            ));
             continue;
         }
-        violations.push(format!(
-            "edge {}: asserting_source '{source}' is not recorded on either endpoint",
-            index + 1
-        ));
+        let unbacked_reason = match relation {
+            "uses" => {
+                let declared =
+                    from_row.and_then(|row| column_text(row, "info_json_url")) == Some(source);
+                let subject = format!("robot type of {from}");
+                if !declared {
+                    Some("asserting_source does not equal the from-node's info_json_url")
+                } else if conflicts
+                    .iter()
+                    .any(|row| column_text(row, "subject") == Some(&subject))
+                {
+                    Some("the from-node's robot type is disputed")
+                } else {
+                    None
+                }
+            }
+            "describes" => {
+                let kind = from_row.and_then(|row| column_text(row, "describes_evidence_kind"));
+                let backed = match kind {
+                    Some(kind) => {
+                        matches!(
+                            ClaimEvidenceKind::parse(kind),
+                            Some(
+                                ClaimEvidenceKind::DeclaredStructuredField
+                                    | ClaimEvidenceKind::StatedInProse
+                            )
+                        ) && from_row.and_then(|row| column_text(row, "describes_asserting_source"))
+                            == Some(source)
+                    }
+                    None => from_row.is_some_and(|row| {
+                        !matches!(column_text(row, "format"), Some("URDF" | "MJCF"))
+                    }),
+                };
+                if backed {
+                    None
+                } else {
+                    Some("missing matching declared or stated describes evidence")
+                }
+            }
+            _ => None,
+        };
+        if let Some(reason) = unbacked_reason {
+            violations.push(format!(
+                "edge {}: '{relation}' edge from '{from}' is not backed by a declared or stated claim ({reason})",
+                index + 1
+            ));
+        }
     }
     type ConflictGroupKey = (String, String);
     type ConflictMeta = (String, Option<String>, Option<String>, Option<String>);
