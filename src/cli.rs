@@ -81,8 +81,9 @@ Usage: priora publish-layout <BUNDLE_DIR> <OUT_DIR>
 
 Checks BUNDLE_DIR against the allow-list in ontology/publish-allowlist.json and validates it \
 with the local bundle reader before writing only beneath OUT_DIR/v1, with no network access. \
-Publish-layout refuses tables, columns or values outside the allow-list. Every string value is \
-length-bounded in characters: only ids, relationships, source URLs and short values are \
+Publish-layout refuses tables, columns or values outside the allow-list; `uses` and `describes` \
+edges must be backed by a declared or stated claim, never a name match alone. Every string value \
+is length-bounded in characters: only ids, relationships, source URLs and short values are \
 published, never upstream document bodies. The three required Parquet tables and optional \
 skipped.parquet are copied byte-for-byte to v1/snapshots/<snapshot_id>/ beside manifest.json. \
 When present, skipped.parquet is allow-listed and included in both manifests; `ask-search` then \

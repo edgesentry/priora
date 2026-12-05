@@ -314,7 +314,7 @@ fn json_compare_covers_added_removed_and_source_changed_edges() {
     let old = temp.copy_fixture("so101-pinned", "old");
     let new = temp.copy_fixture("so101-pinned", "new");
 
-    let nodes = read_parquet_rows(&new.join("nodes.parquet"));
+    let mut nodes = read_parquet_rows(&new.join("nodes.parquet"));
     let mut edges = read_parquet_rows(&new.join("edges.parquet"));
 
     let removed = edges
@@ -348,6 +348,15 @@ fn json_compare_covers_added_removed_and_source_changed_edges() {
         .into_iter()
         .find(|url| url != &old_source)
         .expect("endpoint must record a second https URL for the source change");
+    let changed_node = nodes
+        .iter_mut()
+        .find(|row| cell(row, "id") == Some(changed_from.as_str()))
+        .expect("changed dataset node");
+    let info_json_url = changed_node
+        .iter_mut()
+        .find(|(key, _)| key == "info_json_url")
+        .expect("changed dataset info_json_url");
+    info_json_url.1 = Some(new_source.clone());
     if let Some((_, value)) = changed
         .iter_mut()
         .find(|(key, _)| key == "asserting_source")
@@ -380,6 +389,11 @@ fn json_compare_covers_added_removed_and_source_changed_edges() {
         ("asserting_source".to_owned(), Some(added_source.clone())),
     ]);
 
+    let disputed_subject = format!("robot type of {added_from}");
+    let mut conflicts = read_parquet_rows(&new.join("conflicts.parquet"));
+    conflicts.retain(|row| cell(row, "subject") != Some(disputed_subject.as_str()));
+    write_parquet_rows(&new.join("conflicts.parquet"), &conflicts);
+    write_parquet_rows(&new.join("nodes.parquet"), &nodes);
     write_parquet_rows(&new.join("edges.parquet"), &edges);
     refresh_manifest(&new, "so101-pinned-new");
 
