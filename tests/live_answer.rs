@@ -220,7 +220,7 @@ fn so101_dataset_ids() -> BTreeSet<String> {
 
 /// `ask` on the recorded Parquet lists exactly the three links the real live
 /// fetch recorded, each with its asserting URL — and no `uses` row for the
-/// svla dataset, whose robot-type conflict stays unresolved.
+/// svla dataset, whose robot-type conflict is resolved without asserting a use.
 #[test]
 fn ask_lists_exactly_the_recorded_link_rows() {
     let rows = linked_rows(&ask_live());
@@ -242,7 +242,7 @@ fn ask_lists_exactly_the_recorded_link_rows() {
         !rows.iter().any(|(relation, id, _)| {
             relation.as_str() == "uses" && id.as_str() == "lerobot/svla_so101_pickplace"
         }),
-        "the svla dataset stays an unresolved conflict; a claim is not an assertion"
+        "the svla dataset's resolved conflict is not an assertion"
     );
 }
 
@@ -297,30 +297,19 @@ fn ask_answers_every_derived_from_edge_and_only_asserted_ones() {
     }
 }
 
-/// Every unresolved conflict the recording's conflicts.parquet carries stays
-/// visible: each conflict id keeps its block and each claim's source_url
-/// prints with it. The expectations are read from the Parquet itself.
+/// Resolved conflicts remain recorded in Parquet but are omitted from the
+/// unresolved-conflicts answer. The expectation is read from the Parquet itself.
 #[test]
-fn ask_prints_every_unresolved_conflict_the_recording_recorded() {
+fn ask_omits_resolved_conflicts_and_reports_no_unresolved_conflicts() {
     let answer = ask_live();
     let (_, conflicts) = answer
         .split_once("Unresolved conflicts:")
         .unwrap_or_else(|| panic!("the answer must end with the unresolved conflicts:\n{answer}"));
-    let claims = unresolved_claim_sources();
     assert!(
-        !claims.is_empty(),
-        "the recording must carry at least one unresolved conflict claim"
+        unresolved_claim_sources().is_empty(),
+        "the recording must carry no unresolved conflict claims"
     );
-    for (conflict_id, source_url) in claims {
-        assert!(
-            conflicts.contains(&format!("  [{conflict_id}]")),
-            "unresolved conflict '{conflict_id}' must stay visible:\n{conflicts}"
-        );
-        assert!(
-            conflicts.contains(&format!("      source_url: {source_url}")),
-            "claim source '{source_url}' of '{conflict_id}' must stay visible:\n{conflicts}"
-        );
-    }
+    assert_eq!(conflicts, "\n  none\n", "{answer}");
 }
 
 /// `ask` on a directory that does not exist exits 2, prints the error on

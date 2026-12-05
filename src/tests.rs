@@ -47,17 +47,13 @@ const PINNED_RETRIEVED: &str = "2026-12-02T02:28:25Z";
 // The pinned public values issue #20 commits: the Menagerie
 // robotstudio_so101 SimulationAsset — a robot description (MJCF) whose
 // README and directory LICENSE state Apache License 2.0 — describing the
-// SO-ARM100 Robot already committed, plus the upstream-commit
-// disagreement that same README writes: two different SHAs for the MJCF
-// it derives from, on one page, with no winner.
+// SO-ARM100 Robot already committed. Its Overview-linked and derivation
+// source commits are separate properties, both asserted by that README.
 const ASSET_ID: &str = "robotstudio_so101";
 const ASSET_LABEL: &str = "The Robot Studio SO101 Description (MJCF)";
 const ASSET_RETRIEVED: &str = "2026-12-02T10:02:43Z";
 const MENAGERIE_TREE_URL: &str = "https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101";
 const MENAGERIE_README_URL: &str = "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md";
-const OVERVIEW_CLAIM: &str =
-    "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)";
-const DERIVATION_CLAIM: &str = "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)";
 
 fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
@@ -188,7 +184,11 @@ fn listing_shows_the_committed_nodes_and_edges() {
          license: apache-2.0\n    info_json_url: {DATASET2_INFO_URL}\n    \
          codebase_version: v3.0\n  [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    \
          source_url: {MENAGERIE_TREE_URL}\n    retrieved_at: {ASSET_RETRIEVED}\n    \
-         license: Apache-2.0\n    format: MJCF\nEdges:\n  [{ARASH_DATASET}] --uses--> [SO-101]\n    \
+         license: Apache-2.0\n    format: MJCF\n    overview_commit: {OVERVIEW_SHA}\n    \
+         overview_commit_asserting_source: {MENAGERIE_README_URL}\n    \
+         upstream_commit: {DERIVATION_SHA}\n    \
+         upstream_commit_asserting_source: {MENAGERIE_README_URL}\nEdges:\n  \
+         [{ARASH_DATASET}] --uses--> [SO-101]\n    \
          asserting_source: {DATASET2_INFO_URL}\n  [{ASSET_ID}] --describes--> [SO-101]\n    \
          asserting_source: {MENAGERIE_TREE_URL}\n{}",
         committed_conflicts_block()
@@ -217,9 +217,9 @@ fn listing_shows_conflict_and_both_source_urls() {
 }
 
 #[test]
-fn listing_marks_conflict_unresolved_without_a_winner() {
+fn listing_marks_the_dataset_conflict_resolved_without_a_winner() {
     let output = listing();
-    assert!(output.contains("status: unresolved"), "{output}");
+    assert!(output.contains("status: resolved"), "{output}");
     assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
 }
 
@@ -251,9 +251,8 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
     // 2, robotstudio_so101; the SO-ARM100 Robot whose source states its
     // license; the arash2060 dataset that `uses` it; the Menagerie
     // SimulationAsset whose README asserts it `describes` the same
-    // Robot; edge order `uses` then `describes`; conflict order
-    // dataset-robot-type then menagerie-upstream-commit; and no other
-    // node, edge, or conflict.
+    // Robot; edge order `uses` then `describes`; the resolved
+    // dataset-robot-type conflict; and no other node, edge, or conflict.
     let doc = committed_doc();
     let nodes = doc
         .get("nodes")
@@ -334,8 +333,9 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
     );
 
     // The SimulationAsset the Menagerie tree page asserts: source URL,
-    // retrieval time, the license its README states, and the MJCF
-    // format. Only these properties; no videos, weights, or meshes.
+    // retrieval time, the license and MJCF format its README states, and
+    // the distinct Overview and derivation commits with their asserting
+    // README. Only these properties; no videos, weights, or meshes.
     let asset = &nodes[3];
     assert_eq!(
         text(asset, "kind", "node").expect("kind"),
@@ -355,6 +355,24 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
         "Apache-2.0"
     );
     assert_eq!(text(asset, "format", "node").expect("format"), "MJCF");
+    assert_eq!(
+        text(asset, "overview_commit", "node").expect("overview_commit"),
+        OVERVIEW_SHA
+    );
+    assert_eq!(
+        text(asset, "overview_commit_asserting_source", "node")
+            .expect("overview_commit_asserting_source"),
+        MENAGERIE_README_URL
+    );
+    assert_eq!(
+        text(asset, "upstream_commit", "node").expect("upstream_commit"),
+        DERIVATION_SHA
+    );
+    assert_eq!(
+        text(asset, "upstream_commit_asserting_source", "node")
+            .expect("upstream_commit_asserting_source"),
+        MENAGERIE_README_URL
+    );
 
     // No node resolves the robot-type conflict by carrying a robot_type.
     for node in nodes {
@@ -366,8 +384,7 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
 
     // The committed edges, in order and exactly these: the arash2060
     // dataset's `uses` edge and the Menagerie asset's `describes` edge.
-    // An edge that picked one of the two cited upstream commits, or
-    // touched dataset "1", would fail this pin.
+    // An edge that touched dataset "1" would fail this pin.
     let edges = doc
         .get("edges")
         .and_then(Json::as_arr)
@@ -392,8 +409,8 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
         "edge order and facts are part of the committed bytes"
     );
 
-    // The committed conflicts, in order: the dataset's robot type, then
-    // the Menagerie upstream commit; neither resolves anything.
+    // The only committed conflict is the dataset's robot type, resolved
+    // in favour of its declared structured field.
     let conflicts = doc
         .get("conflicts")
         .and_then(Json::as_arr)
@@ -404,8 +421,8 @@ fn committed_fixture_pins_the_committed_nodes_edges_and_their_order() {
         .collect();
     assert_eq!(
         conflict_ids,
-        ["dataset-robot-type", "menagerie-upstream-commit"],
-        "conflict order is part of the committed bytes"
+        ["dataset-robot-type"],
+        "the resolved dataset conflict is the only committed conflict"
     );
 }
 
@@ -518,7 +535,7 @@ fn no_committed_edge_touches_the_dataset_named_in_a_conflict_claim() {
 }
 
 #[test]
-fn committed_conflict_stays_unresolved_with_both_claims() {
+fn committed_dataset_conflict_is_resolved_with_both_claims() {
     let doc = committed_doc();
     let conflicts = doc
         .get("conflicts")
@@ -583,66 +600,33 @@ fn committed_conflict_stays_unresolved_with_both_claims() {
 }
 
 #[test]
-fn menagerie_upstream_commit_conflict_stays_unresolved_with_both_cited_commits() {
-    // Issue #20: the Menagerie robotstudio_so101 README cites two
-    // different upstream commits for the MJCF it derives from, on one
-    // page with no winner, so the disagreement is committed as a second
-    // unresolved conflict whose two claims share that README's URL.
+fn menagerie_commit_roles_are_properties_not_a_conflict() {
+    // The Overview link and MJCF derivation step 1 assert different facts.
+    // Both keep the README as their asserting source, only the derivation
+    // source is upstream, and their different SHAs create no conflict.
     let doc = committed_doc();
+    let asset = node_with_id(&doc, ASSET_ID);
+    for (property, expected) in [
+        ("overview_commit", OVERVIEW_SHA),
+        ("overview_commit_asserting_source", MENAGERIE_README_URL),
+        ("upstream_commit", DERIVATION_SHA),
+        ("upstream_commit_asserting_source", MENAGERIE_README_URL),
+    ] {
+        assert_eq!(
+            text(asset, property, "node").expect("commit property"),
+            expected
+        );
+    }
     let conflicts = doc
         .get("conflicts")
         .and_then(Json::as_arr)
         .expect("conflicts array");
-    let conflict = conflicts
-        .iter()
-        .find(|conflict| {
-            text(conflict, "id", "conflict")
-                .map(|id| id == "menagerie-upstream-commit")
-                .unwrap_or(false)
-        })
-        .expect("the menagerie-upstream-commit conflict must be committed");
-    assert_eq!(
-        text(conflict, "subject", "conflict").expect("subject"),
-        "upstream commit of mujoco_menagerie robotstudio_so101 MJCF"
-    );
-    assert_eq!(
-        text(conflict, "status", "conflict").expect("status"),
-        "unresolved"
-    );
     assert!(
-        conflict.get("winner").is_none(),
-        "neither cited commit may be marked as the winner"
+        !conflicts.iter().any(|conflict| {
+            conflict.get("id").and_then(Json::as_str) == Some("menagerie-upstream-commit")
+        }),
+        "different commit roles are not competing upstream claims"
     );
-    let claims = conflict
-        .get("claims")
-        .and_then(Json::as_arr)
-        .expect("claims array");
-    assert_eq!(claims.len(), 2, "both cited commits must be claimed");
-    // In README order: the Overview link first, then derivation step 1.
-    let overview = &claims[0];
-    assert_eq!(
-        text(overview, "value", "claim").expect("claim value"),
-        OVERVIEW_CLAIM
-    );
-    assert_eq!(
-        text(overview, "source_url", "claim").expect("claim source_url"),
-        MENAGERIE_README_URL
-    );
-    let derivation = &claims[1];
-    assert_eq!(
-        text(derivation, "value", "claim").expect("claim value"),
-        DERIVATION_CLAIM
-    );
-    assert_eq!(
-        text(derivation, "source_url", "claim").expect("claim source_url"),
-        MENAGERIE_README_URL
-    );
-    for claim in claims {
-        assert!(
-            claim.get("winner").is_none(),
-            "no claim may be marked as the winner"
-        );
-    }
 }
 
 #[test]
@@ -979,7 +963,7 @@ fn listing_the_emitted_snapshot_keeps_the_committed_facts() {
         output.contains(&format!("    asserting_source: {MENAGERIE_TREE_URL}\n")),
         "{output}"
     );
-    assert!(output.contains("status: unresolved"), "{output}");
+    assert!(output.contains("status: resolved"), "{output}");
     assert!(output.contains(REPO_URL), "{output}");
     assert!(output.contains(INFO_URL), "{output}");
     assert_eq!(
@@ -1055,8 +1039,8 @@ fn emit_into_a_missing_directory_is_an_error() {
 
 // ---- rebuild: the snapshot from pinned metadata (issue #21) ----
 
-// The two upstream commits the pinned Menagerie README cites; the
-// rebuild must read them out of that README's text, never assume them.
+// The Overview-linked and derivation source commits the pinned Menagerie
+// README cites; the rebuild must read both out of its text, never assume them.
 const OVERVIEW_SHA: &str = "608122e9ac330a753735f2e18aee73338e9ac407";
 const DERIVATION_SHA: &str = "aec17bbc256d1a7342d53aaa4950595d4c30b40d";
 
@@ -1147,16 +1131,6 @@ fn node_with_id<'a>(doc: &'a Json, id: &str) -> &'a Json {
         .iter()
         .find(|node| node.get("id").and_then(Json::as_str) == Some(id))
         .unwrap_or_else(|| panic!("node '{id}' must be in the snapshot"))
-}
-
-// The conflict carrying this id in a parsed snapshot document.
-fn doc_with_conflict_id<'a>(doc: &'a Json, id: &str) -> &'a Json {
-    doc.get("conflicts")
-        .and_then(Json::as_arr)
-        .expect("conflicts array")
-        .iter()
-        .find(|conflict| conflict.get("id").and_then(Json::as_str) == Some(id))
-        .unwrap_or_else(|| panic!("conflict '{id}' must be in the snapshot"))
 }
 
 #[test]
@@ -1446,10 +1420,10 @@ fn a_mutated_robot_type_loses_the_uses_edge() {
 }
 
 #[test]
-fn a_mutated_upstream_sha_changes_the_rebuild() {
-    // Both upstream commits must be read out of the pinned README:
-    // changing the Overview link's SHA in a copy must change the
-    // rebuilt claim, with the derivation step's SHA untouched.
+fn a_mutated_overview_sha_changes_only_the_overview_commit() {
+    // Both commit properties must be read out of the pinned README:
+    // changing the Overview link's SHA in a copy changes only that
+    // property, with the derivation source and its upstream role untouched.
     let pins = copied_pins("mutant-sha");
     let readme = format!("{pins}/robotstudio_so101/README.md");
     let raw = fs::read_to_string(&readme).expect("the pinned README copy should be readable");
@@ -1471,19 +1445,23 @@ fn a_mutated_upstream_sha_changes_the_rebuild() {
         "a changed pinned upstream SHA must change the rebuild; equal bytes would mean the SHA was hardcoded"
     );
     let doc = parsed_file(&out);
-    let conflict = doc_with_conflict_id(&doc, "menagerie-upstream-commit");
-    let claims = conflict
-        .get("claims")
-        .and_then(Json::as_arr)
-        .expect("claims array");
-    assert_eq!(claims.len(), 2, "both cited commits must stay claimed");
+    let asset = node_with_id(&doc, ASSET_ID);
     assert_eq!(
-        text(&claims[0], "value", "claim").expect("claim value"),
-        format!("{mutated} (Overview link to so101_new_calib.xml)")
+        text(asset, "overview_commit", "node").expect("overview_commit"),
+        mutated
     );
     assert_eq!(
-        text(&claims[1], "value", "claim").expect("claim value"),
-        format!("{DERIVATION_SHA} (MJCF derivation step 1)")
+        text(asset, "upstream_commit", "node").expect("upstream_commit"),
+        DERIVATION_SHA
+    );
+    assert!(
+        !doc.get("conflicts")
+            .and_then(Json::as_arr)
+            .expect("conflicts array")
+            .iter()
+            .any(|conflict| conflict.get("id").and_then(Json::as_str)
+                == Some("menagerie-upstream-commit")),
+        "changing only the Overview-linked commit cannot create an upstream conflict"
     );
     let _ = fs::remove_dir_all(&pins);
     let _ = fs::remove_file(&out);
@@ -1491,8 +1469,8 @@ fn a_mutated_upstream_sha_changes_the_rebuild() {
 
 // ---- traverse: the Relate walk (issue #8) ----
 
-// The committed fixture's conflicts, exactly as `list` prints them; the
-// walk answers must keep this block byte-identical and unresolved.
+// The committed fixture's conflict, exactly as `list` prints it; the walk
+// answers must keep this block byte-identical, including its resolved status.
 fn committed_conflicts_block() -> String {
     let mut lines = vec![
         "Conflicts:".to_owned(),
@@ -1511,37 +1489,12 @@ fn committed_conflicts_block() -> String {
     );
     lines.push(format!("      source_url: {INFO_URL}"));
     lines.push("      evidence_kind: declared_structured_field".to_owned());
-    // The second committed conflict (issue #20): the two upstream
-    // commits the Menagerie README cites for its MJCF, both written on
-    // that one README, with no winner.
-    lines.push(
-        "  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF"
-            .to_owned(),
-    );
-    lines.push("    status: unresolved".to_owned());
-    lines.push(format!("    claim: {OVERVIEW_CLAIM}"));
-    lines.push(format!("      source_url: {MENAGERIE_README_URL}"));
-    lines.push("      evidence_kind: stated_in_prose".to_owned());
-    lines.push(format!("    claim: {DERIVATION_CLAIM}"));
-    lines.push(format!("      source_url: {MENAGERIE_README_URL}"));
-    lines.push("      evidence_kind: stated_in_prose".to_owned());
     lines.join("\n") + "\n"
 }
 
-// The committed unresolved conflicts as `ask` prints them.
+// The committed snapshot has no unresolved conflicts for `ask` to print.
 fn unresolved_conflicts_block() -> String {
-    [
-        "Unresolved conflicts:".to_owned(),
-        "  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF"
-            .to_owned(),
-        "    status: unresolved".to_owned(),
-        format!("    claim: {OVERVIEW_CLAIM}"),
-        format!("      source_url: {MENAGERIE_README_URL}"),
-        format!("    claim: {DERIVATION_CLAIM}"),
-        format!("      source_url: {MENAGERIE_README_URL}"),
-    ]
-    .join("\n")
-        + "\n"
+    "Unresolved conflicts:\n  none\n".to_owned()
 }
 
 #[test]
@@ -1588,7 +1541,7 @@ fn traverse_from_an_id_no_robot_carries_answers_none() {
 // A check-conformant, test-only snapshot: a Robot SO-101, a Dataset that
 // `uses` it, a Model `derived_from` that Dataset (each edge with its own
 // asserting_source URL), one unlinked SimulationAsset, and the committed
-// fixture's unresolved conflicts. Never committed as the fixture.
+// fixture's resolved conflict. Never committed as the fixture.
 const WALK_SNAPSHOT: &str = r#"{
   "nodes": [
     {
@@ -1658,23 +1611,6 @@ const WALK_SNAPSHOT: &str = r#"{
           "evidence_kind": "declared_structured_field"
         }
       ]
-    },
-    {
-      "id": "menagerie-upstream-commit",
-      "subject": "upstream commit of mujoco_menagerie robotstudio_so101 MJCF",
-      "status": "unresolved",
-      "claims": [
-        {
-          "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
-          "evidence_kind": "stated_in_prose"
-        },
-        {
-          "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
-          "evidence_kind": "stated_in_prose"
-        }
-      ]
     }
   ]
 }"#;
@@ -1730,7 +1666,7 @@ fn traverse_lists_linked_nodes_with_each_edge_source_url() {
         !output.contains("kind: SimulationAsset"),
         "no SimulationAsset link may be invented: {output}"
     );
-    assert!(output.contains("status: unresolved"), "{output}");
+    assert!(output.contains("status: resolved"), "{output}");
     assert!(output.contains(REPO_URL), "{output}");
     assert!(output.contains(INFO_URL), "{output}");
     assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
@@ -1775,7 +1711,7 @@ fn traverse_lists_a_simulation_asset_that_describes_the_robot() {
 // A check-conformant, test-only diamond: two Datasets `uses` the Robot
 // SO-101 and one Model is `derived_from` both, so the Robot sits under
 // two 2-hop paths that meet at the Model, plus one unlinked
-// SimulationAsset and the committed fixture's unresolved conflicts. This
+// SimulationAsset and the committed fixture's resolved conflict. This
 // shape is the directed-walk proof: an undirected walk also reaches d1
 // through d1 <- m1 <- d2 <- robot (and d2 the mirror way), which lists
 // each Dataset a second time with `derived_from` and the Model's
@@ -1871,23 +1807,6 @@ const WALK_DIAMOND_SNAPSHOT: &str = r#"{
           "evidence_kind": "declared_structured_field"
         }
       ]
-    },
-    {
-      "id": "menagerie-upstream-commit",
-      "subject": "upstream commit of mujoco_menagerie robotstudio_so101 MJCF",
-      "status": "unresolved",
-      "claims": [
-        {
-          "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
-          "evidence_kind": "stated_in_prose"
-        },
-        {
-          "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
-          "evidence_kind": "stated_in_prose"
-        }
-      ]
     }
   ]
 }"#;
@@ -1964,7 +1883,7 @@ fn traverse_of_the_diamond_lists_each_link_once_with_its_own_source() {
         !output.contains("kind: SimulationAsset"),
         "no SimulationAsset link may be invented: {output}"
     );
-    assert!(output.contains("status: unresolved"), "{output}");
+    assert!(output.contains("status: resolved"), "{output}");
     assert!(!output.to_ascii_lowercase().contains("winner"), "{output}");
     let _ = fs::remove_file(&path);
 }
@@ -2732,8 +2651,8 @@ fn ask_answers_the_models_derived_from_a_pinned_dataset() {
 // of them a sha any committed pin carries.
 const WIDENED_DATASET_SHA: &str = "1111111111111111111111111111111111111111";
 const WIDENED_ASSET_SHA: &str = "2222222222222222222222222222222222222222";
-const WIDENED_OVERVIEW_SHA: &str = "3333333333333333333333333333333333333333";
 const WIDENED_DERIVATION_SHA: &str = "4444444444444444444444444444444444444444";
+const WIDENED_SECOND_DERIVATION_SHA: &str = "5555555555555555555555555555555555555555";
 
 // A search-shaped Robot manifest entry: the same shape the pinned fetch
 // writes, so the widened tests run the rebuild and the answer on a manifest
@@ -2748,8 +2667,8 @@ const WIDENED_ROBOT_ENTRY: &str = r#"{
 }"#;
 
 // A search-fetched repository README that states a URDF asset format, names
-// SO-101, and cites two different upstream commits — a conflict the rebuild
-// records and never resolves, with no edge asserted for the asset.
+// SO-101, and cites two different derivation source commits — a conflict the
+// rebuild records and never resolves, with no edge asserted for the asset.
 const WIDENED_ASSET_README: &str = "\
 # someone/so101-urdf\n\
 \n\
@@ -2763,6 +2682,7 @@ URDF](https://github.com/TheRobotStudio/SO-ARM100/blob/3333333333333333333333333
 ## derivation steps\n\
 \n\
 1. Copied `so101_new_calib.xml` (commit SHA 4444444444444444444444444444444444444444).\n\
+2. Copied `so101_new_calib.xml` again (commit SHA 5555555555555555555555555555555555555555).\n\
 ";
 
 // A fresh temp directory for a widened test, with the pins directory's
@@ -3334,7 +3254,7 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
     // The offline widened slice, assembled through the search builders
     // themselves: one linked dataset, one dataset whose name says so101 while
     // its info.json says so100_follower, one URDF asset citing two
-    // different upstream commits, one skipped dataset, and one repository
+    // different derivation source commits, one skipped dataset, and one repository
     // fetched but not an asset. The rebuild decides every edge and conflict
     // from the pins — no edge for the conflicted dataset, none for the
     // asset — and `ask-search` answers the widened questions on the recorded
@@ -3478,16 +3398,16 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
          someone/so100-so101-mix  someone/so100-so101-mix dataset\n  \
          someone/so101-urdf  someone/so101-urdf simulation asset (URDF)\n    \
          conflict: [menagerie-upstream-commit] upstream commit of so101-urdf someone/so101-urdf URDF\n    \
-         claim: {WIDENED_OVERVIEW_SHA} (Overview link to so101_new_calib.xml)\n      \
-         source_url: {asset_readme_url}\n    \
          claim: {WIDENED_DERIVATION_SHA} (MJCF derivation step 1)\n      \
+         source_url: {asset_readme_url}\n    \
+         claim: {WIDENED_SECOND_DERIVATION_SHA} (MJCF derivation step 2)\n      \
          source_url: {asset_readme_url}\n\
          Unresolved conflicts:\n  \
          [menagerie-upstream-commit] upstream commit of so101-urdf someone/so101-urdf URDF\n    \
          status: unresolved\n    \
-         claim: {WIDENED_OVERVIEW_SHA} (Overview link to so101_new_calib.xml)\n      \
-         source_url: {asset_readme_url}\n    \
          claim: {WIDENED_DERIVATION_SHA} (MJCF derivation step 1)\n      \
+         source_url: {asset_readme_url}\n    \
+         claim: {WIDENED_SECOND_DERIVATION_SHA} (MJCF derivation step 2)\n      \
          source_url: {asset_readme_url}\n"
     );
     assert_eq!(
@@ -3524,11 +3444,10 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
 }
 
 #[test]
-fn ask_search_on_the_committed_pins_lists_the_unlinked_conflicted_dataset() {
+fn ask_search_on_the_committed_pins_lists_the_plain_unlinked_dataset() {
     // The committed pins' own widened answer: the linked rows `ask` prints,
-    // the svla dataset as the one unlinked-with-conflict row — named SO-101
-    // by its own repository, unlinked because its robot_type stays the
-    // recorded disagreement — and both committed conflicts.
+    // the svla dataset as one plain unlinked row (its robot-type conflict is
+    // resolved), and no unresolved conflicts.
     let out = rebuilt_snapshot("ask-search-pins");
     let doc = parsed_file(&out);
     let dir = format!(
@@ -3569,10 +3488,10 @@ fn ask_search_on_the_committed_pins_lists_the_unlinked_conflicted_dataset() {
     );
     assert_eq!(
         answer, expected,
-        "ask-search keeps ask's linked rows and adds the unlinked-with-conflict row"
+        "ask-search keeps ask's linked rows and adds the plain unlinked row"
     );
-    // The linked Menagerie asset carries a conflict too, and still never
-    // appears unlinked: its `describes` edge keeps it in the linked section.
+    // The linked Menagerie asset never appears unlinked: its `describes`
+    // edge keeps it in the linked section.
     let (_, unlinked) = answer
         .split_once("Unlinked but named SO-101:\n")
         .expect("the answer carries the unlinked section");
@@ -4058,7 +3977,7 @@ fn a_full_cap_offline_live_search_stays_within_the_documented_request_budget() {
 // A repository README whose own text is the only place SO-101 is named:
 // the admission evidence the graph keeps, while the repository's own URL
 // and label carry neither spelling. Like the search-fetched URDF page it
-// cites two different upstream commits, so the rebuild records the
+// cites two different derivation source commits, so the rebuild records the
 // upstream-commit conflict while no edge ever touches the asset.
 const UNNAMED_ASSET_README: &str = "\
 # someone/robot-description\n\
@@ -4073,6 +3992,7 @@ URDF](https://github.com/TheRobotStudio/SO-ARM100/blob/3333333333333333333333333
 ## derivation steps\n\
 \n\
 1. Copied `so101_new_calib.xml` (commit SHA 4444444444444444444444444444444444444444).\n\
+2. Copied `so101_new_calib.xml` again (commit SHA 5555555555555555555555555555555555555555).\n\
 ";
 
 // A repository README that also names the robot the manifest lists, so
@@ -4092,6 +4012,7 @@ URDF](https://github.com/TheRobotStudio/SO-ARM100/blob/3333333333333333333333333
 ## derivation steps\n\
 \n\
 1. Copied `so101_new_calib.xml` (commit SHA 4444444444444444444444444444444444444444).\n\
+2. Copied `so101_new_calib.xml` again (commit SHA 5555555555555555555555555555555555555555).\n\
 ";
 
 // One widened scenario taken from its fetched nodes through the rebuild

@@ -100,24 +100,20 @@ fn every_committed_dataset_id_uses_the_repository_name_scheme() {
 }
 
 #[test]
-fn disputes_asset_query_returns_one_row_per_distinct_claim_on_live_search() {
+fn live_search_records_menagerie_commit_roles_as_source_asserted_properties() {
     let body = r#"{
-  "start": { "class": "Conflict", "alias": "conflict" },
-  "traverse": [{
-    "relationship": "disputes_asset",
-    "direction": "out",
-    "to": { "class": "SimulationAsset", "alias": "asset" }
-  }],
+  "start": { "class": "SimulationAsset", "alias": "asset" },
   "filter": [
-    { "alias": "conflict", "property": "status", "op": "eq", "value": "unresolved" },
-    { "alias": "conflict", "property": "id", "op": "eq", "value": "menagerie-upstream-commit" }
+    { "alias": "asset", "property": "id", "op": "eq", "value": "robotstudio_so101" }
   ],
   "return": [
-    { "alias": "conflict", "property": "claim_value", "as_name": "claim_value" },
-    { "alias": "conflict", "property": "claim_source_url", "as_name": "claim_source_url" }
+    { "alias": "asset", "property": "overview_commit", "as_name": "overview_commit" },
+    { "alias": "asset", "property": "overview_commit_asserting_source", "as_name": "overview_source" },
+    { "alias": "asset", "property": "upstream_commit", "as_name": "upstream_commit" },
+    { "alias": "asset", "property": "upstream_commit_asserting_source", "as_name": "upstream_source" }
   ]
 }"#;
-    let intent = TempIntent::write("disputes-asset", body);
+    let intent = TempIntent::write("menagerie-commit-properties", body);
     let output = priora(&[
         "query",
         fixture_dir("live-search").as_str(),
@@ -131,21 +127,19 @@ fn disputes_asset_query_returns_one_row_per_distinct_claim_on_live_search() {
     );
     let rows: Vec<Value> =
         serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).expect("json rows");
+    assert_eq!(rows.len(), 1, "one SimulationAsset row: {rows:?}");
+    let row = &rows[0];
+    let readme_url = "https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md";
     assert_eq!(
-        rows.len(),
-        2,
-        "menagerie-upstream-commit has two claims; one row per claim"
+        row["overview_commit"].as_str(),
+        Some("608122e9ac330a753735f2e18aee73338e9ac407")
     );
-    let claims: BTreeSet<_> = rows
-        .iter()
-        .map(|row| {
-            (
-                row["claim_value"].as_str().unwrap(),
-                row["claim_source_url"].as_str().unwrap(),
-            )
-        })
-        .collect();
-    assert_eq!(claims.len(), 2, "rows must not repeat the same claim");
+    assert_eq!(row["overview_source"].as_str(), Some(readme_url));
+    assert_eq!(
+        row["upstream_commit"].as_str(),
+        Some("aec17bbc256d1a7342d53aaa4950595d4c30b40d")
+    );
+    assert_eq!(row["upstream_source"].as_str(), Some(readme_url));
 }
 
 #[test]

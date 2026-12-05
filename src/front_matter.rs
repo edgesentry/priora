@@ -175,11 +175,13 @@ pub(crate) fn overview_commit<'a>(readme: &'a str, file: &str) -> Option<&'a str
     None
 }
 
-// The upstream commit a README's MJCF derivation names at its first step:
-// the 40-hex SHA after the literal `commit SHA` marker, read out of the
-// README like the Overview commit.
-pub(crate) fn step_one_commit(readme: &str) -> Option<&str> {
+// The upstream commits a README's MJCF derivation steps name: every 40-hex
+// SHA after a literal `commit SHA` marker, in README order. Keeping every
+// citation lets the rebuild distinguish one derivation source from two
+// disagreeing derivation sources; the Overview link is a separate fact.
+pub(crate) fn derivation_commits(readme: &str) -> Vec<&str> {
     let bytes = readme.as_bytes();
+    let mut commits = Vec::new();
     let mut from = 0;
     while let Some(found) = readme[from..].find("commit SHA") {
         let mut at = from + found + "commit SHA".len();
@@ -188,13 +190,17 @@ pub(crate) fn step_one_commit(readme: &str) -> Option<&str> {
         }
         let sha_end = at + 40;
         if sha_end > bytes.len() {
-            return None;
+            break;
         }
         let sha = &bytes[at..sha_end];
         if sha.iter().all(u8::is_ascii_hexdigit) {
-            return std::str::from_utf8(sha).ok();
+            if let Ok(sha) = std::str::from_utf8(sha) {
+                commits.push(sha);
+            }
+            from = sha_end;
+        } else {
+            from = at;
         }
-        from = at;
     }
-    None
+    commits
 }

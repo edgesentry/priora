@@ -744,7 +744,7 @@ fn write_so101_search_e1_bundle(dest: &Path) {
       "rows": {edges}
     }},
     "conflicts.parquet": {{
-      "rows": 4
+      "rows": 2
     }}
   }}
 }}
@@ -787,7 +787,7 @@ fn write_so101_search_hardware_preflight_bundle(dest: &Path) {
       "rows": {edges}
     }},
     "conflicts.parquet": {{
-      "rows": 4
+      "rows": 2
     }}
   }}
 }}

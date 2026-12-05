@@ -390,7 +390,11 @@ fn http_compare_reports_revision_changes_matching_local_compare() {
     assert!(http_out.contains(new_sha), "{http_out}");
     assert!(!http_out.contains("[dataset-robot-type]"), "{http_out}");
     assert!(
-        http_out.contains("[menagerie-upstream-commit]"),
+        http_out.contains("Persistent unresolved conflicts: none\n"),
+        "{http_out}"
+    );
+    assert!(
+        !http_out.contains("[menagerie-upstream-commit]"),
         "{http_out}"
     );
     assert_eq!(server.requests().len(), 8);
@@ -538,8 +542,8 @@ fn http_compare_rejects_invalid_and_missing_remote_bundles() {
     fs::write(
         row_mismatch.join("manifest.json"),
         manifest.replace(
-            "\"conflicts.parquet\": {\n      \"rows\": 4",
-            "\"conflicts.parquet\": {\n      \"rows\": 5",
+            "\"conflicts.parquet\": {\n      \"rows\": 2",
+            "\"conflicts.parquet\": {\n      \"rows\": 3",
         ),
     )
     .expect("write mismatch");
@@ -556,7 +560,7 @@ fn http_compare_rejects_invalid_and_missing_remote_bundles() {
         ("/bad-version", ("format_version", "expected '1'")),
         (
             "/row-mismatch",
-            ("conflicts.parquet", "manifest rows 5, parquet rows 4"),
+            ("conflicts.parquet", "manifest rows 3, parquet rows 2"),
         ),
     ]);
     for (route, (first, second)) in cases {

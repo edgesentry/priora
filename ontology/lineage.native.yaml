@@ -146,6 +146,18 @@ properties:
   - name: format
     owner_class: SimulationAsset
     datatype: string
+  - name: overview_commit
+    owner_class: SimulationAsset
+    datatype: string
+  - name: overview_commit_asserting_source
+    owner_class: SimulationAsset
+    datatype: iri
+  - name: upstream_commit
+    owner_class: SimulationAsset
+    datatype: string
+  - name: upstream_commit_asserting_source
+    owner_class: SimulationAsset
+    datatype: iri
   - name: id
     owner_class: Dataset
     datatype: string

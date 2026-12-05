@@ -107,7 +107,7 @@ fn golden_and_reverse_comparison() {
 }
 
 #[test]
-fn self_comparison_has_no_changes_and_keeps_conflicts() {
+fn self_comparison_has_no_changes_and_omits_resolved_conflicts() {
     let pinned = fixture("bundles/so101-pinned");
     let out = success(compare(&pinned, &pinned));
     for heading in [
@@ -126,10 +126,11 @@ fn self_comparison_has_no_changes_and_keeps_conflicts() {
         );
     }
     assert!(
-        out.contains("Persistent unresolved conflicts:\n  [menagerie-upstream-commit]"),
+        out.contains("Persistent unresolved conflicts: none\n"),
         "{out}"
     );
     assert!(!out.contains("[dataset-robot-type]"), "{out}");
+    assert!(!out.contains("[menagerie-upstream-commit]"), "{out}");
 }
 
 #[test]
@@ -156,13 +157,13 @@ fn invalid_bundles_fail_cleanly() {
     let dropped_conflict = temp.copy_fixture("dropped-conflict");
     replace_manifest(
         &dropped_conflict,
-        "\"conflicts.parquet\": {\n      \"rows\": 4",
-        "\"conflicts.parquet\": {\n      \"rows\": 5",
+        "\"conflicts.parquet\": {\n      \"rows\": 2",
+        "\"conflicts.parquet\": {\n      \"rows\": 3",
     );
     let output = compare(&dropped_conflict, &pinned);
     failure(&output, "conflicts.parquet");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("manifest rows 5, parquet rows 4"),
+        String::from_utf8_lossy(&output.stderr).contains("manifest rows 3, parquet rows 2"),
         "both counts must be named: {}",
         String::from_utf8_lossy(&output.stderr)
     );

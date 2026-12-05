@@ -35,7 +35,11 @@
       "source_url": "https://github.com/google-deepmind/mujoco_menagerie/tree/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101",
       "retrieved_at": "2026-12-02T10:02:43Z",
       "license": "Apache-2.0",
-      "format": "MJCF"
+      "format": "MJCF",
+      "overview_commit": "608122e9ac330a753735f2e18aee73338e9ac407",
+      "overview_commit_asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+      "upstream_commit": "aec17bbc256d1a7342d53aaa4950595d4c30b40d",
+      "upstream_commit_asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
     }
   ],
   "edges": [
@@ -70,23 +74,6 @@
           "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
           "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
           "evidence_kind": "declared_structured_field"
-        }
-      ]
-    },
-    {
-      "id": "menagerie-upstream-commit",
-      "subject": "upstream commit of mujoco_menagerie robotstudio_so101 MJCF",
-      "status": "unresolved",
-      "claims": [
-        {
-          "value": "608122e9ac330a753735f2e18aee73338e9ac407 (Overview link to so101_new_calib.xml)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
-          "evidence_kind": "stated_in_prose"
-        },
-        {
-          "value": "aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)",
-          "source_url": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
-          "evidence_kind": "stated_in_prose"
         }
       ]
     }
