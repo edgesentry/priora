@@ -762,3 +762,20 @@ fn recorded_h1_tree_schema_query_and_offline_reuse() {
     assert_eq!(success(query(&server.url(), &cache, true)), expected);
     assert!(server.requests().is_empty());
 }
+
+#[test]
+fn published_snapshot_query_rows_include_unresolved_conflict_ids() {
+    let temp = TempDir::new("reserved-key");
+    let (_remote, server) = publish(&temp);
+    let cache = temp.0.join("cache");
+    let stdout = success(query(&server.url(), &cache, false));
+    let rows: Vec<Value> = serde_json::from_str(stdout.trim()).expect("JSON rows");
+    assert!(!rows.is_empty(), "published query should return rows");
+    for row in &rows {
+        assert!(
+            row.get("unresolved_conflict_ids")
+                .is_some_and(Value::is_array),
+            "published query rows must include unresolved_conflict_ids: {row}"
+        );
+    }
+}

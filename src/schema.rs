@@ -13,6 +13,7 @@ use ontographia_core::com::Datatype;
 const SNAPSHOT_TOP_LEVEL_KEYS: [&str; 3] = ["nodes", "edges", "conflicts"];
 const NODE_ENVELOPE_KEYS: [&str; 2] = ["id", "kind"];
 const EDGE_ENVELOPE_KEYS: [&str; 4] = ["from", "to", "relation", "asserting_source"];
+pub(crate) const UNRESOLVED_CONFLICT_IDS_KEY: &str = "unresolved_conflict_ids";
 
 // Only the schema.json parts the checker reads: each label's allowed properties
 // (name -> datatype) and each relationship's from/to classes. Ontographia emits
@@ -508,6 +509,16 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
         root.insert(
             "conflict_resolution_rules".to_owned(),
             schema_resolution_rules_json(),
+        );
+        root.insert(
+            "query_row_reserved_keys".to_owned(),
+            serde_json::json!({
+                (UNRESOLVED_CONFLICT_IDS_KEY): {
+                    "type": "array",
+                    "items": "string",
+                    "rule": "Always present on every query row. Lists the ids of unresolved conflicts that touch a node or edge returned in the row. Resolved conflicts are not listed. An empty array means no such conflict."
+                }
+            }),
         );
         root.insert(
             "diff_summary".to_owned(),
