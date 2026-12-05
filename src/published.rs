@@ -3,13 +3,18 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use serde_json::Value;
 
+use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::{validate_snapshot_id, TABLES};
 use crate::embedded::SCHEMA_JSON;
 use crate::http_bundle::{fetch_static_bytes, validate_static_bundle_url};
-use crate::parquet::read_table_bytes;
+use crate::parquet::{read_table, read_table_bytes, TableRow};
+use crate::search_index::{
+    parse_index, render_index_answer, INDEX_FILE, INDEX_FORMAT, INDEX_VERSION,
+};
 use crate::sha256::hex_digest;
 
 pub const DEFAULT_SNAPSHOT_BASE_URL: &str = "https://priora-snapshots.invalid";
@@ -20,16 +25,33 @@ const FILES: [&str; 4] = [
     "conflicts.parquet",
 ];
 
+#[derive(Clone, Copy)]
 pub(crate) struct PublishedOptions<'a> {
     pub(crate) offline: bool,
     pub(crate) base_url: Option<&'a str>,
     pub(crate) cache_dir: Option<&'a str>,
 }
 
+#[derive(Clone)]
+pub(crate) struct IndexPointer {
+    pub(crate) snapshot_id: String,
+    pub(crate) snapshot_path: String,
+    pub(crate) sha256: String,
+    pub(crate) format: String,
+    pub(crate) index_format_version: String,
+}
+
+pub(crate) struct ResolvedSnapshot {
+    pub(crate) dir: PathBuf,
+    pub(crate) cache: PathBuf,
+    pub(crate) base_url: Option<String>,
+}
+
 struct Pointer {
     snapshot_id: String,
     snapshot_path: String,
     hashes: BTreeMap<String, String>,
+    index: Option<IndexPointer>,
 }
 
 type SnapshotFiles = Vec<(String, Vec<u8>)>;
@@ -139,10 +161,30 @@ fn parse_pointer(bytes: &[u8], label: &str, schema_notice: bool) -> Result<Point
             .ok_or_else(|| format!("error: {label} has no valid sha256 for '{name}'\n"))?;
         hashes.insert(name.to_owned(), hash.to_owned());
     }
+    let index = files.get(INDEX_FILE).map(|entry| IndexPointer {
+        snapshot_id: snapshot_id.clone(),
+        snapshot_path: snapshot_path.clone(),
+        sha256: entry
+            .get("sha256")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        format: entry
+            .get("format")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+        index_format_version: entry
+            .get("index_format_version")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned(),
+    });
     Ok(Pointer {
         snapshot_id,
         snapshot_path,
         hashes,
+        index,
     })
 }
 
@@ -263,6 +305,13 @@ fn load_cached(cache: &Path) -> Result<PathBuf, String> {
         .map_err(|error| format!("error: cannot read cached '{}': {error}\n", path.display()))?;
     let pointer = parse_pointer(&bytes, "cached latest.json", false)?;
     cached_for_pointer(cache, &pointer)
+}
+
+pub(crate) fn cached_index_pointer(cache: &Path) -> Result<Option<IndexPointer>, String> {
+    let path = cache.join("v1/latest.json");
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("error: cannot read cached '{}': {error}\n", path.display()))?;
+    Ok(parse_pointer(&bytes, "cached latest.json", false)?.index)
 }
 
 fn reusable_cached_file(cache: &Path, pointer: &Pointer, name: &str) -> Option<Vec<u8>> {
@@ -456,26 +505,207 @@ fn print_reason(reason: &str) {
     }
 }
 
-pub(crate) fn published_snapshot_dir(options: PublishedOptions<'_>) -> Result<PathBuf, String> {
+pub(crate) fn resolve_published_snapshot(
+    options: PublishedOptions<'_>,
+) -> Result<ResolvedSnapshot, String> {
     let cache = configured_cache(options.cache_dir)?;
     if options.offline {
-        return load_cached(&cache).map_err(|error| {
+        let dir = load_cached(&cache).map_err(|error| {
             format!(
                 "error: no usable cached snapshot (no cache available): {}\n",
                 error.trim().trim_start_matches("error: ")
             )
+        })?;
+        return Ok(ResolvedSnapshot {
+            dir,
+            cache,
+            base_url: None,
         });
     }
     let base = configured_base(options.base_url)?;
     match online(&cache, &base) {
-        Ok(dir) => Ok(dir),
+        Ok(dir) => Ok(ResolvedSnapshot {
+            dir,
+            cache,
+            base_url: Some(base),
+        }),
         Err(reason) => match load_cached(&cache) {
             Ok(dir) => {
                 print_reason(&reason);
-                Ok(dir)
+                Ok(ResolvedSnapshot {
+                    dir,
+                    cache,
+                    base_url: Some(base),
+                })
             }
             Err(_) => Err(reason),
         },
+    }
+}
+
+pub(crate) fn published_snapshot_dir(options: PublishedOptions<'_>) -> Result<PathBuf, String> {
+    resolve_published_snapshot(options).map(|snapshot| snapshot.dir)
+}
+
+static INDEX_TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn short_error(error: String) -> String {
+    error
+        .trim()
+        .trim_start_matches("error: ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn manifest_index(snapshot_dir: &Path) -> Result<Value, String> {
+    let path = snapshot_dir.join("manifest.json");
+    let bytes = fs::read(&path).map_err(|error| {
+        format!(
+            "cannot read snapshot manifest '{}': {error}",
+            path.display()
+        )
+    })?;
+    let manifest: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid snapshot manifest: {error}"))?;
+    manifest
+        .get("files")
+        .and_then(|files| files.get(INDEX_FILE))
+        .cloned()
+        .ok_or_else(|| "snapshot manifest has no search index entry".to_owned())
+}
+
+fn check_manifest(
+    pointer: &IndexPointer,
+    bytes: &[u8],
+    rows: usize,
+    entry: &Value,
+) -> Result<(), String> {
+    let text = |name| entry.get(name).and_then(Value::as_str).unwrap_or("");
+    if text("format") != INDEX_FORMAT || pointer.format != INDEX_FORMAT {
+        return Err("unsupported search index format".to_owned());
+    }
+    if text("index_format_version") != INDEX_VERSION {
+        return Err(format!(
+            "unsupported snapshot manifest index_format_version '{}'",
+            text("index_format_version")
+        ));
+    }
+    let expected = hex_digest(bytes);
+    if !text("sha256").eq_ignore_ascii_case(&pointer.sha256)
+        || !expected.eq_ignore_ascii_case(&pointer.sha256)
+    {
+        return Err(
+            "snapshot manifest search index sha256 does not match the pointer or file".to_owned(),
+        );
+    }
+    if entry.get("rows").and_then(Value::as_u64) != Some(rows as u64) {
+        return Err("snapshot manifest search index row count mismatch".to_owned());
+    }
+    Ok(())
+}
+
+fn install_index(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if fs::read(path).is_ok_and(|current| current == bytes) {
+        return Ok(());
+    }
+    let temporary = path.with_file_name(format!(
+        ".search-index.parquet.{}.{}.tmp",
+        std::process::id(),
+        INDEX_TEMPORARY_COUNTER.fetch_add(1, AtomicOrdering::Relaxed)
+    ));
+    let result = fs::write(&temporary, bytes).and_then(|_| fs::rename(&temporary, path));
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "cannot install cached search index '{}': {error}",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn load_index(
+    snapshot: &ResolvedSnapshot,
+    pointer: &IndexPointer,
+) -> Result<Vec<TableRow>, String> {
+    if snapshot.dir.file_name().and_then(|id| id.to_str()) != Some(pointer.snapshot_id.as_str()) {
+        return Err("search index pointer does not match the cached snapshot".to_owned());
+    }
+    if pointer.index_format_version != INDEX_VERSION {
+        return Err(format!(
+            "unsupported index_format_version '{}'",
+            pointer.index_format_version
+        ));
+    }
+    if pointer.format != INDEX_FORMAT {
+        return Err(format!(
+            "unsupported search index format '{}'",
+            pointer.format
+        ));
+    }
+    if pointer.sha256.len() != 64 || !pointer.sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("pointer has an invalid search index sha256".to_owned());
+    }
+
+    let path = snapshot.dir.join(INDEX_FILE);
+    let on_disk = fs::read(&path).ok();
+    let matching = on_disk
+        .as_ref()
+        .filter(|bytes| hex_digest(bytes).eq_ignore_ascii_case(&pointer.sha256));
+    let bytes = if let Some(bytes) = matching {
+        bytes.clone()
+    } else {
+        let Some(base) = snapshot.base_url.as_deref() else {
+            return Err(if on_disk.is_some() {
+                "cached search index sha256 does not match the pointer".to_owned()
+            } else {
+                "listed search index is not cached in offline mode".to_owned()
+            });
+        };
+        let url = format!("{base}/v1/{}/{INDEX_FILE}", pointer.snapshot_path);
+        let fetched = fetch_static_bytes(&url).map_err(short_error)?;
+        let actual = hex_digest(&fetched);
+        if !actual.eq_ignore_ascii_case(&pointer.sha256) {
+            return Err(format!(
+                "search index sha256 mismatch: expected {}, got {actual}",
+                pointer.sha256
+            ));
+        }
+        fetched
+    };
+
+    let manifest = manifest_index(&snapshot.dir)?;
+    let rows = parse_index(&bytes).map_err(short_error)?;
+    check_manifest(pointer, &bytes, rows.len(), &manifest)?;
+    install_index(&path, &bytes)?;
+    Ok(rows)
+}
+
+fn index_notice(reason: &str) {
+    eprintln!(
+        "notice: search index not used: {}",
+        reason.split_whitespace().collect::<Vec<_>>().join(" ")
+    );
+}
+
+pub(crate) fn ask_search_published(options: PublishedOptions<'_>) -> Result<String, String> {
+    let snapshot = resolve_published_snapshot(options)?;
+    let Some(pointer) = cached_index_pointer(&snapshot.cache)? else {
+        return ask_search_parquet_dir(&snapshot.dir.to_string_lossy());
+    };
+    let answer = load_index(&snapshot, &pointer).and_then(|rows| {
+        let conflicts_path: PathBuf = snapshot.dir.join("conflicts.parquet");
+        let conflicts = read_table(&conflicts_path.to_string_lossy())?;
+        render_index_answer(&rows, &conflicts)
+    });
+    match answer {
+        Ok(answer) => Ok(answer),
+        Err(reason) => {
+            let _ = fs::remove_file(snapshot.dir.join(INDEX_FILE));
+            index_notice(&short_error(reason));
+            ask_search_parquet_dir(&snapshot.dir.to_string_lossy())
+        }
     }
 }
 

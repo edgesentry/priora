@@ -316,6 +316,12 @@ fn snapshot_objects(
         found_pointer_target |= is_pointer_target;
         let mut expected = TABLES.to_vec();
         expected.push("manifest.json");
+        if snapshot_path
+            .join(crate::search_index::INDEX_FILE)
+            .is_file()
+        {
+            expected.push(crate::search_index::INDEX_FILE);
+        }
         expected.sort_unstable();
         let actual = visible_entries(&snapshot_path)?;
         for entry in &actual {
@@ -333,7 +339,7 @@ fn snapshot_objects(
         let actual = actual.iter().map(name).collect::<Result<Vec<_>, _>>()?;
         if actual != expected {
             return Err(format!(
-                "error: snapshot '{}' must contain exactly the three Parquet tables and manifest.json\n",
+                "error: snapshot '{}' must contain exactly the three Parquet tables and manifest.json, plus optional search-index.parquet\n",
                 snapshot_path.display()
             ));
         }

@@ -112,7 +112,7 @@ fn golden_plan_has_exact_bytes_checksums_types_and_latest_last() {
     assert_eq!(document["key_prefix"], "");
     assert_eq!(document["frozen_majors"], serde_json::json!([]));
     let objects = objects(&document);
-    assert_eq!(objects.len(), 5);
+    assert_eq!(objects.len(), 6);
     for object in objects {
         let source = object["source"].as_str().expect("source");
         assert!(
@@ -139,6 +139,7 @@ fn golden_plan_has_exact_bytes_checksums_types_and_latest_last() {
         "edges.parquet",
         "conflicts.parquet",
         "manifest.json",
+        "search-index.parquet",
     ] {
         assert!(sources.contains(&format!("v1/snapshots/so101-search/{name}").as_str()));
     }
@@ -161,7 +162,7 @@ fn dual_write_puts_all_snapshots_before_both_latest_pointers() {
     let tree = dual_tree(&temp);
     let document = document(&success(plan(&tree)));
     let objects = objects(&document);
-    assert_eq!(objects.len(), 10);
+    assert_eq!(objects.len(), 12);
     let keys = objects
         .iter()
         .map(|object| object["key"].as_str().expect("key"))
@@ -171,7 +172,7 @@ fn dual_write_puts_all_snapshots_before_both_latest_pointers() {
             keys.iter()
                 .filter(|key| key.starts_with(&format!("{major}/snapshots/so101-search/")))
                 .count(),
-            4
+            5
         );
         assert!(keys.contains(&format!("{major}/latest/manifest.json").as_str()));
     }
@@ -197,7 +198,7 @@ fn freezing_old_major_writes_only_the_new_major() {
     let document = document(&output);
     assert_eq!(document["frozen_majors"], serde_json::json!(["1"]));
     let objects = objects(&document);
-    assert_eq!(objects.len(), 5);
+    assert_eq!(objects.len(), 6);
     assert!(objects
         .iter()
         .all(|object| { !object["key"].as_str().expect("key").starts_with("v1/") }));
@@ -209,7 +210,7 @@ fn freezing_old_major_writes_only_the_new_major() {
                 .expect("key")
                 .starts_with("v2/snapshots/so101-search/"))
             .count(),
-        4
+        5
     );
     assert_eq!(
         objects.last().expect("latest")["key"],

@@ -34,17 +34,20 @@ pub struct Table {
 impl Table {
     #[allow(dead_code)]
     pub(crate) fn from_rows(rows: &[TableRow]) -> Self {
-        if rows.is_empty() {
-            return Self {
-                columns: Vec::new(),
-            };
-        }
-        let columns = rows[0]
+        let names = rows
+            .first()
+            .map(|row| {
+                row.iter()
+                    .map(|(name, _)| name.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Self::from_rows_with_columns(rows, &names)
+    }
+
+    pub(crate) fn from_rows_with_columns(rows: &[TableRow], names: &[&str]) -> Self {
+        let columns = names
             .iter()
-            .map(|(name, _)| name.as_str())
-            .collect::<Vec<_>>();
-        let columns = columns
-            .into_iter()
             .map(|name| {
                 let values = rows
                     .iter()
@@ -54,7 +57,7 @@ impl Table {
                             .and_then(|(_, value)| value.clone())
                     })
                     .collect();
-                (name.to_owned(), values)
+                ((*name).to_owned(), values)
             })
             .collect();
         Self { columns }
@@ -301,7 +304,11 @@ pub(crate) fn remap_table_string_values(
     write_table(path, &Table::from_rows(&remapped))
 }
 
-pub fn write_table(path: &str, table: &Table) -> Result<(), String> {
+fn write_table_with<W: std::io::Write + Send>(
+    table: &Table,
+    source: &str,
+    output: impl FnOnce() -> Result<W, String>,
+) -> Result<(), String> {
     let rows = table
         .columns
         .first()
@@ -313,22 +320,20 @@ pub fn write_table(path: &str, table: &Table) -> Result<(), String> {
         .map(|(name, _)| format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"))
         .collect();
     let schema = parse_message_type(&format!("message priora {{ {}}}", fields.join(" ")))
-        .map_err(|error| format!("error: invalid Parquet schema for '{path}': {error}"))?;
+        .map_err(|error| format!("error: invalid Parquet schema for '{source}': {error}"))?;
     let props = WriterProperties::builder()
         .set_compression(Compression::UNCOMPRESSED)
         .build();
-    let file = fs::File::create(path)
-        .map_err(|error| format!("error: cannot create parquet '{path}': {error}"))?;
-    let mut writer = SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props))
-        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+    let mut writer = SerializedFileWriter::new(output()?, Arc::new(schema), Arc::new(props))
+        .map_err(|error| format!("error: cannot write parquet '{source}': {error}"))?;
     let mut group = writer
         .next_row_group()
-        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+        .map_err(|error| format!("error: cannot write parquet '{source}': {error}"))?;
     for (name, values) in &table.columns {
         let mut column = group
             .next_column()
-            .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?
-            .ok_or_else(|| format!("error: cannot write column '{name}' of '{path}'"))?;
+            .map_err(|error| format!("error: cannot write parquet '{source}': {error}"))?
+            .ok_or_else(|| format!("error: cannot write column '{name}' of '{source}'"))?;
         let mut batch: Vec<ByteArray> = Vec::with_capacity(rows);
         let mut levels: Vec<i16> = Vec::with_capacity(rows);
         for value in values {
@@ -343,23 +348,42 @@ pub fn write_table(path: &str, table: &Table) -> Result<(), String> {
         column
             .typed::<ByteArrayType>()
             .write_batch(&batch, Some(&levels), None)
-            .map_err(|error| format!("error: cannot write column '{name}' of '{path}': {error}"))?;
-        column
-            .close()
-            .map_err(|error| format!("error: cannot write column '{name}' of '{path}': {error}"))?;
+            .map_err(|error| {
+                format!("error: cannot write column '{name}' of '{source}': {error}")
+            })?;
+        column.close().map_err(|error| {
+            format!("error: cannot write column '{name}' of '{source}': {error}")
+        })?;
     }
     group
         .close()
-        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+        .map_err(|error| format!("error: cannot write parquet '{source}': {error}"))?;
     writer
         .close()
-        .map_err(|error| format!("error: cannot write parquet '{path}': {error}"))?;
+        .map_err(|error| format!("error: cannot write parquet '{source}': {error}"))?;
     Ok(())
 }
 
-fn read_table_file(file: fs::File, source: &str) -> Result<Vec<TableRow>, String> {
+pub fn write_table(path: &str, table: &Table) -> Result<(), String> {
+    write_table_with(table, path, || {
+        fs::File::create(path)
+            .map_err(|error| format!("error: cannot create parquet '{path}': {error}"))
+    })
+}
+
+pub(crate) fn write_table_bytes(table: &Table, source: &str) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    write_table_with(table, source, || Ok(&mut bytes))?;
+    Ok(bytes)
+}
+
+fn read_table_file(file: fs::File, source: &str) -> Result<(Vec<TableRow>, Vec<String>), String> {
     let reader = SerializedFileReader::new(file)
         .map_err(|error| format!("error: invalid parquet '{source}': {error}"))?;
+    let schema = reader.metadata().file_metadata().schema_descr();
+    let columns = (0..schema.num_columns())
+        .map(|index| schema.column(index).name().to_owned())
+        .collect();
     let mut rows = Vec::new();
     for row in RowIter::from_file_into(Box::new(reader)) {
         let row =
@@ -379,7 +403,7 @@ fn read_table_file(file: fs::File, source: &str) -> Result<Vec<TableRow>, String
         }
         rows.push(out);
     }
-    Ok(rows)
+    Ok((rows, columns))
 }
 
 // Column names and row order the production writers use: nodes are id, kind,
@@ -559,7 +583,7 @@ fn sort_rows_for_production(kind: &str, rows: &mut [TableRow]) {
 pub fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
     let file = fs::File::open(path)
         .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
-    read_table_file(file, path)
+    read_table_file(file, path).map(|(rows, _)| rows)
 }
 
 // Column names in file schema order, including tables that have no rows.
@@ -585,7 +609,10 @@ impl Drop for TempFileGuard {
 }
 
 // Read one fetched Parquet table from bytes via a private temp file cleaned up on Drop.
-pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRow>, String> {
+pub(crate) fn read_table_bytes_with_columns(
+    bytes: &[u8],
+    source: &str,
+) -> Result<(Vec<TableRow>, Vec<String>), String> {
     let seq = TEMP_PARQUET_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
         "priora-parquet-{}-{seq}.parquet",
@@ -597,4 +624,8 @@ pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRo
     let file = fs::File::open(&path)
         .map_err(|error| format!("error: cannot read staged parquet '{source}': {error}"))?;
     read_table_file(file, source)
+}
+
+pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRow>, String> {
+    read_table_bytes_with_columns(bytes, source).map(|(rows, _)| rows)
 }

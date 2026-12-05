@@ -517,16 +517,17 @@ fn plain_unlinked_named_nodes(
 // without a `uses`/`describes` link to the robot. Rows from the committed
 // unlinked intents carry an unresolved conflict; other SO-101-named datasets
 // and simulation assets from the recording appear with no conflict subsection.
-fn render_unlinked(
+pub(crate) type UnlinkedRow = (String, String, String, String);
+
+fn collect_unlinked_rows(
     conn: &mut Connection,
     intents: &[CompiledUnlinkedIntent],
-    groups: &[ConflictGroup],
     robot_id: &str,
     nodes: &[TableRow],
     edges: &[TableRow],
     links: &[LinkRow],
-) -> Result<String, String> {
-    let mut rows: Vec<(String, String, String, String)> = Vec::new();
+) -> Result<Vec<UnlinkedRow>, String> {
+    let mut rows: Vec<UnlinkedRow> = Vec::new();
     for intent in intents {
         let returned = conn
             .query_with_params(&intent.query, intent.params.clone())
@@ -553,11 +554,19 @@ fn render_unlinked(
         rows.push((id, label, String::new(), String::new()));
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(rows)
+}
+
+pub(crate) fn render_unlinked_rows(
+    robot_id: &str,
+    rows: &[UnlinkedRow],
+    groups: &[ConflictGroup],
+) -> String {
     if rows.is_empty() {
-        return Ok(format!("Unlinked but named {robot_id}: none\n"));
+        return format!("Unlinked but named {robot_id}: none\n");
     }
     let mut out = format!("Unlinked but named {robot_id}:\n");
-    for (id, label, conflict_id, subject) in &rows {
+    for (id, label, conflict_id, subject) in rows {
         if label.is_empty() {
             out.push_str(&format!("  {id}\n"));
         } else {
@@ -579,6 +588,66 @@ fn render_unlinked(
             }
         }
     }
+    out
+}
+
+pub(crate) struct SearchSections {
+    pub(crate) robot_id: String,
+    pub(crate) links: Vec<LinkRow>,
+    pub(crate) models: Vec<crate::ask::ModelRow>,
+    pub(crate) unlinked: Vec<UnlinkedRow>,
+    pub(crate) groups: Vec<ConflictGroup>,
+}
+
+// Build the answer once so both the local renderer and the search index use
+// exactly the same intent execution, sorting, deduplication and plain rows.
+pub(crate) fn search_sections(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
+) -> Result<SearchSections, String> {
+    let mut conn = load_graph(nodes, edges)?;
+    let groups = load_conflicts(&mut conn, nodes, conflicts)?;
+    let intents = compile_intents()?;
+    let robot_id = pinned_robot_id(&intents)?;
+    let unlinked_intents = compile_unlinked_intents()?;
+    if unlinked_intents
+        .iter()
+        .any(|intent| intent.robot_id != robot_id)
+    {
+        return Err(format!(
+            "error: the committed intents pin different robot ids than '{robot_id}'"
+        ));
+    }
+    let (links, models) = run_intents(&mut conn, &intents)?;
+    let unlinked = collect_unlinked_rows(
+        &mut conn,
+        &unlinked_intents,
+        &robot_id,
+        nodes,
+        edges,
+        &links,
+    )?;
+    Ok(SearchSections {
+        robot_id,
+        links,
+        models,
+        unlinked,
+        groups,
+    })
+}
+
+pub(crate) fn render_search_sections(
+    sections: &SearchSections,
+    conflicts: &[TableRow],
+) -> Result<String, String> {
+    let mut out = render_links_and_models(&sections.robot_id, &sections.links, &sections.models);
+    out.push_str(&render_unlinked_rows(
+        &sections.robot_id,
+        &sections.unlinked,
+        &sections.groups,
+    ));
+    out.push_str(&render_unresolved_conflicts(conflicts)?);
     Ok(out)
 }
 
@@ -590,24 +659,6 @@ pub(crate) fn ask_search_parquet_dir(parquet_dir: &str) -> Result<String, String
     let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
     let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
     let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
-
-    let mut conn = load_graph(&nodes, &edges)?;
-    let groups = load_conflicts(&mut conn, &nodes, &conflicts)?;
-
-    let intents = compile_intents()?;
-    let robot_id = pinned_robot_id(&intents)?;
-    let unlinked = compile_unlinked_intents()?;
-    if unlinked.iter().any(|intent| intent.robot_id != robot_id) {
-        return Err(format!(
-            "error: the committed intents pin different robot ids than '{robot_id}'"
-        ));
-    }
-    let (links, models) = run_intents(&mut conn, &intents)?;
-
-    let mut out = render_links_and_models(&robot_id, &links, &models);
-    out.push_str(&render_unlinked(
-        &mut conn, &unlinked, &groups, &robot_id, &nodes, &edges, &links,
-    )?);
-    out.push_str(&render_unresolved_conflicts(&conflicts)?);
-    Ok(out)
+    let sections = search_sections(&nodes, &edges, &conflicts)?;
+    render_search_sections(&sections, &conflicts)
 }

@@ -22,6 +22,7 @@ pub mod publish_check;
 pub mod publish_layout;
 pub mod publish_upload_plan;
 pub mod published;
+pub use publish_layout::search_index;
 pub mod query;
 pub mod rebuild;
 pub mod render;

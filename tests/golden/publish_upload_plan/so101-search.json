@@ -21,8 +21,8 @@
       "source": "v1/snapshots/so101-search/manifest.json",
       "key": "v1/snapshots/so101-search/manifest.json",
       "content_type": "application/json",
-      "sha256": "3d1e20b4c6ecd01735d3215b8b44892b19154773aedce01b33bef7307ea52bcb",
-      "bytes": 642
+      "sha256": "8b9d963da1c9b04f8d17fdda74df45c92a101acd91fcf2c60b1f952addfe3c34",
+      "bytes": 854
     },
     {
       "source": "v1/snapshots/so101-search/nodes.parquet",
@@ -32,11 +32,18 @@
       "bytes": 8857
     },
     {
+      "source": "v1/snapshots/so101-search/search-index.parquet",
+      "key": "v1/snapshots/so101-search/search-index.parquet",
+      "content_type": "application/vnd.apache.parquet",
+      "sha256": "9f4ae528234f5d2c631745d2a8af1eb8d0a37b579b195f3429b9d189ec7a2dae",
+      "bytes": 6231
+    },
+    {
       "source": "v1/latest/manifest.json",
       "key": "v1/latest/manifest.json",
       "content_type": "application/json",
-      "sha256": "93320a4d6b1122b5723e6d979cb6f270f36af2572a7db4da467d5a6b2c48f02b",
-      "bytes": 756
+      "sha256": "b1c8f2ea5ea9b7fcb065d59997d1d6822f4352f1d1bbf21332d0b39b25e07716",
+      "bytes": 950
     }
   ]
 }

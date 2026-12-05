@@ -59,6 +59,21 @@
         "resolved_value": { "requires": "resolved_source_url" },
         "resolved_source_url": { "max_len": 512 }
       }
+    },
+    "search-index.parquet": {
+      "columns": {
+        "id": {},
+        "kind": {},
+        "label": {},
+        "license": {},
+        "source_url": { "max_len": 512 },
+        "search_section": {},
+        "search_rank": {},
+        "link_relation": {},
+        "derived_from": {},
+        "asserting_source": { "max_len": 512 },
+        "unresolved_conflicts": { "max_len": 2048 }
+      }
     }
   }
 }
