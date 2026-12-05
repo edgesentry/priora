@@ -59,12 +59,14 @@ min_priora_version, and each table's row count and sha256.
 v1/latest/manifest.json is a priora-snapshot-pointer manifest with the same compatibility \
 fields, a relative snapshot_path (snapshots/<snapshot_id>), and sha256 values for the snapshot \
 manifest and all three tables. It is replaced by a temporary-file rename after the snapshot is \
-complete. Remote base URLs are intentionally not recorded.
+complete and verified. Remote base URLs are intentionally not recorded.
 
-Snapshot directories are immutable: republishing identical bytes succeeds and rewrites the \
-pointer, but any differing or additional file is an error and writes nothing. Invalid bundles, \
-conflicting snapshots, and write failures exit 2. Other data-format majors, such as v2, are \
-never read, written, or removed.
+Snapshots are staged under a hidden `.tmp-` directory next to the final one and renamed into \
+place; stale `.tmp-` directories are ignored. Snapshot directories are immutable: republishing \
+identical bytes succeeds and rewrites the pointer, but any differing or additional file is an \
+error and writes nothing, and a partial final snapshot is refused rather than replaced. Invalid \
+bundles, conflicting snapshots, and write failures exit 2. Other data-format majors, such as v2, \
+are never read, written, or removed.
 ";
 
 pub(crate) const QUERY_HELP: &str = "\

@@ -1,5 +1,7 @@
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::bundle::{load_bundle, validate_snapshot_id, TABLES};
 use crate::embedded::{SCHEMA_JSON, SNAPSHOT_COMPAT_JSON};
@@ -9,6 +11,16 @@ use crate::publish_check::publish_violations;
 use crate::sha256::hex_digest;
 
 pub const DATA_FORMAT_MAJOR: &str = "1";
+
+static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn staging_name(snapshot_id: &str) -> String {
+    format!(
+        ".tmp-{snapshot_id}-{}-{}",
+        std::process::id(),
+        TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
 
 struct Table {
     name: &'static str,
@@ -125,20 +137,66 @@ fn verify_snapshot(dir: &Path, files: &[OutputFile]) -> Result<(), String> {
     Ok(())
 }
 
-fn write_snapshot(dir: &Path, files: &[OutputFile]) -> Result<(), String> {
-    if let Err(error) = fs::create_dir_all(dir) {
-        let _ = fs::remove_dir_all(dir);
-        return Err(format!(
-            "error: cannot create snapshot directory '{}': {error}\n",
-            dir.display()
-        ));
+fn create_staging_dir(parent: &Path, snapshot_id: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "error: cannot create snapshots directory '{}': {error}\n",
+            parent.display()
+        )
+    })?;
+    let dir = parent.join(staging_name(snapshot_id));
+    if let Err(error) = fs::create_dir(&dir) {
+        if error.kind() != io::ErrorKind::AlreadyExists {
+            return Err(format!(
+                "error: cannot create snapshot staging directory '{}': {error}\n",
+                dir.display()
+            ));
+        }
+        fs::remove_dir_all(&dir).map_err(|error| {
+            format!(
+                "error: cannot replace snapshot staging directory '{}': {error}\n",
+                dir.display()
+            )
+        })?;
+        fs::create_dir(&dir).map_err(|error| {
+            format!(
+                "error: cannot create snapshot staging directory '{}': {error}\n",
+                dir.display()
+            )
+        })?;
     }
+    Ok(dir)
+}
+
+fn remove_staging_dir(dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!(
+            "error: cannot remove snapshot staging directory '{}': {error}\n",
+            dir.display()
+        )),
+    }
+}
+
+fn write_snapshot(dir: &Path, files: &[OutputFile]) -> Result<(), String> {
     for file in files {
         let path = dir.join(file.name);
-        if let Err(error) = fs::write(&path, &file.bytes) {
-            let _ = fs::remove_dir_all(dir);
-            return Err(format!(
+        fs::write(&path, &file.bytes).map_err(|error| {
+            format!(
                 "error: cannot write snapshot file '{}': {error}\n",
+                path.display()
+            )
+        })?;
+        let actual = fs::read(&path).map_err(|error| {
+            format!(
+                "error: cannot verify staged snapshot file '{}': {error}\n",
+                path.display()
+            )
+        })?;
+        if actual != file.bytes {
+            return Err(format!(
+                "error: staged snapshot file '{}' differs after writing\n",
                 path.display()
             ));
         }
@@ -154,7 +212,11 @@ fn write_pointer(dir: &Path, bytes: &[u8]) -> Result<(), String> {
         )
     })?;
     let destination = dir.join("manifest.json");
-    let temporary = dir.join(format!(".manifest.json.{}.tmp", std::process::id()));
+    let temporary = dir.join(format!(
+        ".manifest.json.{}.{}.tmp",
+        std::process::id(),
+        TEMPORARY_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let result = fs::write(&temporary, bytes).and_then(|_| fs::rename(&temporary, &destination));
     if let Err(error) = result {
         let _ = fs::remove_file(&temporary);
@@ -199,7 +261,8 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
     let (snapshot_manifest, pointer) = manifests(&bundle.snapshot_id, &tables)?;
 
     let major = Path::new(out_dir).join(format!("v{DATA_FORMAT_MAJOR}"));
-    let snapshot_dir = major.join("snapshots").join(&bundle.snapshot_id);
+    let snapshots_dir = major.join("snapshots");
+    let snapshot_dir = snapshots_dir.join(&bundle.snapshot_id);
     let mut files: Vec<OutputFile> = tables
         .into_iter()
         .map(|table| OutputFile {
@@ -211,11 +274,31 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
         name: "manifest.json",
         bytes: snapshot_manifest,
     });
-    if snapshot_dir.exists() {
-        verify_snapshot(&snapshot_dir, &files)?;
-    } else {
-        write_snapshot(&snapshot_dir, &files)?;
+    let staging_dir = create_staging_dir(&snapshots_dir, &bundle.snapshot_id)?;
+    let result = (|| {
+        write_snapshot(&staging_dir, &files)?;
+        if snapshot_dir.exists() {
+            verify_snapshot(&snapshot_dir, &files)?;
+        } else {
+            match fs::rename(&staging_dir, &snapshot_dir) {
+                Ok(()) => {}
+                Err(_) if snapshot_dir.exists() => verify_snapshot(&snapshot_dir, &files)?,
+                Err(error) => {
+                    return Err(format!(
+                        "error: cannot publish snapshot directory '{}' as '{}': {error}\n",
+                        staging_dir.display(),
+                        snapshot_dir.display()
+                    ));
+                }
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = remove_staging_dir(&staging_dir);
+        return Err(error);
     }
+    remove_staging_dir(&staging_dir)?;
     write_pointer(&major.join("latest"), &pointer)?;
 
     Ok(format!(
@@ -229,6 +312,26 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_names_are_unique_hidden_and_scoped_to_the_snapshot() {
+        let first = staging_name("unit-snapshot");
+        let second = staging_name("unit-snapshot");
+        assert_ne!(first, second);
+        for name in [first, second] {
+            assert!(name.starts_with(".tmp-"));
+            assert!(name.contains("unit-snapshot"));
+        }
+    }
+
+    #[test]
+    fn snapshot_ids_starting_with_a_dot_are_rejected() {
+        for id in [".", "..", ".hidden"] {
+            let error = validate_snapshot_id(id).expect_err("hidden snapshot id");
+            assert!(error.contains("must start with a letter, digit, '_' or '-'"));
+        }
+        assert!(validate_snapshot_id("visible.snapshot").is_ok());
+    }
 
     #[test]
     fn manifests_describe_the_exact_table_bytes() {
