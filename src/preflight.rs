@@ -800,6 +800,10 @@ mod tests {
         ("preflight.rs", include_str!("preflight.rs")),
         ("publish_check.rs", include_str!("publish_check.rs")),
         ("publish_layout.rs", include_str!("publish_layout.rs")),
+        (
+            "publish_upload_plan.rs",
+            include_str!("publish_upload_plan.rs"),
+        ),
         ("query.rs", include_str!("query.rs")),
         ("rebuild.rs", include_str!("rebuild.rs")),
         ("render.rs", include_str!("render.rs")),

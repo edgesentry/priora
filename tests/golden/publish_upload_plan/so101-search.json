@@ -1,0 +1,42 @@
+{
+  "format": "priora-upload-plan",
+  "key_prefix": "",
+  "frozen_majors": [],
+  "objects": [
+    {
+      "source": "v1/snapshots/so101-search/conflicts.parquet",
+      "key": "v1/snapshots/so101-search/conflicts.parquet",
+      "content_type": "application/vnd.apache.parquet",
+      "sha256": "fe9b7e35151c21df8ceb92891e6049520b4c1eb3365b5ad2b59b9fb6bbfd4cbe",
+      "bytes": 3966
+    },
+    {
+      "source": "v1/snapshots/so101-search/edges.parquet",
+      "key": "v1/snapshots/so101-search/edges.parquet",
+      "content_type": "application/vnd.apache.parquet",
+      "sha256": "ba2b4e8e685501c3d2dcdd66a400f4c13551074b388283abb8fe4eb7534cd1fc",
+      "bytes": 2289
+    },
+    {
+      "source": "v1/snapshots/so101-search/manifest.json",
+      "key": "v1/snapshots/so101-search/manifest.json",
+      "content_type": "application/json",
+      "sha256": "3d1e20b4c6ecd01735d3215b8b44892b19154773aedce01b33bef7307ea52bcb",
+      "bytes": 642
+    },
+    {
+      "source": "v1/snapshots/so101-search/nodes.parquet",
+      "key": "v1/snapshots/so101-search/nodes.parquet",
+      "content_type": "application/vnd.apache.parquet",
+      "sha256": "07afe83db1b703db7f4db3418a7457fc0edcc29bdbf86d5bbcef362a8c2119fb",
+      "bytes": 8857
+    },
+    {
+      "source": "v1/latest/manifest.json",
+      "key": "v1/latest/manifest.json",
+      "content_type": "application/json",
+      "sha256": "93320a4d6b1122b5723e6d979cb6f270f36af2572a7db4da467d5a6b2c48f02b",
+      "bytes": 756
+    }
+  ]
+}

@@ -20,6 +20,7 @@ pub mod parquet;
 pub mod preflight;
 pub mod publish_check;
 pub mod publish_layout;
+pub mod publish_upload_plan;
 pub mod published;
 pub mod query;
 pub mod rebuild;

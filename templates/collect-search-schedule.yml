@@ -5,12 +5,20 @@
 # Scheduled refresh of the committed SO-101 public search bundle. The job runs
 # `priora collect-search live` within the unauthenticated limits recorded in
 # the repository (#43, #46), then uploads the bundle directory as an artifact.
+# Publication always emits a dry-run plan. Only an explicit manual upload request
+# with owner-supplied object-store secrets applies that plan.
 name: collect-search-schedule
 
 on:
   schedule:
   - cron: '0 6 * * 1'
   workflow_dispatch:
+    inputs:
+      upload:
+        description: Apply the upload plan to object storage (requires owner secrets)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,11 +27,99 @@ jobs:
   collect:
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@v4
-    - uses: dtolnay/rust-toolchain@stable
+    - name: Install released priora
+      env:
+        REQUESTED_VERSION: ${{ vars.PRIORA_VERSION }}
+      run: |
+        set -euo pipefail
+        RELEASE="${RUNNER_TEMP}/priora-release"
+        INSTALL="${RUNNER_TEMP}/priora-bin"
+        mkdir -p "${RELEASE}" "${INSTALL}"
+        if [[ -n "${REQUESTED_VERSION}" ]]; then
+          VERSION="${REQUESTED_VERSION#v}"
+          TAG="v${VERSION}"
+        else
+          TAG="$(curl --fail --silent --show-error --location \
+            https://api.github.com/repos/edgesentry/priora/releases/latest \
+            | python3 -c 'import json, sys; print(json.load(sys.stdin)["tag_name"])')"
+          VERSION="${TAG#v}"
+        fi
+        ARCHIVE="priora-${VERSION}-linux-x86_64.tar.gz"
+        URL="https://github.com/edgesentry/priora/releases/download/${TAG}/${ARCHIVE}"
+        curl --fail --silent --show-error --location "${URL}" -o "${RELEASE}/${ARCHIVE}"
+        if curl --fail --silent --show-error --location "${URL}.sha256" \
+          -o "${RELEASE}/${ARCHIVE}.sha256"; then
+          (cd "${RELEASE}" && sha256sum -c "${ARCHIVE}.sha256")
+        else
+          echo "No published checksum for ${ARCHIVE}; continuing without one."
+        fi
+        tar -xzf "${RELEASE}/${ARCHIVE}" -C "${RELEASE}"
+        install -m 0755 "${RELEASE}/priora" "${INSTALL}/priora"
+        echo "${INSTALL}" >> "${GITHUB_PATH}"
+        "${INSTALL}/priora" --version
     - name: Emit static bundle
-      run: cargo run -- collect-search live /tmp/so101-bundle so101-scheduled
+      env:
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        : "${RUN_ID:?workflow run id is required}"
+        : "${RUN_ATTEMPT:?workflow run attempt is required}"
+        # Unique per run, valid as a snapshot id: so101-YYYYMMDD-<run>-<attempt>
+        SNAPSHOT_ID="so101-$(date -u +%Y%m%d)-${RUN_ID}-${RUN_ATTEMPT}"
+        priora collect-search live /tmp/so101-bundle "${SNAPSHOT_ID}"
+    - name: Publish snapshot tree
+      run: priora publish-layout /tmp/so101-bundle /tmp/so101-published
+    - name: Print dry-run upload plan
+      env:
+        KEY_PREFIX: ${{ vars.OBJECT_STORE_PREFIX }}
+      run: |
+        set -euo pipefail
+        ARGS=(publish-upload-plan /tmp/so101-published)
+        if [[ -n "${KEY_PREFIX}" ]]; then
+          ARGS+=(--key-prefix "${KEY_PREFIX}")
+        fi
+        priora "${ARGS[@]}" > /tmp/so101-upload-plan.json
+        cat /tmp/so101-upload-plan.json
     - uses: actions/upload-artifact@v4
       with:
         name: so101-static-bundle
         path: /tmp/so101-bundle
+    - uses: actions/upload-artifact@v4
+      with:
+        name: so101-upload-plan
+        path: /tmp/so101-upload-plan.json
+    - name: Apply upload plan in plan order
+      if: ${{ github.event_name == 'workflow_dispatch' && inputs.upload }}
+      env:
+        AWS_ACCESS_KEY_ID: ${{ secrets.OBJECT_STORE_ACCESS_KEY_ID }}
+        AWS_SECRET_ACCESS_KEY: ${{ secrets.OBJECT_STORE_SECRET_ACCESS_KEY }}
+        AWS_DEFAULT_REGION: ${{ vars.OBJECT_STORE_REGION || 'auto' }}
+        STORE_ENDPOINT: ${{ secrets.OBJECT_STORE_ENDPOINT }}
+        STORE_BUCKET: ${{ secrets.OBJECT_STORE_BUCKET }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import subprocess
+
+        for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "STORE_ENDPOINT", "STORE_BUCKET"):
+            if not os.environ.get(name):
+                raise SystemExit(f"error: required upload secret or setting {name} is missing or empty")
+        with open("/tmp/so101-upload-plan.json", encoding="utf-8") as stream:
+            plan = json.load(stream)
+        if plan.get("format") != "priora-upload-plan":
+            raise SystemExit("error: unexpected upload plan format")
+        for item in plan["objects"]:
+            subprocess.run(
+                [
+                    "aws", "s3", "cp",
+                    os.path.join("/tmp/so101-published", item["source"]),
+                    f"s3://{os.environ['STORE_BUCKET']}/{item['key']}",
+                    "--endpoint-url", os.environ["STORE_ENDPOINT"],
+                    "--content-type", item["content_type"],
+                    "--only-show-errors",
+                ],
+                check=True,
+            )
+        PY
