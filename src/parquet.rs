@@ -415,6 +415,27 @@ pub fn table_with_production_columns_named(
     Ok(Table { columns })
 }
 
+// Caller-chosen column order, including empty tables. Production writers
+// go through table_with_production_columns_named; this keeps the given
+// names and order so a fixture can represent an invalid sidecar schema.
+pub fn table_with_named_columns(names: &[&str], rows: &[TableRow]) -> Table {
+    let columns = names
+        .iter()
+        .map(|name| {
+            let values = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .find(|(column, _)| column == name)
+                        .and_then(|(_, value)| value.clone())
+                })
+                .collect();
+            ((*name).to_owned(), values)
+        })
+        .collect();
+    Table { columns }
+}
+
 fn production_table_kind(file_name: &str) -> Option<&'static str> {
     let name = std::path::Path::new(file_name)
         .file_name()
@@ -608,17 +629,32 @@ impl Drop for TempFileGuard {
     }
 }
 
-// Read one fetched Parquet table from bytes via a private temp file cleaned up on Drop.
-pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRow>, String> {
+fn stage_parquet_bytes(bytes: &[u8], source: &str) -> Result<(PathBuf, TempFileGuard), String> {
     let seq = TEMP_PARQUET_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
         "priora-parquet-{}-{seq}.parquet",
         std::process::id()
     ));
-    let _guard = TempFileGuard(path.clone());
     fs::write(&path, bytes)
         .map_err(|error| format!("error: cannot stage parquet '{source}': {error}"))?;
+    Ok((path.clone(), TempFileGuard(path)))
+}
+
+// Read one fetched Parquet table from bytes via a private temp file cleaned up on Drop.
+pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRow>, String> {
+    let (path, _guard) = stage_parquet_bytes(bytes, source)?;
     let file = fs::File::open(&path)
         .map_err(|error| format!("error: cannot read staged parquet '{source}': {error}"))?;
     read_table_file(file, source)
+}
+
+// Column names in file schema order, including tables that have no rows.
+pub(crate) fn read_table_column_names_bytes(
+    bytes: &[u8],
+    source: &str,
+) -> Result<Vec<String>, String> {
+    let (path, _guard) = stage_parquet_bytes(bytes, source)?;
+    read_table_column_names(path.to_str().ok_or_else(|| {
+        format!("error: cannot read staged parquet '{source}': path is not UTF-8")
+    })?)
 }

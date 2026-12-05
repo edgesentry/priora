@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use crate::parquet::{
-    read_table, read_table_bytes, read_table_column_names, table_with_production_columns_named,
-    write_table, TableRow,
+    read_table, read_table_bytes, read_table_column_names, read_table_column_names_bytes,
+    table_with_production_columns_named, write_table, TableRow,
 };
 use crate::search::{asset_admission, Admission};
 
@@ -205,6 +205,9 @@ pub(crate) fn read_skipped_bytes(
     bytes: &[u8],
     source: &str,
 ) -> Result<Vec<SkippedCandidate>, String> {
+    // Zero-row files have no row cells to infer columns from, so the
+    // schema is checked from the Parquet metadata before reading rows.
+    check_columns(source, &read_table_column_names_bytes(bytes, source)?)?;
     parse_rows(&read_table_bytes(bytes, source)?, source)
 }
 
