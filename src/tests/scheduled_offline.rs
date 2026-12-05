@@ -282,6 +282,41 @@ fn one_rate_limit_sleeps_exactly_retry_after_then_succeeds() {
 }
 
 #[test]
+fn zero_or_past_rate_limit_waits_still_sleep_at_least_one_second() {
+    // A retry-after of 0 and a reset already in the past must not turn the
+    // retries into a tight loop.
+    let attempts = Rc::new(RefCell::new(0usize));
+    let hook_attempts = Rc::clone(&attempts);
+    let _response = install_scheduled_response_hook(move |_, _| {
+        *hook_attempts.borrow_mut() += 1;
+        let mut limited = response(
+            if *hook_attempts.borrow() == 1 {
+                429
+            } else {
+                403
+            },
+            "limited",
+        );
+        limited.headers = if *hook_attempts.borrow() == 1 {
+            vec![("retry-after".to_owned(), "0".to_owned())]
+        } else {
+            vec![
+                ("x-ratelimit-remaining".to_owned(), "0".to_owned()),
+                ("x-ratelimit-reset".to_owned(), "1".to_owned()),
+            ]
+        };
+        Ok(limited)
+    });
+    let time = fake_time();
+    let _context = install_scheduled_context(fake_context("rate-token", 10, &time));
+    let error = fetch_text("https://huggingface.co/api/datasets/zero-wait")
+        .expect_err("three limited attempts must fail");
+    assert!(error.contains("3 attempts"), "{error}");
+    assert_eq!(*attempts.borrow(), 3);
+    assert_eq!(time.borrow().sleeps, [1, 1]);
+}
+
+#[test]
 fn three_rate_limits_fail_after_two_nonzero_sleeps_and_three_attempts() {
     let attempts = Rc::new(RefCell::new(0usize));
     let hook_attempts = Rc::clone(&attempts);
