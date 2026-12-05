@@ -481,7 +481,12 @@ fn query_wrong_argument_count_exits_two() {
         "needs a Parquet directory and an intent",
     );
     failure(
-        &priora(&["query", fixture_dir("live").as_str()]),
+        &priora(&[
+            "query",
+            fixture_dir("live").as_str(),
+            "intent.json",
+            "extra",
+        ]),
         "needs a Parquet directory and an intent",
     );
 }

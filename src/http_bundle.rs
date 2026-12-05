@@ -1,7 +1,7 @@
 use std::process::Command;
 
 use crate::bundle::{load_bundle, load_bundle_with, Bundle};
-use crate::compare::compare_loaded_bundles;
+use crate::compare::{compare_loaded_bundles, CompareFormat};
 use crate::parquet::read_table_bytes;
 
 const MAX_STATIC_FILE_BYTES: usize = 5_000_000;
@@ -80,7 +80,7 @@ fn extract_host<'a>(authority: &'a str, url: &str) -> Result<&'a str, String> {
     Ok(host)
 }
 
-fn validate_static_bundle_url(url: &str) -> Result<String, String> {
+pub(crate) fn validate_static_bundle_url(url: &str) -> Result<String, String> {
     if url
         .bytes()
         .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
@@ -134,7 +134,7 @@ fn validate_static_bundle_url(url: &str) -> Result<String, String> {
     Ok(format!("{lower_scheme}://{authority}{trimmed_path}"))
 }
 
-fn fetch_static_bytes(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch_static_bytes(url: &str) -> Result<Vec<u8>, String> {
     let output = Command::new("curl")
         .arg("-sS")
         .arg("--proto")
@@ -213,10 +213,14 @@ fn load_bundle_source(source: &str) -> Result<Bundle, String> {
     load_bundle(source)
 }
 
-pub(crate) fn compare_bundle_sources(old_source: &str, new_source: &str) -> Result<String, String> {
+pub(crate) fn compare_bundle_sources(
+    old_source: &str,
+    new_source: &str,
+    format: CompareFormat,
+) -> Result<String, String> {
     let old = load_bundle_source(old_source)?;
     let new = load_bundle_source(new_source)?;
-    compare_loaded_bundles(&old, &new)
+    compare_loaded_bundles(&old, &new, format)
 }
 
 #[cfg(test)]

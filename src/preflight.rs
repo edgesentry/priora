@@ -775,7 +775,7 @@ mod tests {
         assert_eq!(again, expected);
     }
 
-    /// Every production `src/**/*.rs` module linked into the binary except live fetch.
+    /// Every production `src/**/*.rs` module linked into the binary except network fetch.
     const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         ("ask.rs", include_str!("ask.rs")),
         ("ask_search.rs", include_str!("ask_search.rs")),
@@ -784,6 +784,7 @@ mod tests {
         ("collect_search.rs", include_str!("collect_search.rs")),
         ("compare.rs", include_str!("compare.rs")),
         ("conflict.rs", include_str!("conflict.rs")),
+        ("diff_summary.rs", include_str!("diff_summary.rs")),
         ("embedded.rs", include_str!("embedded.rs")),
         ("evaluations.rs", include_str!("evaluations.rs")),
         (
@@ -1398,7 +1399,13 @@ mod tests {
             .iter()
             .map(|(name, _)| *name)
             .collect();
-        let excluded = ["live.rs", "http_bundle.rs", "tests.rs", "helper_tests.rs"];
+        let excluded = [
+            "live.rs",
+            "http_bundle.rs",
+            "published.rs",
+            "tests.rs",
+            "helper_tests.rs",
+        ];
         for relative in production_src_rs_files() {
             if excluded.contains(&relative.as_str()) {
                 continue;
