@@ -1,0 +1,367 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use priora::sha256::hex_digest;
+use serde_json::Value;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "priora-publish-layout-{}-{tag}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir(&path).expect("temporary directory");
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn fixture(name: &str) -> PathBuf {
+    root().join("fixtures").join(name)
+}
+
+fn priora(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_priora"))
+        .args(args)
+        .output()
+        .expect("run priora")
+}
+
+fn success(output: Output) -> String {
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty(), "successful command wrote stderr");
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn failure(output: &Output, needle: &str) {
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty(), "failed command wrote stdout");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains(needle), "missing {needle:?}:\n{stderr}");
+}
+
+fn publish(bundle: &Path, out: &Path) -> Output {
+    priora(&[
+        "publish-layout",
+        bundle.to_str().expect("UTF-8 bundle path"),
+        out.to_str().expect("UTF-8 output path"),
+    ])
+}
+
+fn tree(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, files: &mut BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).expect("read tree") {
+            let path = entry.expect("tree entry").path();
+            if path.is_dir() {
+                walk(base, &path, files);
+            } else {
+                let name = path
+                    .strip_prefix(base)
+                    .expect("tree prefix")
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                files.insert(name, fs::read(&path).expect("tree file"));
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, dir, &mut files);
+    files
+}
+
+fn copy_bundle(source: &Path, destination: &Path) {
+    fs::create_dir(destination).expect("bundle copy directory");
+    for entry in fs::read_dir(source).expect("bundle source") {
+        let entry = entry.expect("bundle source entry");
+        fs::copy(entry.path(), destination.join(entry.file_name())).expect("bundle file copy");
+    }
+}
+
+fn json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).expect("JSON file")).expect("parse JSON")
+}
+
+fn write_json(path: &Path, value: &Value) {
+    let mut bytes = serde_json::to_vec_pretty(value).expect("serialize JSON");
+    bytes.push(b'\n');
+    fs::write(path, bytes).expect("write JSON");
+}
+
+#[test]
+fn golden_tree_checksums_pointer_and_committed_compatibility() {
+    let temp = TempDir::new("golden");
+    let bundle = fixture("bundles/so101-search");
+    let out = temp.0.join("out");
+    assert_eq!(
+        success(publish(&bundle, &out)),
+        format!(
+            "Published so101-search: v1/latest -> v1/snapshots/so101-search (4 files) -> {}\n",
+            out.display()
+        )
+    );
+    let files = tree(&out);
+    assert_eq!(
+        files.keys().map(String::as_str).collect::<Vec<_>>(),
+        [
+            "v1/latest/manifest.json",
+            "v1/snapshots/so101-search/conflicts.parquet",
+            "v1/snapshots/so101-search/edges.parquet",
+            "v1/snapshots/so101-search/manifest.json",
+            "v1/snapshots/so101-search/nodes.parquet",
+        ]
+    );
+    let snapshot_dir = out.join("v1/snapshots/so101-search");
+    let pointer_path = out.join("v1/latest/manifest.json");
+    let snapshot_path = snapshot_dir.join("manifest.json");
+    assert_eq!(
+        fs::read_to_string(&pointer_path).expect("pointer"),
+        include_str!("golden/publish_layout/v1/latest/manifest.json")
+    );
+    assert_eq!(
+        fs::read_to_string(&snapshot_path).expect("snapshot manifest"),
+        include_str!("golden/publish_layout/v1/snapshots/so101-search/manifest.json")
+    );
+    for name in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        assert_eq!(
+            fs::read(snapshot_dir.join(name)).expect("published table"),
+            fs::read(bundle.join(name)).expect("fixture table"),
+            "{name} was not copied byte-for-byte"
+        );
+    }
+
+    let pointer = json(&pointer_path);
+    let snapshot = json(&snapshot_path);
+    let compatibility = json(&root().join("ontology/snapshot-compat.json"));
+    let minimum = compatibility["min_priora_version"]
+        .as_str()
+        .expect("committed minimum version");
+    let parts = minimum.split('.').collect::<Vec<_>>();
+    assert_eq!(parts.len(), 3);
+    assert!(parts
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())));
+    let schema = format!(
+        "schema-sha256:{}",
+        hex_digest(&fs::read(root().join("schema.json")).expect("schema.json"))
+    );
+    for doc in [&pointer, &snapshot] {
+        for field in [
+            "format",
+            "data_format_major",
+            "snapshot_id",
+            "schema_version",
+            "min_priora_version",
+        ] {
+            assert!(
+                doc.get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty()),
+                "missing non-empty {field}"
+            );
+        }
+        assert_eq!(doc["schema_version"].as_str(), Some(schema.as_str()));
+        assert_eq!(doc["min_priora_version"].as_str(), Some(minimum));
+        let entries = doc["files"].as_object().expect("files object");
+        assert!(!entries.is_empty());
+        for (name, entry) in entries {
+            let expected = hex_digest(&fs::read(snapshot_dir.join(name)).expect("named file"));
+            assert_eq!(entry["sha256"].as_str(), Some(expected.as_str()), "{name}");
+        }
+    }
+    assert_eq!(
+        pointer["files"].as_object().map(|files| files.len()),
+        Some(4)
+    );
+    let snapshot_files = snapshot["files"].as_object().expect("snapshot files");
+    assert_eq!(snapshot_files.len(), 3);
+    assert!(snapshot_files
+        .values()
+        .all(|entry| entry["rows"].as_u64().is_some()));
+    let relative = pointer["snapshot_path"].as_str().expect("snapshot_path");
+    assert_eq!(relative, "snapshots/so101-search");
+    let resolved = out.join("v1").join(relative);
+    assert!(resolved.starts_with(out.join("v1")) && resolved.is_dir());
+    assert_eq!(resolved, snapshot_dir);
+    assert_eq!(
+        pointer["files"]["manifest.json"]["sha256"].as_str(),
+        Some(
+            hex_digest(&fs::read(resolved.join("manifest.json")).expect("resolved manifest"))
+                .as_str()
+        )
+    );
+}
+
+#[test]
+fn another_data_format_major_is_untouched() {
+    let temp = TempDir::new("other-major");
+    let out = temp.0.join("out");
+    let sentinel = out.join("v2/future/sentinel.bin");
+    fs::create_dir_all(sentinel.parent().expect("sentinel parent")).expect("v2 directory");
+    fs::write(&sentinel, b"future major\0bytes").expect("v2 sentinel");
+    let before = tree(&out.join("v2"));
+    success(publish(&fixture("bundles/so101-search"), &out));
+    assert_eq!(tree(&out.join("v2")), before);
+}
+
+#[test]
+fn a_new_snapshot_moves_the_pointer_without_touching_the_previous_snapshot() {
+    let temp = TempDir::new("second-snapshot");
+    let out = temp.0.join("out");
+    success(publish(&fixture("bundles/so101-search"), &out));
+    let first = out.join("v1/snapshots/so101-search");
+    let first_bytes = tree(&first);
+    let old_pointer = fs::read(out.join("v1/latest/manifest.json")).expect("old pointer");
+    success(publish(&fixture("bundles/so101-search-e1"), &out));
+    assert_eq!(tree(&first), first_bytes);
+    assert!(out
+        .join("v1/snapshots/so101-search-e1/manifest.json")
+        .is_file());
+    let pointer_path = out.join("v1/latest/manifest.json");
+    assert_ne!(fs::read(&pointer_path).expect("new pointer"), old_pointer);
+    let pointer = json(&pointer_path);
+    assert_eq!(pointer["snapshot_id"].as_str(), Some("so101-search-e1"));
+    assert_eq!(
+        pointer["snapshot_path"].as_str(),
+        Some("snapshots/so101-search-e1")
+    );
+}
+
+#[test]
+fn republishing_is_idempotent_but_changed_table_bytes_are_rejected() {
+    let temp = TempDir::new("immutable");
+    let out = temp.0.join("out");
+    let bundle = fixture("bundles/so101-search");
+    success(publish(&bundle, &out));
+    let first = out.join("v1/snapshots/so101-search");
+    let first_bytes = tree(&first);
+    success(publish(&bundle, &out));
+    assert_eq!(tree(&first), first_bytes);
+    let before_conflict = tree(&out);
+
+    let changed = temp.0.join("changed");
+    copy_bundle(&fixture("bundles/so101-search-e1"), &changed);
+    let manifest_path = changed.join("manifest.json");
+    let mut manifest = json(&manifest_path);
+    manifest["snapshot_id"] = Value::String("so101-search".to_owned());
+    write_json(&manifest_path, &manifest);
+    failure(&publish(&changed, &out), "nodes.parquet");
+    assert_eq!(tree(&out), before_conflict);
+}
+
+#[test]
+fn an_invalid_bundle_exits_two_and_writes_nothing() {
+    let temp = TempDir::new("invalid");
+    let bundle = temp.0.join("bundle");
+    copy_bundle(&fixture("bundles/so101-search"), &bundle);
+    let manifest_path = bundle.join("manifest.json");
+    let mut manifest = json(&manifest_path);
+    let rows = manifest["tables"]["nodes.parquet"]["rows"]
+        .as_u64()
+        .expect("node row count");
+    manifest["tables"]["nodes.parquet"]["rows"] = Value::from(rows + 1);
+    write_json(&manifest_path, &manifest);
+    let out = temp.0.join("out");
+    failure(&publish(&bundle, &out), "row count mismatch");
+    assert!(!out.exists(), "invalid input created output");
+}
+
+#[test]
+fn every_recorded_bundle_publishes_and_remains_loadable_without_modification() {
+    let temp = TempDir::new("all-fixtures");
+    let bundles = fixture("bundles");
+    let before = tree(&bundles);
+    let intent = root().join("intents/query_help_all_datasets.json");
+    let overlay = fixture("overlays/so101-mjcf-pin.json");
+    let mut count = 0;
+    for entry in fs::read_dir(&bundles).expect("bundle fixtures") {
+        let bundle = entry.expect("bundle fixture").path();
+        if !bundle.join("manifest.json").is_file() {
+            continue;
+        }
+        count += 1;
+        let name = bundle.file_name().expect("bundle name").to_string_lossy();
+        let out = temp.0.join("published").join(name.as_ref());
+        success(publish(&bundle, &out));
+        let path = bundle.to_str().expect("UTF-8 fixture path");
+        success(priora(&[
+            "query",
+            path,
+            intent.to_str().expect("UTF-8 intent path"),
+        ]));
+        success(priora(&["compare", path, path]));
+        let preflight = priora(&[
+            "preflight",
+            path,
+            overlay.to_str().expect("UTF-8 overlay path"),
+        ]);
+        if preflight.status.success() {
+            success(preflight);
+        } else {
+            // Some specialised fixtures do not contain this overlay's asset; that refusal is
+            // reached only after their bundle has loaded and validated successfully.
+            failure(&preflight, "overlay pin asset");
+        }
+    }
+    assert!(count > 1, "no recorded bundles were exercised");
+    assert_eq!(tree(&bundles), before);
+}
+
+#[test]
+fn publish_implementation_has_no_network_or_subprocess_escape() {
+    for name in ["publish_layout.rs", "sha256.rs"] {
+        let source = fs::read_to_string(root().join("src").join(name)).expect("module source");
+        let production = source.split("#[cfg(test)]").next().expect("production");
+        let production = production
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+            .collect::<String>();
+        for forbidden in ["std::net", "TcpStream", "Command::new", "http", "curl"] {
+            assert!(
+                !production.contains(forbidden),
+                "{name} contains forbidden token {forbidden:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn publish_layout_arity_errors_and_help_document_the_contract() {
+    for args in [
+        vec!["publish-layout"],
+        vec!["publish-layout", "one"],
+        vec!["publish-layout", "one", "two", "three"],
+    ] {
+        let output = priora(&args);
+        failure(&output, "Usage: priora");
+        assert!(String::from_utf8_lossy(&output.stderr)
+            .contains("publish-layout <BUNDLE_DIR> <OUT_DIR>"));
+    }
+    let help = success(priora(&["publish-layout", "--help"]));
+    for required in [
+        "v1/latest/manifest.json",
+        "schema_version",
+        "min_priora_version",
+        "immutable",
+    ] {
+        assert!(help.contains(required), "help is missing {required:?}");
+    }
+}

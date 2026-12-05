@@ -797,11 +797,13 @@ mod tests {
         ("main.rs", include_str!("main.rs")),
         ("parquet.rs", include_str!("parquet.rs")),
         ("preflight.rs", include_str!("preflight.rs")),
+        ("publish_layout.rs", include_str!("publish_layout.rs")),
         ("query.rs", include_str!("query.rs")),
         ("rebuild.rs", include_str!("rebuild.rs")),
         ("render.rs", include_str!("render.rs")),
         ("schema.rs", include_str!("schema.rs")),
         ("search.rs", include_str!("search.rs")),
+        ("sha256.rs", include_str!("sha256.rs")),
         ("traverse.rs", include_str!("traverse.rs")),
     ];
 
