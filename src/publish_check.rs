@@ -15,6 +15,7 @@ fn row_id(table: &str, row: &TableRow) -> String {
     match table {
         "nodes.parquet" | SKIPPED_FILE => id("id").to_owned(),
         "conflicts.parquet" => id("conflict_id").to_owned(),
+        "search-index.parquet" => id("id").to_owned(),
         "edges.parquet" => format!("{} -[{}]-> {}", id("from"), id("relation"), id("to")),
         _ => "<unknown>".to_owned(),
     }
@@ -65,6 +66,24 @@ fn check_table(
             }
         }
     }
+}
+
+pub(crate) fn search_index_violations(rows: &[TableRow]) -> Vec<String> {
+    let allowlist: Value = serde_json::from_str(PUBLISH_ALLOWLIST_JSON)
+        .expect("embedded publish allow-list must be valid JSON");
+    let default_max_len = allowlist["default_max_len"]
+        .as_u64()
+        .and_then(|limit| usize::try_from(limit).ok())
+        .expect("embedded publish allow-list default_max_len");
+    let mut violations = Vec::new();
+    check_table(
+        "search-index.parquet",
+        rows,
+        &allowlist["tables"]["search-index.parquet"],
+        default_max_len,
+        &mut violations,
+    );
+    violations
 }
 
 pub(crate) fn publish_violations(
@@ -170,6 +189,35 @@ mod tests {
             publish_violations(&[], &[], &[conflict], &[]),
             ["conflicts.parquet: row 'conflict:test' column 'claim_value' has 257 characters, limit is 256"]
         );
+    }
+
+    #[test]
+    fn search_index_allowlist_rejects_unknown_and_overlength_columns() {
+        let mut index = row(&[
+            ("id", Some("dataset:test")),
+            ("kind", Some("Dataset")),
+            ("label", Some("dataset")),
+            ("license", None),
+            ("source_url", Some("https://example.com/dataset")),
+            ("search_section", Some("unlinked")),
+            ("search_rank", Some("000000")),
+            ("link_relation", None),
+            ("derived_from", None),
+            ("asserting_source", None),
+            (
+                "unresolved_conflicts",
+                Some("[[\"conflict:test\",\"subject\"]]"),
+            ),
+        ]);
+        assert!(search_index_violations(&[index.clone()]).is_empty());
+        index[10].1 = Some("x".repeat(2049));
+        assert_eq!(
+            search_index_violations(&[index.clone()]),
+            ["search-index.parquet: row 'dataset:test' column 'unresolved_conflicts' has 2049 characters, limit is 2048"]
+        );
+        index[10].1 = None;
+        index.push(("unexpected".to_owned(), Some("x".to_owned())));
+        assert!(search_index_violations(&[index])[0].contains("not on the publish allow-list"));
     }
 
     #[test]

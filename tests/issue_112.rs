@@ -444,7 +444,7 @@ fn publish_layout_and_upload_plan_carry_skipped_and_absent_goldens_stay_identica
     write_skipped_table(path(&bundle), &skips).expect("bundle sidecar");
     let skipped_bytes = fs::read(bundle.join(SKIPPED_FILE)).expect("bundle sidecar bytes");
     let tree = temp.0.join("tree");
-    assert!(success(publish(&bundle, &tree)).contains("(5 files)"));
+    assert!(success(publish(&bundle, &tree)).contains("(6 files)"));
     let snapshot_dir = tree.join("v1/snapshots/so101-search");
     assert_eq!(
         fs::read(snapshot_dir.join(SKIPPED_FILE)).expect("published sidecar"),
@@ -462,7 +462,7 @@ fn publish_layout_and_upload_plan_carry_skipped_and_absent_goldens_stay_identica
     let plan_output = success(priora(&["publish-upload-plan", path(&tree)]));
     let plan: Value = serde_json::from_str(&plan_output).expect("upload plan JSON");
     let objects = plan["objects"].as_array().expect("plan objects");
-    assert_eq!(objects.len(), 6);
+    assert_eq!(objects.len(), 7);
     let object = objects
         .iter()
         .find(|object| {

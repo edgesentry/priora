@@ -126,7 +126,7 @@ fn golden_tree_checksums_pointer_and_committed_compatibility() {
     assert_eq!(
         success(publish(&bundle, &out)),
         format!(
-            "Published so101-search: v1/latest -> v1/snapshots/so101-search (4 files) -> {}\n",
+            "Published so101-search: v1/latest -> v1/snapshots/so101-search (5 files) -> {}\n",
             out.display()
         )
     );
@@ -139,6 +139,7 @@ fn golden_tree_checksums_pointer_and_committed_compatibility() {
             "v1/snapshots/so101-search/edges.parquet",
             "v1/snapshots/so101-search/manifest.json",
             "v1/snapshots/so101-search/nodes.parquet",
+            "v1/snapshots/so101-search/search-index.parquet",
         ]
     );
     let snapshot_dir = out.join("v1/snapshots/so101-search");
@@ -201,13 +202,26 @@ fn golden_tree_checksums_pointer_and_committed_compatibility() {
     }
     assert_eq!(
         pointer["files"].as_object().map(|files| files.len()),
-        Some(4)
+        Some(5)
     );
     let snapshot_files = snapshot["files"].as_object().expect("snapshot files");
-    assert_eq!(snapshot_files.len(), 3);
+    assert_eq!(snapshot_files.len(), 4);
     assert!(snapshot_files
         .values()
         .all(|entry| entry["rows"].as_u64().is_some()));
+    assert_eq!(snapshot_files["nodes.parquet"]["rows"], 13);
+    let index_entry = &snapshot_files["search-index.parquet"];
+    assert_eq!(index_entry["rows"], snapshot_files["nodes.parquet"]["rows"]);
+    assert_eq!(index_entry["format"], "priora-search-index");
+    assert_eq!(index_entry["index_format_version"], "1");
+    assert_eq!(
+        pointer["files"]["search-index.parquet"]["format"],
+        "priora-search-index"
+    );
+    assert_eq!(
+        pointer["files"]["search-index.parquet"]["index_format_version"],
+        "1"
+    );
     let relative = pointer["snapshot_path"].as_str().expect("snapshot_path");
     assert_eq!(relative, "snapshots/so101-search");
     let resolved = out.join("v1").join(relative);
@@ -241,7 +255,7 @@ fn snappy_compressed_conflicts_are_read_and_published() {
     assert_eq!(
         success(publish(&bundle, &out)),
         format!(
-            "Published so101-search-snappy: v1/latest -> v1/snapshots/so101-search-snappy (4 files) -> {}\n",
+            "Published so101-search-snappy: v1/latest -> v1/snapshots/so101-search-snappy (5 files) -> {}\n",
             out.display()
         )
     );
@@ -403,6 +417,7 @@ fn stale_staging_and_pointer_files_do_not_block_publishing() {
             "edges.parquet",
             "manifest.json",
             "nodes.parquet",
+            "search-index.parquet",
         ]
     );
     assert_eq!(
@@ -502,6 +517,7 @@ fn concurrent_publishers_are_idempotent_and_leave_no_staging_files() {
                 "v1/snapshots/so101-search/edges.parquet",
                 "v1/snapshots/so101-search/manifest.json",
                 "v1/snapshots/so101-search/nodes.parquet",
+                "v1/snapshots/so101-search/search-index.parquet",
             ]
         );
         let snapshot_dir = out.join("v1/snapshots/so101-search");

@@ -292,6 +292,14 @@ fn fresh_cache_matches_local_and_offline_reuses_it_without_requests() {
     let expected = local_rows();
     assert_eq!(success(query(&server.url(), &cache, false)), expected);
     assert_eq!(server.requests().len(), 5);
+    assert!(server
+        .requests()
+        .iter()
+        .all(|path| path.starts_with("/v1/")));
+    assert!(!server
+        .requests()
+        .iter()
+        .any(|path| path.ends_with("/search-index.parquet")));
     server.clear_requests();
     assert_eq!(success(query(&server.url(), &cache, true)), expected);
     assert!(server.requests().is_empty());

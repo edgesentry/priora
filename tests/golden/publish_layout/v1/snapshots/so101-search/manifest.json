@@ -16,6 +16,12 @@
     "conflicts.parquet": {
       "sha256": "fe9b7e35151c21df8ceb92891e6049520b4c1eb3365b5ad2b59b9fb6bbfd4cbe",
       "rows": 2
+    },
+    "search-index.parquet": {
+      "sha256": "9f4ae528234f5d2c631745d2a8af1eb8d0a37b579b195f3429b9d189ec7a2dae",
+      "rows": 13,
+      "format": "priora-search-index",
+      "index_format_version": "1"
     }
   }
 }

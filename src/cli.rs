@@ -11,7 +11,7 @@ use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
 use crate::publish_layout::publish_layout;
 use crate::publish_upload_plan::publish_upload_plan;
-use crate::published::{published_snapshot_dir, PublishedOptions};
+use crate::published::{ask_search_published, published_snapshot_dir, PublishedOptions};
 use crate::query::{explain_parquet_dir, query_parquet_dir};
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
@@ -87,13 +87,17 @@ is length-bounded in characters: only ids, relationships, source URLs and short 
 published, never upstream document bodies. The three required Parquet tables and optional \
 skipped.parquet are copied byte-for-byte to v1/snapshots/<snapshot_id>/ beside manifest.json. \
 When present, skipped.parquet is allow-listed and included in both manifests; `ask-search` then \
-appends a `Skipped during collection` section of ids and fixed reason codes. The snapshot manifest has format \
+appends a `Skipped during collection` section of ids and fixed reason codes. A deterministic \
+priora-search-index version 1 table is built beside them as search-index.parquet. The snapshot \
+manifest has format \
 priora-snapshot and records data_format_major, snapshot_id, schema_version, \
-min_priora_version, and each table's row count and sha256.
+min_priora_version, and each file's row count and sha256; the index entry also carries its format \
+and index_format_version.
 
 v1/latest/manifest.json is a priora-snapshot-pointer manifest with the same compatibility \
 fields, a relative snapshot_path (snapshots/<snapshot_id>), and sha256 values for the snapshot \
-manifest and all published tables, including skipped.parquet when present. It is replaced by a temporary-file rename after the snapshot is \
+manifest and all published tables, including skipped.parquet when present, and the index (whose \
+format and version it also lists). It is replaced by a temporary-file rename after the snapshot is \
 complete and verified. Remote base URLs are intentionally not recorded.
 
 Snapshots are staged under a hidden `.tmp-` directory next to the final one and renamed into \
@@ -117,8 +121,9 @@ checksums, and byte lengths. Manifest checksums are verified when listed.
 Snapshot objects are sorted lexicographically by destination key and written first. All \
 v<N>/latest/manifest.json pointer objects follow, also sorted by key, so every latest pointer is \
 last. Expected snapshot objects are nodes.parquet, edges.parquet, conflicts.parquet, and \
-manifest.json, plus optional skipped.parquet when listed in the snapshot manifest. That sidecar \
-is what lets a cached `ask-search` append `Skipped during collection`. Hidden .tmp- staging directories are ignored.
+manifest.json, plus optional skipped.parquet when listed in the snapshot manifest and \
+search-index.parquet when present. The skipped sidecar is what lets a cached `ask-search` append \
+`Skipped during collection`. Hidden .tmp- staging directories are ignored.
 
 --key-prefix <PREFIX> prepends PREFIX/ to every destination key while source stays tree-relative. \
 Prefixes have no leading slash and no empty, '.' or '..' components. Without it, key equals source.
@@ -129,6 +134,26 @@ Flags may appear before or after TREE_DIR and may be combined.
 A tree with both v1/ and v2/ dual-writes both majors unless a major is frozen. This supports a \
 breaking-major transition without moving a frozen major's latest pointer. Invalid trees, flags, \
 checksums, and argument counts exit 2 without printing a plan.
+";
+
+pub(crate) const ASK_SEARCH_HELP: &str = "\
+priora ask-search — answer the widened search on local tables or a published snapshot
+
+Usage: priora ask-search <PARQUET_DIR>
+       priora ask-search [--offline] [--base-url URL] [--cache-dir DIR]
+
+The positional form reads only the local nodes.parquet, edges.parquet, and conflicts.parquet; a \
+stray search-index.parquet is ignored. With no positional, resolve and verify the latest published \
+snapshot exactly like published `query`. --base-url overrides PRIORA_SNAPSHOT_BASE_URL (the \
+compiled-in default is a placeholder), and --cache-dir overrides PRIORA_CACHE_DIR. --offline uses \
+only the verified cache. Published options cannot be combined with PARQUET_DIR.
+
+When the latest pointer lists a compatible search-index.parquet, fetch it if needed, verify its \
+sha256 and snapshot-manifest metadata, cache it atomically, and render the same answer without \
+loading the graph. A missing index uses the three tables silently; an unusable index prints one \
+notice and falls back to them. The index has one row per node, except a node appearing in multiple \
+answer entries has one row per entry (for example, a model derived from two linked datasets). An \
+optional skipped.parquet in the snapshot still appends the `Skipped during collection` section.
 ";
 
 pub(crate) const QUERY_HELP: &str = "\
@@ -208,6 +233,7 @@ Usage: priora [OPTIONS]
        priora ask-hardware-validations <BUNDLE_DIR>
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
+       priora ask-search [--offline] [--base-url URL] [--cache-dir DIR]
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora publish-layout <BUNDLE_DIR> <OUT_DIR>
        priora publish-upload-plan <TREE_DIR>
@@ -256,7 +282,8 @@ Commands:
                                         as Conflict nodes, answer the committed linked and
                                         unlinked-with-conflict intents, and print each link's
                                         asserting source, the unlinked-but-named-SO-101 rows,
-                                        and the unresolved conflicts
+                                        and the unresolved conflicts; with no positional, answer
+                                        from the verified published snapshot (see ask-search --help)
   bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
                                         Package recorded tables as a versioned static bundle
   publish-layout <BUNDLE_DIR> <OUT_DIR>  Publish an immutable v1 snapshot and latest pointer;
@@ -333,6 +360,7 @@ fn help_for(args: &[String]) -> String {
             Some("publish-layout") => return PUBLISH_LAYOUT_HELP.to_owned(),
             Some("publish-upload-plan") => return PUBLISH_UPLOAD_PLAN_HELP.to_owned(),
             Some("query") => return query_help_text(),
+            Some("ask-search") => return ASK_SEARCH_HELP.to_owned(),
             _ => {}
         }
     }
@@ -406,6 +434,72 @@ fn run_query(args: &[String]) -> Result<String, String> {
         _ => Err(format!(
             "error: 'query' needs a Parquet directory and an intent JSON file for a local query, or exactly one intent JSON file for a published query\n\n{}",
             query_help_text()
+        )),
+    }
+}
+
+fn run_ask_search(args: &[String]) -> Result<String, String> {
+    let mut offline = false;
+    let mut base_url = None;
+    let mut cache_dir = None;
+    let mut published_option = false;
+    let mut positionals = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--offline" => {
+                offline = true;
+                published_option = true;
+            }
+            "--base-url" | "--cache-dir" => {
+                let option = args[index].as_str();
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    format!("error: '{option}' needs a value\n\n{ASK_SEARCH_HELP}")
+                })?;
+                published_option = true;
+                if option == "--base-url" {
+                    base_url = Some(value.as_str());
+                } else {
+                    cache_dir = Some(value.as_str());
+                }
+            }
+            option if option.starts_with('-') => {
+                return Err(format!(
+                    "error: unexpected ask-search option '{option}'\n\n{ASK_SEARCH_HELP}"
+                ));
+            }
+            _ => positionals.push(args[index].as_str()),
+        }
+        index += 1;
+    }
+    match positionals.as_slice() {
+        [] => {
+            let result = ask_search_published(PublishedOptions {
+                offline,
+                base_url,
+                cache_dir,
+            });
+            if !published_option
+                && result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|error| error.contains("no published snapshot endpoint"))
+            {
+                Err(format!(
+                    "error: 'ask-search' needs exactly one argument: a Parquet directory\n\n{USAGE}"
+                ))
+            } else {
+                result
+            }
+        }
+        [_] if published_option => Err(
+            "error: --offline, --base-url and --cache-dir cannot be used with a positional Parquet directory; the one-positional ask-search is local-only\n"
+                .to_owned(),
+        ),
+        [dir] => ask_search_parquet_dir(dir),
+        _ => Err(format!(
+            "error: 'ask-search' needs exactly one argument for the local form, or no positional for a published search\n\n{ASK_SEARCH_HELP}"
         )),
     }
 }
@@ -562,14 +656,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             live_search_fetch_and_answer(&args[1])
         }
-        Some("ask-search") => {
-            if args.len() != 2 {
-                return Err(format!(
-                    "error: 'ask-search' needs exactly one argument: a Parquet directory\n\n{USAGE}"
-                ));
-            }
-            ask_search_parquet_dir(&args[1])
-        }
+        Some("ask-search") => run_ask_search(args),
         Some("bundle") => {
             if args.len() != 4 {
                 return Err(format!(

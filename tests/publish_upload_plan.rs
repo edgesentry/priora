@@ -112,7 +112,7 @@ fn golden_plan_has_exact_bytes_checksums_types_and_latest_last() {
     assert_eq!(document["key_prefix"], "");
     assert_eq!(document["frozen_majors"], serde_json::json!([]));
     let objects = objects(&document);
-    assert_eq!(objects.len(), 5);
+    assert_eq!(objects.len(), 6);
     for object in objects {
         let source = object["source"].as_str().expect("source");
         assert!(
@@ -139,6 +139,7 @@ fn golden_plan_has_exact_bytes_checksums_types_and_latest_last() {
         "edges.parquet",
         "conflicts.parquet",
         "manifest.json",
+        "search-index.parquet",
     ] {
         assert!(sources.contains(&format!("v1/snapshots/so101-search/{name}").as_str()));
     }
@@ -161,7 +162,7 @@ fn dual_write_puts_all_snapshots_before_both_latest_pointers() {
     let tree = dual_tree(&temp);
     let document = document(&success(plan(&tree)));
     let objects = objects(&document);
-    assert_eq!(objects.len(), 10);
+    assert_eq!(objects.len(), 12);
     let keys = objects
         .iter()
         .map(|object| object["key"].as_str().expect("key"))
@@ -171,7 +172,7 @@ fn dual_write_puts_all_snapshots_before_both_latest_pointers() {
             keys.iter()
                 .filter(|key| key.starts_with(&format!("{major}/snapshots/so101-search/")))
                 .count(),
-            4
+            5
         );
         assert!(keys.contains(&format!("{major}/latest/manifest.json").as_str()));
     }
@@ -197,7 +198,7 @@ fn freezing_old_major_writes_only_the_new_major() {
     let document = document(&output);
     assert_eq!(document["frozen_majors"], serde_json::json!(["1"]));
     let objects = objects(&document);
-    assert_eq!(objects.len(), 5);
+    assert_eq!(objects.len(), 6);
     assert!(objects
         .iter()
         .all(|object| { !object["key"].as_str().expect("key").starts_with("v1/") }));
@@ -209,7 +210,7 @@ fn freezing_old_major_writes_only_the_new_major() {
                 .expect("key")
                 .starts_with("v2/snapshots/so101-search/"))
             .count(),
-        4
+        5
     );
     assert_eq!(
         objects.last().expect("latest")["key"],
@@ -356,4 +357,67 @@ fn publish_implementation_has_no_network_or_subprocess_escape() {
             "publish_upload_plan.rs contains forbidden token {forbidden:?}"
         );
     }
+}
+
+const INDEX_FILE: &str = "search-index.parquet";
+
+fn snapshot_dir(tree: &Path) -> PathBuf {
+    tree.join("v1/snapshots/so101-search")
+}
+
+fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut document: Value =
+        serde_json::from_slice(&fs::read(path).expect("read JSON")).expect("parse JSON");
+    edit(&mut document);
+    let bytes = serde_json::to_vec_pretty(&document).expect("serialize JSON");
+    fs::write(path, &bytes).expect("write JSON");
+    bytes
+}
+
+#[test]
+fn a_listed_but_missing_search_index_is_refused() {
+    let temp = TempDir::new("index-missing");
+    let tree = publish(&temp);
+    fs::remove_file(snapshot_dir(&tree).join(INDEX_FILE)).expect("remove index");
+    failure(&plan(&tree), "list search-index.parquet in its manifest");
+}
+
+#[test]
+fn an_unlisted_search_index_is_refused_even_when_the_pointer_still_matches() {
+    let temp = TempDir::new("index-unlisted");
+    let tree = publish(&temp);
+    let manifest = snapshot_dir(&tree).join("manifest.json");
+    let bytes = edit_json(&manifest, |document| {
+        document["files"]
+            .as_object_mut()
+            .expect("files")
+            .remove(INDEX_FILE);
+    });
+    edit_json(&tree.join("v1/latest/manifest.json"), |document| {
+        let files = document["files"].as_object_mut().expect("files");
+        files.remove(INDEX_FILE);
+        files["manifest.json"]["sha256"] = Value::String(hex_digest(&bytes));
+    });
+    failure(&plan(&tree), "list search-index.parquet in its manifest");
+}
+
+#[test]
+fn a_search_index_with_a_wrong_checksum_is_refused_and_a_listed_one_is_planned() {
+    let temp = TempDir::new("index-checksum");
+    let tree = publish(&temp);
+    let planned = document(&success(plan(&tree)));
+    let entry = objects(&planned)
+        .iter()
+        .find(|object| {
+            object["source"]
+                .as_str()
+                .is_some_and(|s| s.ends_with(INDEX_FILE))
+        })
+        .expect("index is planned");
+    let bytes = fs::read(snapshot_dir(&tree).join(INDEX_FILE)).expect("index");
+    assert_eq!(entry["sha256"].as_str(), Some(hex_digest(&bytes).as_str()));
+    let mut tampered = bytes;
+    tampered.push(0);
+    fs::write(snapshot_dir(&tree).join(INDEX_FILE), tampered).expect("tamper index");
+    failure(&plan(&tree), "sha256 mismatch");
 }
