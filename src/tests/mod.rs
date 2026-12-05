@@ -1,0 +1,12 @@
+mod check_schema;
+mod cli_list;
+mod derived_from;
+mod emit;
+mod license_collect;
+mod live_ask;
+mod live_search;
+mod parquet_bytes;
+mod rebuild;
+mod search_offline;
+mod support;
+mod traverse;
