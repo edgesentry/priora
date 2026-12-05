@@ -100,7 +100,7 @@ fn golden_and_reverse_comparison() {
     }
     assert!(
         reversed.contains(
-            "Removed linked assets:\n  uses 1006labs/so101-table-clean-mujoco  1006labs/so101-table-clean-mujoco dataset\n"
+            "Removed linked assets:\n  describes legalaspro/so101-ros-physical-ai  legalaspro/so101-ros-physical-ai simulation asset (URDF)\n    asserting_source: https://github.com/legalaspro/so101-ros-physical-ai/blob/58318c905a2c61289fa907de85cb8473322fbe68/README.md\n  uses 1006labs/so101-table-clean-mujoco  1006labs/so101-table-clean-mujoco dataset\n"
         ),
         "{reversed}"
     );

@@ -152,6 +152,12 @@ properties:
   - name: format
     owner_class: SimulationAsset
     datatype: string
+  - name: describes_evidence_kind
+    owner_class: SimulationAsset
+    datatype: string
+  - name: describes_asserting_source
+    owner_class: SimulationAsset
+    datatype: iri
   - name: overview_commit
     owner_class: SimulationAsset
     datatype: string

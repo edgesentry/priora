@@ -1,17 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::sync::Arc;
 
-use parquet::basic::Compression;
-use parquet::data_type::{ByteArray, ByteArrayType};
-use parquet::file::properties::WriterProperties;
 use parquet::file::reader::SerializedFileReader;
-use parquet::file::writer::SerializedFileWriter;
 use parquet::record::reader::RowIter;
 use parquet::record::Field;
-use parquet::schema::parser::parse_message_type;
 
 type TableRow = Vec<(String, Option<String>)>;
 
@@ -302,49 +296,23 @@ fn read_parquet_rows(path: &Path) -> Vec<TableRow> {
 }
 
 fn write_parquet_rows(path: &Path, rows: &[TableRow]) {
-    let columns: Vec<String> = rows
-        .iter()
-        .flat_map(|row| row.iter().map(|(name, _)| name.clone()))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let fields: Vec<String> = columns
-        .iter()
-        .map(|name| format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"))
-        .collect();
-    let schema = parse_message_type(&format!("message priora {{ {} }}", fields.join(" ")))
-        .expect("parquet schema");
-    let props = WriterProperties::builder()
-        .set_compression(Compression::UNCOMPRESSED)
-        .build();
-    let file = fs::File::create(path).expect("create parquet");
-    let mut writer =
-        SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props)).expect("writer");
-    let mut group = writer.next_row_group().expect("row group");
-    for column in &columns {
-        let mut column_writer = group.next_column().expect("column").expect("column slot");
-        let (mut batch, mut levels) = (Vec::new(), Vec::new());
-        for row in rows {
-            match row
-                .iter()
-                .find(|(name, _)| name == column)
-                .and_then(|(_, value)| value.as_ref())
-            {
-                Some(text) => {
-                    batch.push(ByteArray::from(text.as_str()));
-                    levels.push(1);
-                }
-                None => levels.push(0),
+    let mut present = Vec::new();
+    for row in rows {
+        for (name, _) in row {
+            if !present.iter().any(|seen| seen == name) {
+                present.push(name.clone());
             }
         }
-        column_writer
-            .typed::<ByteArrayType>()
-            .write_batch(&batch, Some(&levels), None)
-            .expect("write batch");
-        column_writer.close().expect("close column");
     }
-    group.close().expect("close group");
-    writer.close().expect("close writer");
+    let table = priora::parquet::table_with_production_columns_named(
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .expect("parquet file name"),
+        &present,
+        rows,
+    )
+    .expect("production column order");
+    priora::parquet::write_table(path.to_str().expect("utf-8 path"), &table).expect("write table");
 }
 
 fn assert_no_needles_in_path(path: &Path, needles: &[&str]) {
@@ -1048,6 +1016,14 @@ fn evaluation_preflight_leaves_bundle_bytes_unchanged_and_runs_offline() {
         &overlay.display().to_string(),
     ]));
     assert_eq!(file_hashes(&bundle), before_bundle);
+}
+
+#[test]
+#[ignore]
+fn write_so101_search_e1_fixture_to_disk() {
+    let out_dir = fixture("bundles/so101-search-e1");
+    let _ = fs::remove_dir_all(&out_dir);
+    write_so101_search_e1_bundle(&out_dir);
 }
 
 #[test]
