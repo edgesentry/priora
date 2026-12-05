@@ -74,6 +74,13 @@
         "asserting_source": { "max_len": 512 },
         "unresolved_conflicts": { "max_len": 2048 }
       }
+    },
+    "skipped.parquet": {
+      "columns": {
+        "id": {},
+        "source_url": { "max_len": 512 },
+        "reason": {}
+      }
     }
   }
 }

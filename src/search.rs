@@ -9,6 +9,7 @@ use crate::live::{
 };
 use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table};
 use crate::rebuild::{names_so101_text, rebuild_document};
+use crate::skipped::{dataset_skip, repository_skip, write_skipped_table, SkippedCandidate};
 
 // ---- live-search: the named committed public search widening the slice ----
 //
@@ -19,11 +20,11 @@ use crate::rebuild::{names_so101_text, rebuild_document};
 // the pinned six. The fetched bytes land in a temp pins directory with a
 // generated manifest in the committed manifest's shape, the existing rebuild
 // rules decide every edge and conflict from them, the three Parquet tables
-// go to OUT_DIR, and the answer prints exactly the way `ask-search` does on
-// the recorded tables — plus the fetch-time notes, which no Parquet table
-// carries. Never a video, a data shard, or a weight; never a token read or
-// sent; and a repository or dataset the search fetched but no rule turns
-// into a node is listed in the run output, never silently dropped.
+// go to OUT_DIR with an optional fixed-reason skipped.parquet sidecar, and
+// the answer prints exactly the way `ask-search` does on the recorded tables.
+// Never a video, a data shard, or a weight; never a token read or sent; and a
+// repository or dataset the search fetched but no rule turns into a node is
+// recorded and listed in the run output, never silently dropped.
 
 // Hard ceilings on the committed search's caps, so one `live-search` run
 // stays far under the unauthenticated limits (GitHub REST: 60 requests/hour
@@ -303,42 +304,32 @@ pub(crate) struct FetchedRepo {
     pub(crate) license: Option<String>,
 }
 
-// A fetch-time fact the run output lists so nothing fetched is silently
-// dropped; never a Parquet row, so `ask-search` never prints one.
-pub(crate) enum SearchNote {
-    SkippedDataset { repo: String, reason: String },
-    NotAnAsset { repo: String, reason: String },
-}
-
 // What one fetched source became: its manifest entry plus the pins its
-// recorded values are read from, or the note that keeps it visible in the
-// run output.
+// recorded values are read from, or the fixed-reason skip that keeps it
+// visible in the sidecar and run output.
 pub(crate) enum FetchOutcome {
     Node {
         entry: Json,
         pins: Vec<(String, String)>,
     },
-    Note(SearchNote),
+    Note(SkippedCandidate),
 }
 
 // One fetched dataset as a manifest entry with its pins — the pinned-pins
-// shape a search-fetched dataset takes — or the skip note naming what the
-// revision does not carry. The manifest names the card and info.json files,
+// shape a search-fetched dataset takes — or the fixed metadata-file skip.
+// The manifest names the card and info.json files,
 // and their URLs are the sha-pinned blob and resolver URLs the source itself
 // states.
 pub(crate) fn dataset_pins(fetched: &FetchedDataset, retrieved_at: &str) -> FetchOutcome {
+    if let Some(skip) = dataset_skip(
+        &fetched.repo,
+        fetched.card.as_deref(),
+        fetched.info.as_deref(),
+    ) {
+        return FetchOutcome::Note(skip);
+    }
     let (Some(card), Some(info)) = (&fetched.card, &fetched.info) else {
-        let mut missing = Vec::new();
-        if fetched.card.is_none() {
-            missing.push("README.md");
-        }
-        if fetched.info.is_none() {
-            missing.push("meta/info.json");
-        }
-        return FetchOutcome::Note(SearchNote::SkippedDataset {
-            repo: fetched.repo.clone(),
-            reason: format!("no readable {}", missing.join(" or ")),
-        });
+        unreachable!("dataset_skip covers every missing metadata combination")
     };
     let card_pin = format!("search/hf/{}/README.md", fetched.repo);
     let info_pin = format!("search/hf/{}/info.json", fetched.repo);
@@ -369,25 +360,15 @@ pub(crate) fn dataset_pins(fetched: &FetchedDataset, retrieved_at: &str) -> Fetc
 
 // One fetched repository as a manifest entry with its pins — the
 // Menagerie-asset shape a search-fetched repository takes, its license file
-// recorded only when the revision carries a readable one — or the
-// fetched-but-not-an-asset note naming the evidence the README does not
-// state. No edge is ever invented here: the rebuild decides every edge from
-// the pinned bytes.
+// recorded only when the revision carries a readable one — or the fixed
+// unsupported-repository skip. No edge is ever invented here: the rebuild
+// decides every edge from the pinned bytes.
 pub(crate) fn repo_pins(fetched: &FetchedRepo, retrieved_at: &str) -> FetchOutcome {
-    let format = match asset_admission(&fetched.readme) {
-        Admission::Asset(format) => format,
-        Admission::NoFormat => {
-            return FetchOutcome::Note(SearchNote::NotAnAsset {
-                repo: fetched.full_name.clone(),
-                reason: "README states no MJCF or URDF asset format".to_owned(),
-            })
-        }
-        Admission::NoName => {
-            return FetchOutcome::Note(SearchNote::NotAnAsset {
-                repo: fetched.full_name.clone(),
-                reason: "README names no SO-101".to_owned(),
-            })
-        }
+    if let Some(skip) = repository_skip(&fetched.full_name, &fetched.readme) {
+        return FetchOutcome::Note(skip);
+    }
+    let Admission::Asset(format) = asset_admission(&fetched.readme) else {
+        unreachable!("repository_skip covers both non-asset admissions")
     };
     let readme_pin = format!("search/github/{}/README.md", fetched.full_name);
     let license_pin = format!("search/github/{}/LICENSE", fetched.full_name);
@@ -427,43 +408,6 @@ pub(crate) fn repo_pins(fetched: &FetchedRepo, retrieved_at: &str) -> FetchOutco
         entry: obj(fields),
         pins,
     }
-}
-
-// The fetch-time facts the run output lists, sorted, so nothing fetched is
-// silently dropped: skipped datasets first, then fetched-but-not-asset
-// repositories. `live-search` prints these after the answer; they are
-// fetch-time facts no Parquet table carries, so `ask-search` omits them.
-pub(crate) fn render_notes(notes: &[SearchNote]) -> String {
-    let mut out = String::new();
-    let mut skipped: Vec<(&str, &str)> = notes
-        .iter()
-        .filter_map(|note| match note {
-            SearchNote::SkippedDataset { repo, reason } => Some((repo.as_str(), reason.as_str())),
-            SearchNote::NotAnAsset { .. } => None,
-        })
-        .collect();
-    skipped.sort();
-    if !skipped.is_empty() {
-        out.push_str("Skipped datasets:\n");
-        for (repo, reason) in skipped {
-            out.push_str(&format!("  {repo}: {reason}\n"));
-        }
-    }
-    let mut not_assets: Vec<(&str, &str)> = notes
-        .iter()
-        .filter_map(|note| match note {
-            SearchNote::NotAnAsset { repo, reason } => Some((repo.as_str(), reason.as_str())),
-            SearchNote::SkippedDataset { .. } => None,
-        })
-        .collect();
-    not_assets.sort();
-    if !not_assets.is_empty() {
-        out.push_str("Fetched but not assets:\n");
-        for (repo, reason) in not_assets {
-            out.push_str(&format!("  {repo}: {reason}\n"));
-        }
-    }
-    out
 }
 
 // One Hugging Face dataset the search listing named, fetched at its current
@@ -515,7 +459,7 @@ fn search_pins(
     definition: &SearchDefinition,
     retrieved_at: &str,
     entries: &mut Vec<Json>,
-) -> Result<Vec<SearchNote>, String> {
+) -> Result<Vec<SkippedCandidate>, String> {
     let mut notes = Vec::new();
 
     let hf_url = hf_datasets_search_url(definition);
@@ -595,8 +539,8 @@ fn guard_not_fixtures(out_dir: &str) -> Result<(), String> {
 
 // Fetch the widened slice into a temp pins directory, rebuild through the
 // existing rebuild rules, and write the three Parquet tables into OUT_DIR.
-// Returns the fetch-time notes so `live-search` can print them after answering.
-pub(crate) fn live_search_write_parquet(out_dir: &str) -> Result<Vec<SearchNote>, String> {
+// Writes the fixed-reason skip sidecar and returns the collected skips.
+pub(crate) fn live_search_write_parquet(out_dir: &str) -> Result<Vec<SkippedCandidate>, String> {
     guard_not_fixtures(out_dir)?;
     let definition = load_committed_search()?;
     let temp = format!(
@@ -629,18 +573,17 @@ pub(crate) fn live_search_write_parquet(out_dir: &str) -> Result<Vec<SearchNote>
         &format!("{out_dir}/conflicts.parquet"),
         &conflicts_table(&doc)?,
     )?;
+    write_skipped_table(out_dir, &notes)?;
     Ok(notes)
 }
 
 // `live-search`: fetch the widened slice into a temp pins directory, rebuild
 // through the existing rebuild rules, write the three Parquet tables into
-// OUT_DIR, answer on OUT_DIR exactly the way `ask-search` does, then list
-// the fetch-time notes. A failed fetch or rebuild leaves no output
+// OUT_DIR, then answer on OUT_DIR exactly the way `ask-search` does, including
+// the persisted skip section. A failed fetch or rebuild leaves no output
 // directory behind, and the temp pins directory is removed on every exit —
 // a `?` error return included — by the guard bound below.
 pub(crate) fn live_search_fetch_and_answer(out_dir: &str) -> Result<String, String> {
-    let notes = live_search_write_parquet(out_dir)?;
-    let mut answer = ask_search_parquet_dir(out_dir)?;
-    answer.push_str(&render_notes(&notes));
-    Ok(answer)
+    live_search_write_parquet(out_dir)?;
+    ask_search_parquet_dir(out_dir)
 }

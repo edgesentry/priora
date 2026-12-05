@@ -720,3 +720,34 @@ fn ask_search_cli_rejects_mixed_local_and_published_forms() {
     assert!(help.contains("priora ask-search [--offline] [--base-url URL] [--cache-dir DIR]"));
     assert!(help.contains("one row per entry"));
 }
+
+#[test]
+fn published_answer_from_the_index_appends_the_skipped_section() {
+    use priora::skipped::{write_skipped_table, SkipReason, SkippedCandidate};
+
+    let temp = TempDir::new("skipped");
+    let bundle = temp.0.join("bundle");
+    fs::create_dir(&bundle).expect("bundle directory");
+    for entry in fs::read_dir(fixture("fixtures/bundles/so101-search")).expect("fixture bundle") {
+        let entry = entry.expect("fixture entry");
+        fs::copy(entry.path(), bundle.join(entry.file_name())).expect("copy bundle file");
+    }
+    let skips = [SkippedCandidate::new(
+        "org/dataset",
+        "https://huggingface.co/datasets/org/dataset",
+        SkipReason::MissingMetadataFile,
+    )
+    .expect("candidate")];
+    write_skipped_table(bundle.to_str().expect("UTF-8 bundle"), &skips).expect("sidecar");
+    let remote = temp.0.join("remote");
+    publish(&bundle, &remote);
+    let server = StaticServer::start(remote);
+    let output = ask(&server.url(), &temp.0.join("cache"), false);
+    let answer = success(output);
+    assert!(answer.contains("Skipped during collection"));
+    assert_eq!(answer, local_answer(&bundle));
+    assert!(server
+        .requests()
+        .iter()
+        .any(|path| path.ends_with("/search-index.parquet")));
+}

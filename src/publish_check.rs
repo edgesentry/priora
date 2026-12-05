@@ -2,6 +2,7 @@ use serde_json::Value;
 
 use crate::embedded::PUBLISH_ALLOWLIST_JSON;
 use crate::parquet::TableRow;
+use crate::skipped::{SkipReason, SKIPPED_FILE};
 
 fn column_text<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
     row.iter()
@@ -12,7 +13,7 @@ fn column_text<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
 fn row_id(table: &str, row: &TableRow) -> String {
     let id = |column| column_text(row, column).unwrap_or("<unknown>");
     match table {
-        "nodes.parquet" => id("id").to_owned(),
+        "nodes.parquet" | SKIPPED_FILE => id("id").to_owned(),
         "conflicts.parquet" => id("conflict_id").to_owned(),
         "search-index.parquet" => id("id").to_owned(),
         "edges.parquet" => format!("{} -[{}]-> {}", id("from"), id("relation"), id("to")),
@@ -49,6 +50,12 @@ fn check_table(
                         "{table}: row '{id}' column '{column}' has {length} characters, limit is {limit}"
                     ));
                 }
+                if table == SKIPPED_FILE && column == "reason" && SkipReason::parse(value).is_err()
+                {
+                    violations.push(format!(
+                        "{table}: row '{id}' column 'reason' has unknown reason code '{value}'"
+                    ));
+                }
                 if let Some(required) = rule["requires"].as_str() {
                     if !column_text(row, required).is_some_and(|text| !text.is_empty()) {
                         violations.push(format!(
@@ -83,6 +90,7 @@ pub(crate) fn publish_violations(
     nodes: &[TableRow],
     edges: &[TableRow],
     conflicts: &[TableRow],
+    skipped: &[TableRow],
 ) -> Vec<String> {
     let allowlist: Value = serde_json::from_str(PUBLISH_ALLOWLIST_JSON)
         .expect("embedded publish allow-list must be valid JSON");
@@ -98,6 +106,7 @@ pub(crate) fn publish_violations(
         ("nodes.parquet", nodes),
         ("edges.parquet", edges),
         ("conflicts.parquet", conflicts),
+        (SKIPPED_FILE, skipped),
     ] {
         check_table(
             table,
@@ -157,17 +166,17 @@ mod tests {
             ("label", Some(&"é".repeat(256))),
             ("source_url", Some(&"u".repeat(512))),
         ]);
-        assert!(publish_violations(&[node.clone()], &[], &[]).is_empty());
+        assert!(publish_violations(&[node.clone()], &[], &[], &[]).is_empty());
 
         set(&mut node, "label", &"x".repeat(257));
         assert_eq!(
-            publish_violations(&[node.clone()], &[], &[]),
+            publish_violations(&[node.clone()], &[], &[], &[]),
             ["nodes.parquet: row 'robot:test' column 'label' has 257 characters, limit is 256"]
         );
         set(&mut node, "label", "short");
         set(&mut node, "source_url", &"u".repeat(513));
         assert_eq!(
-            publish_violations(&[node], &[], &[]),
+            publish_violations(&[node], &[], &[], &[]),
             ["nodes.parquet: row 'robot:test' column 'source_url' has 513 characters, limit is 512"]
         );
 
@@ -177,7 +186,7 @@ mod tests {
             ("claim_source_url", Some("https://example.com/claim")),
         ]);
         assert_eq!(
-            publish_violations(&[], &[], &[conflict]),
+            publish_violations(&[], &[], &[conflict], &[]),
             ["conflicts.parquet: row 'conflict:test' column 'claim_value' has 257 characters, limit is 256"]
         );
     }
@@ -219,7 +228,7 @@ mod tests {
             ("claim_source_url", Some("")),
         ]);
         assert_eq!(
-            publish_violations(&[], &[], &[conflict]),
+            publish_violations(&[], &[], &[conflict], &[]),
             ["conflicts.parquet: row 'conflict:test' column 'claim_value' requires 'claim_source_url' to be non-null and non-empty"]
         );
         let node = row(&[
@@ -228,7 +237,7 @@ mod tests {
             ("source_url", None),
         ]);
         assert_eq!(
-            publish_violations(&[node], &[], &[]),
+            publish_violations(&[node], &[], &[], &[]),
             ["nodes.parquet: row 'robot:test' column 'license_raw' requires 'source_url' to be non-null and non-empty"]
         );
 
@@ -239,7 +248,7 @@ mod tests {
             ("claim_source_url", Some("")),
         ]);
         assert_eq!(
-            publish_violations(&[node_claim], &[], &[]),
+            publish_violations(&[node_claim], &[], &[], &[]),
             ["nodes.parquet: row 'conflict:node' column 'claim_value' requires 'claim_source_url' to be non-null and non-empty"]
         );
 
@@ -250,7 +259,7 @@ mod tests {
             ("resolved_source_url", None),
         ]);
         assert_eq!(
-            publish_violations(&[node_resolved], &[], &[]),
+            publish_violations(&[node_resolved], &[], &[], &[]),
             ["nodes.parquet: row 'conflict:node' column 'resolved_value' requires 'resolved_source_url' to be non-null and non-empty"]
         );
 
@@ -260,7 +269,7 @@ mod tests {
             ("resolved_source_url", Some("")),
         ]);
         assert_eq!(
-            publish_violations(&[], &[], &[conflict_resolved]),
+            publish_violations(&[], &[], &[conflict_resolved], &[]),
             ["conflicts.parquet: row 'conflict:test' column 'resolved_value' requires 'resolved_source_url' to be non-null and non-empty"]
         );
     }
@@ -340,7 +349,7 @@ mod tests {
             let edges = recorded_rows(&dir, "edges.parquet");
             let conflicts = recorded_rows(&dir, "conflicts.parquet");
             assert_eq!(
-                publish_violations(&nodes, &edges, &conflicts),
+                publish_violations(&nodes, &edges, &conflicts, &[]),
                 Vec::<String>::new(),
                 "{}",
                 dir.display()

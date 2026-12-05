@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::bundle::TABLES;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::sha256::hex_digest;
+use crate::skipped::SKIPPED_FILE;
 
 struct Options {
     tree: String,
@@ -337,9 +338,21 @@ fn snapshot_objects(
             }
         }
         let actual = actual.iter().map(name).collect::<Result<Vec<_>, _>>()?;
+        let has_skipped = actual.iter().any(|file| file == SKIPPED_FILE);
+        let lists_skipped = listed_checksum(&manifest, SKIPPED_FILE, &manifest_path)?.is_some();
+        if has_skipped != lists_skipped {
+            return Err(format!(
+                "error: snapshot '{}' must list skipped.parquet in its manifest if and only if the file is present\n",
+                snapshot_path.display()
+            ));
+        }
+        if has_skipped {
+            expected.push(SKIPPED_FILE);
+            expected.sort_unstable();
+        }
         if actual != expected {
             return Err(format!(
-                "error: snapshot '{}' must contain exactly the three Parquet tables and manifest.json, plus optional search-index.parquet\n",
+                "error: snapshot '{}' must contain exactly the three Parquet tables, optional skipped.parquet and search-index.parquet, and manifest.json\n",
                 snapshot_path.display()
             ));
         }

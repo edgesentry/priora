@@ -29,6 +29,7 @@ pub mod render;
 pub mod schema;
 pub mod search;
 pub mod sha256;
+pub mod skipped;
 pub mod traverse;
 
 #[cfg(test)]
