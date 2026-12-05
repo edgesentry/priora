@@ -1,80 +1,144 @@
+# Manual release only (workflow_dispatch). Never runs on push or release events.
+# Run from main with no changes: bump=auto, notes from gh release create
+# --generate-notes. An optional bump input of patch, minor, or major overrides
+# the commit rule. The version is computed from the last v* tag, then Cargo.toml
+# and Cargo.lock are committed to main.
 name: Release
 
 on:
   workflow_dispatch:
     inputs:
-      version:
-        description: "Package version without a v prefix; must match Cargo.toml"
-        required: true
-        type: string
-      notes:
-        description: "Release notes (annotated tag message and GitHub Release body)"
-        required: true
-        type: string
+      bump:
+        description: "Version bump; auto uses commits since the last v* tag"
+        required: false
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+        default: auto
 
 concurrency:
-  group: release-${{ inputs.version }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
-  prepare:
+  bump:
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ inputs.version }}
-      tag: v${{ inputs.version }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-tags: true
-
-      - name: Verify version, notes, and branch
-        env:
-          VERSION: ${{ inputs.version }}
-          RELEASE_NOTES: ${{ inputs.notes }}
+      - name: Verify branch
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF_NAME}" != "main" ]]; then
             echo "error: release must run from main (got ${GITHUB_REF_NAME})" >&2
             exit 1
           fi
-          python3 - "${VERSION}" <<'PY'
-          import re
-          import sys
-          import tomllib
-          from pathlib import Path
 
-          version = sys.argv[1]
-          if version.startswith("v"):
-              sys.exit(
-                  f"error: version must not start with v (got {version}); pass 0.1.0, not v0.1.0"
-              )
-          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:[.-][0-9A-Za-z.-]+)?", version):
-              sys.exit(f"error: invalid version: {version}")
-          package = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
-          if version != package:
-              sys.exit(
-                  f"error: input version {version} does not match Cargo.toml version {package}"
-              )
-          print(f"version {version} matches Cargo.toml")
-          PY
-          if [[ -z "${RELEASE_NOTES}" ]] || ! grep -q '[^[:space:]]' <<<"${RELEASE_NOTES}"; then
-            echo "error: notes input is empty" >&2
+      - name: Generate token
+        id: generate_token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          token: ${{ steps.generate_token.outputs.token }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Prepare git metadata
+        run: |
+          set -euo pipefail
+          git config user.name "Yohei Onishi"
+          git config user.email "407811+yohei1126@users.noreply.github.com"
+          git fetch --tags --force
+
+      - name: Detect release commit
+        id: guard
+        run: |
+          set -euo pipefail
+          HEAD_SUBJECT="$(git log -1 --pretty=%s)"
+          if [[ "${HEAD_SUBJECT}" == chore\(release\):* ]]; then
+            echo "is_release_commit=true" >> "${GITHUB_OUTPUT}"
+            echo "Release commit detected, skipping version bump."
+          else
+            echo "is_release_commit=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Compute next version
+        id: version
+        env:
+          BUMP: ${{ inputs.bump }}
+          IS_RELEASE_COMMIT: ${{ steps.guard.outputs.is_release_commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/compute-next-version.py --from-git --bump "${BUMP:-auto}" | tee "${RUNNER_TEMP}/semver.txt"
+          CURRENT_VERSION="$(awk -F= '$1=="current_version" {print $2}' "${RUNNER_TEMP}/semver.txt")"
+          NEXT_VERSION="$(awk -F= '$1=="next_version" {print $2}' "${RUNNER_TEMP}/semver.txt")"
+          if [[ "${IS_RELEASE_COMMIT}" == "true" ]]; then
+            VERSION="${CURRENT_VERSION}"
+          else
+            VERSION="${NEXT_VERSION}"
+          fi
+          if [[ -z "${VERSION}" ]]; then
+            echo "error: computed version is empty" >&2
             exit 1
           fi
-          printf '%s' "${RELEASE_NOTES}" > "${RUNNER_TEMP}/release-notes.md"
-          if [[ -s "${RUNNER_TEMP}/release-notes.md" ]] && [[ "$(tail -c 1 "${RUNNER_TEMP}/release-notes.md")" != $'\n' ]]; then
-            printf '\n' >> "${RUNNER_TEMP}/release-notes.md"
+          {
+            cat "${RUNNER_TEMP}/semver.txt"
+            echo "version=${VERSION}"
+            echo "tag=v${VERSION}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "releasing ${VERSION} (release commit=${IS_RELEASE_COMMIT})"
+
+      - name: Fail if tag already exists
+        if: ${{ steps.guard.outputs.is_release_commit != 'true' }}
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if git show-ref --verify --quiet "refs/tags/${TAG}" || \
+             git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "Tag ${TAG} already exists. Merge more commits to bump the version before releasing." >&2
+            exit 1
           fi
+
+      - name: Update Cargo.toml and Cargo.lock
+        if: ${{ steps.guard.outputs.is_release_commit != 'true' && steps.version.outputs.next_version != steps.version.outputs.current_version }}
+        env:
+          NEXT_VERSION: ${{ steps.version.outputs.next_version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/set-package-version.py "${NEXT_VERSION}"
+
+      - name: Commit version bump
+        if: ${{ steps.guard.outputs.is_release_commit != 'true' && steps.version.outputs.next_version != steps.version.outputs.current_version }}
+        env:
+          NEXT_VERSION: ${{ steps.version.outputs.next_version }}
+        run: |
+          set -euo pipefail
+          git add Cargo.toml Cargo.lock
+          git commit -m "chore(release): v${NEXT_VERSION} [skip ci]"
+
+      - name: Push release commit to main
+        if: ${{ steps.guard.outputs.is_release_commit != 'true' && steps.version.outputs.next_version != steps.version.outputs.current_version }}
+        run: |
+          set -euo pipefail
+          git push origin HEAD:main
 
       - name: Create and push the annotated tag
         env:
-          TAG_VERSION: ${{ inputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG="v${TAG_VERSION}"
           HEAD="$(git rev-parse HEAD)"
           if git ls-remote --exit-code origin "refs/tags/${TAG}" >/dev/null; then
             git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
@@ -85,20 +149,29 @@ jobs:
             fi
             echo "tag ${TAG} already points at ${HEAD}; skipping tag create"
           else
-            git -c user.name="Yohei Onishi" \
-                -c user.email="407811+yohei1126@users.noreply.github.com" \
-                tag -a "${TAG}" -F "${RUNNER_TEMP}/release-notes.md"
+            git tag -a "${TAG}" -m "priora ${TAG}"
             git push origin "refs/tags/${TAG}"
             echo "created and pushed annotated tag ${TAG} at ${HEAD}"
           fi
 
+  prepare:
+    needs: bump
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ needs.bump.outputs.version }}
+      tag: ${{ needs.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.bump.outputs.tag }}
+          fetch-tags: true
+
       - name: Create the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_VERSION: ${{ inputs.version }}
+          TAG: ${{ needs.bump.outputs.tag }}
         run: |
           set -euo pipefail
-          TAG="v${TAG_VERSION}"
           # Releases are immutable once published, so assets go onto a draft
           # and the publish job makes it public after every build succeeds.
           if IS_DRAFT="$(gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" --json isDraft --jq .isDraft 2>/dev/null)"; then
@@ -111,7 +184,7 @@ jobs:
             gh release create "${TAG}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "${TAG}" \
-              --notes-file "${RUNNER_TEMP}/release-notes.md" \
+              --generate-notes \
               --verify-tag \
               --draft
           fi
@@ -131,6 +204,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - name: Check runner architecture
         env:
@@ -224,6 +299,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: priora
+          ref: ${{ needs.prepare.outputs.tag }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
