@@ -358,70 +358,6 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn staging_names_are_unique_hidden_and_scoped_to_the_snapshot() {
-        let first = staging_name("unit-snapshot");
-        let second = staging_name("unit-snapshot");
-        assert_ne!(first, second);
-        for name in [first, second] {
-            assert!(name.starts_with(".tmp-"));
-            assert!(name.contains("unit-snapshot"));
-        }
-    }
-
-    #[test]
-    fn snapshot_ids_starting_with_a_dot_are_rejected() {
-        for id in [".", "..", ".hidden"] {
-            let error = validate_snapshot_id(id).expect_err("hidden snapshot id");
-            assert!(error.contains("must start with a letter, digit, '_' or '-'"));
-        }
-        assert!(validate_snapshot_id("visible.snapshot").is_ok());
-    }
-
-    #[test]
-    fn manifests_describe_the_exact_table_bytes() {
-        let tables = TABLES
-            .into_iter()
-            .enumerate()
-            .map(|(index, name)| Table {
-                name,
-                bytes: vec![index as u8; index + 1],
-                rows: index,
-            })
-            .collect::<Vec<_>>();
-        let (snapshot, pointer) = manifests("unit-snapshot", &tables).expect("manifests");
-        let snapshot_doc = Parser::new(std::str::from_utf8(&snapshot).expect("UTF-8"))
-            .parse()
-            .expect("snapshot JSON");
-        let pointer_doc = Parser::new(std::str::from_utf8(&pointer).expect("UTF-8"))
-            .parse()
-            .expect("pointer JSON");
-        for table in &tables {
-            for doc in [&snapshot_doc, &pointer_doc] {
-                assert_eq!(
-                    doc.get("files")
-                        .and_then(|files| files.get(table.name))
-                        .and_then(|file| file.get("sha256"))
-                        .and_then(Json::as_str),
-                    Some(hex_digest(&table.bytes).as_str())
-                );
-            }
-        }
-        assert_eq!(
-            pointer_doc
-                .get("files")
-                .and_then(|files| files.get("manifest.json"))
-                .and_then(|file| file.get("sha256"))
-                .and_then(Json::as_str),
-            Some(hex_digest(&snapshot).as_str())
-        );
-    }
-}
-
 pub mod search_index {
     use std::collections::BTreeSet;
 
@@ -724,5 +660,69 @@ pub mod search_index {
             );
             assert!(parse_index(&encode(&bad_json, &INDEX_COLUMNS)).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staging_names_are_unique_hidden_and_scoped_to_the_snapshot() {
+        let first = staging_name("unit-snapshot");
+        let second = staging_name("unit-snapshot");
+        assert_ne!(first, second);
+        for name in [first, second] {
+            assert!(name.starts_with(".tmp-"));
+            assert!(name.contains("unit-snapshot"));
+        }
+    }
+
+    #[test]
+    fn snapshot_ids_starting_with_a_dot_are_rejected() {
+        for id in [".", "..", ".hidden"] {
+            let error = validate_snapshot_id(id).expect_err("hidden snapshot id");
+            assert!(error.contains("must start with a letter, digit, '_' or '-'"));
+        }
+        assert!(validate_snapshot_id("visible.snapshot").is_ok());
+    }
+
+    #[test]
+    fn manifests_describe_the_exact_table_bytes() {
+        let tables = TABLES
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| Table {
+                name,
+                bytes: vec![index as u8; index + 1],
+                rows: index,
+            })
+            .collect::<Vec<_>>();
+        let (snapshot, pointer) = manifests("unit-snapshot", &tables).expect("manifests");
+        let snapshot_doc = Parser::new(std::str::from_utf8(&snapshot).expect("UTF-8"))
+            .parse()
+            .expect("snapshot JSON");
+        let pointer_doc = Parser::new(std::str::from_utf8(&pointer).expect("UTF-8"))
+            .parse()
+            .expect("pointer JSON");
+        for table in &tables {
+            for doc in [&snapshot_doc, &pointer_doc] {
+                assert_eq!(
+                    doc.get("files")
+                        .and_then(|files| files.get(table.name))
+                        .and_then(|file| file.get("sha256"))
+                        .and_then(Json::as_str),
+                    Some(hex_digest(&table.bytes).as_str())
+                );
+            }
+        }
+        assert_eq!(
+            pointer_doc
+                .get("files")
+                .and_then(|files| files.get("manifest.json"))
+                .and_then(|file| file.get("sha256"))
+                .and_then(Json::as_str),
+            Some(hex_digest(&snapshot).as_str())
+        );
     }
 }

@@ -538,8 +538,10 @@ fn index_violations(index: &Path, node_ids: &[String]) -> Vec<String> {
         .filter_map(|row| text(row, "id").map(str::to_owned))
         .collect();
     ids.sort();
+    ids.dedup();
     let mut expected = node_ids.to_vec();
     expected.sort();
+    expected.dedup();
     if ids != expected {
         violations.push(format!(
             "index ids {ids:?} are not the node ids {expected:?}"
@@ -650,6 +652,10 @@ fn the_index_check_refuses_empty_incomplete_mistyped_and_unallowed_indexes() {
     let rows = [index_row("a"), index_row("b")];
 
     write_index(&path, &leading, &rows);
+    assert_eq!(index_violations(&path, &ids), Vec::<String>::new());
+
+    let repeated = [index_row("a"), index_row("a"), index_row("b")];
+    write_index(&path, &leading, &repeated);
     assert_eq!(index_violations(&path, &ids), Vec::<String>::new());
 
     write_index(&path, &leading, &[]);

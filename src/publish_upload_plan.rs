@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::bundle::TABLES;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
+use crate::search_index::INDEX_FILE;
 use crate::sha256::hex_digest;
 use crate::skipped::SKIPPED_FILE;
 
@@ -317,13 +318,6 @@ fn snapshot_objects(
         found_pointer_target |= is_pointer_target;
         let mut expected = TABLES.to_vec();
         expected.push("manifest.json");
-        if snapshot_path
-            .join(crate::search_index::INDEX_FILE)
-            .is_file()
-        {
-            expected.push(crate::search_index::INDEX_FILE);
-        }
-        expected.sort_unstable();
         let actual = visible_entries(&snapshot_path)?;
         for entry in &actual {
             if !entry
@@ -338,18 +332,20 @@ fn snapshot_objects(
             }
         }
         let actual = actual.iter().map(name).collect::<Result<Vec<_>, _>>()?;
-        let has_skipped = actual.iter().any(|file| file == SKIPPED_FILE);
-        let lists_skipped = listed_checksum(&manifest, SKIPPED_FILE, &manifest_path)?.is_some();
-        if has_skipped != lists_skipped {
-            return Err(format!(
-                "error: snapshot '{}' must list skipped.parquet in its manifest if and only if the file is present\n",
-                snapshot_path.display()
-            ));
+        for optional in [SKIPPED_FILE, INDEX_FILE] {
+            let present = actual.iter().any(|file| file == optional);
+            let listed = listed_checksum(&manifest, optional, &manifest_path)?.is_some();
+            if present != listed {
+                return Err(format!(
+                    "error: snapshot '{}' must list {optional} in its manifest if and only if the file is present\n",
+                    snapshot_path.display()
+                ));
+            }
+            if present {
+                expected.push(optional);
+            }
         }
-        if has_skipped {
-            expected.push(SKIPPED_FILE);
-            expected.sort_unstable();
-        }
+        expected.sort_unstable();
         if actual != expected {
             return Err(format!(
                 "error: snapshot '{}' must contain exactly the three Parquet tables, optional skipped.parquet and search-index.parquet, and manifest.json\n",

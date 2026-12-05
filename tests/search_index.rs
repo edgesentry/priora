@@ -751,3 +751,36 @@ fn published_answer_from_the_index_appends_the_skipped_section() {
         .iter()
         .any(|path| path.ends_with("/search-index.parquet")));
 }
+
+#[test]
+fn a_failed_endpoint_falls_back_to_cached_tables_without_asking_it_for_the_index() {
+    let temp = TempDir::new("failed-endpoint");
+    let remote = temp.0.join("remote");
+    let bundle = fixture("fixtures/bundles/so101-search");
+    publish(&bundle, &remote);
+    let server = StaticServer::start(remote.clone());
+    let cache = temp.0.join("cache");
+    success(query(&server.url(), &cache));
+    assert!(!cached_snapshot(&cache)
+        .join("search-index.parquet")
+        .exists());
+
+    fs::remove_file(remote.join("v1/latest/manifest.json")).expect("break the pointer");
+    server.clear();
+    let output = ask(&server.url(), &cache, false);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        local_answer(&bundle)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let notices = stderr
+        .lines()
+        .filter(|line| line.starts_with("notice: search index not used: "))
+        .count();
+    assert_eq!(notices, 1, "stderr: {stderr}");
+    assert_eq!(server.requests(), ["/v1/latest/manifest.json"]);
+    assert!(!cached_snapshot(&cache)
+        .join("search-index.parquet")
+        .exists());
+}

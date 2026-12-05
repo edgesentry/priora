@@ -551,10 +551,11 @@ pub(crate) fn resolve_published_snapshot(
         Err(reason) => match load_cached(&cache) {
             Ok(dir) => {
                 print_reason(&reason);
+                // The endpoint just failed: do not contact it again for an index.
                 Ok(ResolvedSnapshot {
                     dir,
                     cache,
-                    base_url: Some(base),
+                    base_url: None,
                 })
             }
             Err(_) => Err(reason),
@@ -679,7 +680,7 @@ fn load_index(
             return Err(if on_disk.is_some() {
                 "cached search index sha256 does not match the pointer".to_owned()
             } else {
-                "listed search index is not cached in offline mode".to_owned()
+                "listed search index is not cached and no endpoint is available".to_owned()
             });
         };
         let url = format!("{base}/v1/{}/{INDEX_FILE}", pointer.snapshot_path);
