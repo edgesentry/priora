@@ -6,6 +6,7 @@ use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{read_table, TableRow};
+use crate::rebuild::names_so101_text;
 use crate::schema::check_texts;
 use crate::skipped::SKIPPED_FILE;
 
@@ -116,6 +117,38 @@ fn node_recorded_urls(row: &TableRow) -> Vec<String> {
         .collect()
 }
 
+// A robot-type conflict blocks a `uses` edge unless a declared claim resolved it to SO-101.
+fn robot_type_disputed(conflicts: &[TableRow], subject: &str) -> bool {
+    conflicts
+        .iter()
+        .filter(|row| column_text(row, "subject") == Some(subject))
+        .any(|row| {
+            let resolved_to_so101 = column_text(row, "status") == Some("resolved")
+                && column_text(row, "resolved_value").is_some_and(names_so101_text);
+            !resolved_to_so101
+        })
+}
+
+// Evaluation-record assets carry no describes claim of their own: the record that names the
+// evaluation also names the environment it ran on, so the `describes` edge shares the source
+// of the `run_on` edge from a SimulationEvaluation node to the asset.
+fn is_evaluation_record_asset(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    asset: &str,
+    source: &str,
+) -> bool {
+    edges.iter().any(|edge| {
+        column_text(edge, "relation") == Some("run_on")
+            && column_text(edge, "to") == Some(asset)
+            && column_text(edge, "asserting_source") == Some(source)
+            && nodes.iter().any(|node| {
+                column_text(node, "id") == column_text(edge, "from")
+                    && column_text(node, "kind") == Some("SimulationEvaluation")
+            })
+    })
+}
+
 pub(crate) fn validate_bundle_rows(
     nodes: &[TableRow],
     edges: &[TableRow],
@@ -179,10 +212,7 @@ pub(crate) fn validate_bundle_rows(
                 let subject = format!("robot type of {from}");
                 if !declared {
                     Some("asserting_source does not equal the from-node's info_json_url")
-                } else if conflicts
-                    .iter()
-                    .any(|row| column_text(row, "subject") == Some(&subject))
-                {
+                } else if robot_type_disputed(conflicts, &subject) {
                     Some("the from-node's robot type is disputed")
                 } else {
                     None
@@ -201,9 +231,7 @@ pub(crate) fn validate_bundle_rows(
                         ) && from_row.and_then(|row| column_text(row, "describes_asserting_source"))
                             == Some(source)
                     }
-                    None => from_row.is_some_and(|row| {
-                        !matches!(column_text(row, "format"), Some("URDF" | "MJCF"))
-                    }),
+                    None => is_evaluation_record_asset(nodes, edges, from, source),
                 };
                 if backed {
                     None

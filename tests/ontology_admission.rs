@@ -13,7 +13,7 @@ use parquet::file::properties::WriterProperties;
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 
-use parquet::file::reader::SerializedFileReader;
+use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::record::reader::RowIter;
 use parquet::record::Field;
 
@@ -478,8 +478,47 @@ fn recorded_fixture_tables_keep_their_published_bytes() {
 
 const INDEX_FILE: &str = "search-index.parquet";
 
-/// Violations of the publish allow-list in a published search index (empty when it conforms).
-fn index_violations(index: &Path) -> Vec<String> {
+/// The leading columns of a published search index, exactly and in order: the starting set the
+/// search-index issue proposes. Every column is an optional UTF-8 string.
+const INDEX_LEADING_COLUMNS: [&str; 5] = ["id", "kind", "label", "license", "source_url"];
+
+/// Violations of the published search index rules (empty when the index conforms): a non-empty
+/// Parquet file of optional UTF-8 string columns that starts with `INDEX_LEADING_COLUMNS`, has
+/// only allow-listed columns within their length limits, and holds exactly one row per node.
+fn index_violations(index: &Path, node_ids: &[String]) -> Vec<String> {
+    let mut violations = Vec::new();
+    let reader = SerializedFileReader::new(fs::File::open(index).expect("open index"))
+        .expect("index is a Parquet file");
+    let schema = reader.metadata().file_metadata().schema_descr();
+    let columns: Vec<String> = schema
+        .columns()
+        .iter()
+        .map(|column| column.name().to_owned())
+        .collect();
+    if columns.len() < INDEX_LEADING_COLUMNS.len()
+        || columns[..INDEX_LEADING_COLUMNS.len()] != INDEX_LEADING_COLUMNS
+    {
+        violations.push(format!(
+            "leading columns are {columns:?}, not {INDEX_LEADING_COLUMNS:?}"
+        ));
+    }
+    for column in schema.columns() {
+        let is_text = column.physical_type() == parquet::basic::Type::BYTE_ARRAY
+            && column.converted_type() == parquet::basic::ConvertedType::UTF8
+            && column.max_def_level() == 1;
+        if !is_text {
+            violations.push(format!(
+                "column '{}' is not an optional UTF-8 string",
+                column.name()
+            ));
+        }
+    }
+    if violations
+        .iter()
+        .any(|v| v.contains("not an optional UTF-8 string"))
+    {
+        return violations; // rows of other types cannot be read as text
+    }
     let allowlist: serde_json::Value = serde_json::from_str(
         &fs::read_to_string(fixture("..").join("ontology/publish-allowlist.json"))
             .expect("allow-list"),
@@ -490,8 +529,23 @@ fn index_violations(index: &Path) -> Vec<String> {
     let default_max = allowlist["default_max_len"]
         .as_u64()
         .expect("default_max_len") as usize;
-    let mut violations = Vec::new();
-    for (number, row) in read_rows(index).iter().enumerate() {
+    let rows = read_rows(index);
+    if rows.is_empty() {
+        violations.push("the index has no rows".to_owned());
+    }
+    let mut ids: Vec<String> = rows
+        .iter()
+        .filter_map(|row| text(row, "id").map(str::to_owned))
+        .collect();
+    ids.sort();
+    let mut expected = node_ids.to_vec();
+    expected.sort();
+    if ids != expected {
+        violations.push(format!(
+            "index ids {ids:?} are not the node ids {expected:?}"
+        ));
+    }
+    for (number, row) in rows.iter().enumerate() {
         for (column, value) in row {
             let Some(rule) = rules["columns"].get(column) else {
                 violations.push(format!(
@@ -513,41 +567,137 @@ fn index_violations(index: &Path) -> Vec<String> {
     violations
 }
 
+fn node_ids(dir: &Path) -> Vec<String> {
+    read_rows(&dir.join("nodes.parquet"))
+        .iter()
+        .filter_map(|row| text(row, "id").map(str::to_owned))
+        .collect()
+}
+
 #[test]
-fn a_published_search_index_follows_the_publish_allowlist() {
+fn a_published_search_index_follows_the_index_rules() {
     let temp = TempDir::new("index");
     let snapshot = collect_and_publish(&temp.0, &fixture("live-search"), "so101-search");
+    let ids = node_ids(&snapshot);
     let index = snapshot.join(INDEX_FILE);
     if index.exists() {
-        assert_eq!(index_violations(&index), Vec::<String>::new());
+        assert_eq!(index_violations(&index, &ids), Vec::<String>::new());
         let manifest = fs::read_to_string(snapshot.join("manifest.json")).expect("manifest");
         let listed: serde_json::Value = serde_json::from_str(&manifest).expect("manifest JSON");
         let entry = &listed["files"][INDEX_FILE];
-        assert!(
-            entry["sha256"].is_string() && entry["rows"].is_number(),
+        let bytes = fs::read(&index).expect("index bytes");
+        assert_eq!(
+            entry["sha256"],
+            priora::sha256::hex_digest(&bytes),
             "{entry}"
         );
+        assert_eq!(entry["rows"], read_rows(&index).len(), "{entry}");
     }
-    // The check itself rejects an index with an unknown column or an over-long value.
-    let bad = temp.0.join("bad").join(INDEX_FILE);
-    fs::create_dir(bad.parent().expect("parent")).expect("directory");
-    let row = |column: &str, value: &str| -> TableRow {
-        vec![(column.to_owned(), Some(value.to_owned()))]
-    };
-    write_plain_rows(
-        &bad,
-        &["id", "readme_body"],
-        &[row("id", "robot"), row("readme_body", "text")],
-    );
-    assert!(index_violations(&bad)
+}
+
+fn index_row(id: &str) -> TableRow {
+    INDEX_LEADING_COLUMNS
         .iter()
-        .all(|violation| violation.contains("'readme_body' is not allow-listed")));
-    assert!(!index_violations(&bad).is_empty());
-    write_plain_rows(&bad, &["label"], &[row("label", &"x".repeat(257))]);
-    assert_eq!(
-        index_violations(&bad),
-        ["row 0: column 'label' exceeds 256"]
-    );
+        .map(|column| ((*column).to_owned(), Some(format!("{column}-{id}"))))
+        .map(|(column, value)| {
+            if column == "id" {
+                (column, Some(id.to_owned()))
+            } else {
+                (column, value)
+            }
+        })
+        .collect()
+}
+
+fn write_index(path: &Path, columns: &[&str], rows: &[TableRow]) {
+    write_plain_rows(path, columns, rows);
+}
+
+fn write_integer_id_index(path: &Path) {
+    let schema = parse_message_type(
+        "message index { OPTIONAL INT64 id; OPTIONAL BYTE_ARRAY kind (UTF8); OPTIONAL BYTE_ARRAY label (UTF8); OPTIONAL BYTE_ARRAY license (UTF8); OPTIONAL BYTE_ARRAY source_url (UTF8); }",
+    )
+    .expect("schema");
+    let file = fs::File::create(path).expect("create index");
+    let props = WriterProperties::builder().build();
+    let mut writer =
+        SerializedFileWriter::new(file, Arc::new(schema), Arc::new(props)).expect("writer");
+    let mut group = writer.next_row_group().expect("row group");
+    let mut column = group.next_column().expect("column").expect("slot");
+    column
+        .typed::<parquet::data_type::Int64Type>()
+        .write_batch(&[1], Some(&[1]), None)
+        .expect("write ids");
+    column.close().expect("close");
+    for _ in 0..4 {
+        let mut column = group.next_column().expect("column").expect("slot");
+        column
+            .typed::<ByteArrayType>()
+            .write_batch(&[ByteArray::from("x")], Some(&[1]), None)
+            .expect("write text");
+        column.close().expect("close");
+    }
+    group.close().expect("close group");
+    writer.close().expect("close writer");
+}
+
+#[test]
+fn the_index_check_refuses_empty_incomplete_mistyped_and_unallowed_indexes() {
+    let temp = TempDir::new("index-controls");
+    let path = temp.0.join(INDEX_FILE);
+    let ids = vec!["a".to_owned(), "b".to_owned()];
+    let leading = INDEX_LEADING_COLUMNS;
+    let rows = [index_row("a"), index_row("b")];
+
+    write_index(&path, &leading, &rows);
+    assert_eq!(index_violations(&path, &ids), Vec::<String>::new());
+
+    write_index(&path, &leading, &[]);
+    assert!(index_violations(&path, &ids)
+        .iter()
+        .any(|v| v.contains("no rows")));
+
+    let missing = ["id", "kind", "license", "source_url"];
+    write_index(&path, &missing, &rows);
+    assert!(index_violations(&path, &ids)
+        .iter()
+        .any(|v| v.contains("leading columns")));
+
+    let reordered = ["kind", "id", "label", "license", "source_url"];
+    write_index(&path, &reordered, &rows);
+    assert!(index_violations(&path, &ids)
+        .iter()
+        .any(|v| v.contains("leading columns")));
+
+    write_integer_id_index(&path);
+    assert!(index_violations(&path, &ids)
+        .iter()
+        .any(|v| v.contains("not an optional UTF-8 string")));
+
+    let extra = [
+        "id",
+        "kind",
+        "label",
+        "license",
+        "source_url",
+        "readme_body",
+    ];
+    write_index(&path, &extra, &rows);
+    assert!(index_violations(&path, &ids)
+        .iter()
+        .any(|v| v.contains("'readme_body' is not allow-listed")));
+
+    let mut long = index_row("a");
+    set(&mut long, "label", Some(&"x".repeat(257)));
+    write_index(&path, &leading, &[long, index_row("b")]);
+    assert!(index_violations(&path, &ids)
+        .iter()
+        .any(|v| v.contains("exceeds 256")));
+
+    write_index(&path, &leading, &[index_row("a")]);
+    assert!(index_violations(&path, &ids)
+        .iter()
+        .any(|v| v.contains("are not the node ids")));
 }
 
 #[test]
@@ -557,4 +707,149 @@ fn publish_layout_help_states_the_edge_evidence_rule() {
         help.contains("backed by a declared or stated claim"),
         "publish-layout help does not state the edge evidence rule:\n{help}"
     );
+}
+
+const SVLA: &str = "lerobot/svla_so101_pickplace";
+
+/// Rewrites the svla robot-type conflict to the given status and claim kinds.
+fn svla_conflict(rows: &mut [TableRow], resolved_to: Option<&str>) {
+    for row in rows.iter_mut() {
+        match resolved_to {
+            Some(value) => {
+                // The declared claim says `value`; the name claim stays inferred.
+                if text(row, "claim_evidence_kind") == Some("declared_structured_field") {
+                    set(row, "claim_value", Some(value));
+                }
+                set(row, "resolved_value", Some(value));
+            }
+            None => {
+                // Two disagreeing declared claims stay unresolved.
+                set(row, "status", Some("unresolved"));
+                set(
+                    row,
+                    "claim_evidence_kind",
+                    Some("declared_structured_field"),
+                );
+                for column in ["resolution_rule", "resolved_value", "resolved_source_url"] {
+                    set(row, column, None);
+                }
+            }
+        }
+    }
+}
+
+fn uses_edge_with_svla_conflict(root: &Path, resolved_to: Option<&str>) -> PathBuf {
+    let input = tampered(root, &fixture("live-search"), "conflicts.parquet", |rows| {
+        svla_conflict(rows, resolved_to);
+    });
+    let edges = input.join("edges.parquet");
+    let mut rows = read_rows(&edges);
+    rows.push(edge(SVLA, "uses", SVLA_INFO_JSON));
+    write_rows(&edges, &rows);
+    input
+}
+
+#[test]
+fn a_robot_type_conflict_resolved_to_so101_does_not_block_a_uses_edge() {
+    let temp = TempDir::new("resolved-uses");
+    let declared = "so101_follower (meta/info.json declares robot_type so101_follower)";
+    let input = uses_edge_with_svla_conflict(&temp.0, Some(declared));
+    let snapshot = collect_and_publish(&temp.0, &input, "resolved-uses");
+    let published = read_rows(&snapshot.join("edges.parquet"));
+    assert!(published
+        .iter()
+        .any(|row| text(row, "from") == Some(SVLA) && text(row, "relation") == Some("uses")));
+}
+
+#[test]
+fn an_unresolved_or_non_so101_robot_type_conflict_still_blocks_a_uses_edge() {
+    for (tag, resolved_to) in [
+        ("unresolved", None),
+        (
+            "other-robot",
+            Some("so100_follower (meta/info.json declares robot_type so100_follower)"),
+        ),
+    ] {
+        let temp = TempDir::new(&format!("blocked-uses-{tag}"));
+        let input = uses_edge_with_svla_conflict(&temp.0, resolved_to);
+        let output = priora(&[
+            "collect-search",
+            &path_arg(&input),
+            &path_arg(&temp.0.join("bundle")),
+            "blocked",
+        ]);
+        assert_eq!(output.status.code(), Some(2), "{tag}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(NAME_ONLY),
+            "{tag}"
+        );
+    }
+}
+
+fn publish_fixture_bundle(root: &Path, name: &str, change: Option<Change>) -> Output {
+    let bundle = root.join("bundle");
+    copy_tables(&fixture("bundles").join(name), &bundle);
+    if let Some(change) = change {
+        let mut rows = read_rows(&bundle.join("edges.parquet"));
+        change(&mut rows);
+        write_rows(&bundle.join("edges.parquet"), &rows);
+        write_manifest(&bundle, name);
+    } else {
+        fs::copy(
+            fixture("bundles").join(name).join("manifest.json"),
+            bundle.join("manifest.json"),
+        )
+        .expect("manifest");
+    }
+    priora(&[
+        "publish-layout",
+        &path_arg(&bundle),
+        &path_arg(&root.join("tree")),
+    ])
+}
+
+#[test]
+fn recorded_evaluation_environments_keep_their_describes_edges() {
+    for name in [
+        "latchbench-so101",
+        "so101-evaluation-sources",
+        "so101-search-e1",
+    ] {
+        let temp = TempDir::new(&format!("evaluation-{name}"));
+        success(publish_fixture_bundle(&temp.0, name, None));
+    }
+}
+
+fn drop_run_on_edges(rows: &mut Vec<TableRow>) {
+    rows.retain(|row| text(row, "relation") != Some("run_on"));
+}
+
+#[test]
+fn a_describes_edge_without_evidence_needs_an_evaluation_record() {
+    let temp = TempDir::new("no-evaluation-record");
+    let output = publish_fixture_bundle(&temp.0, "latchbench-so101", Some(drop_run_on_edges));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(NAME_ONLY));
+
+    // A node that is not an evaluation-record asset, whatever its format says.
+    let temp = TempDir::new("plain-asset");
+    let input = tampered(&temp.0, &fixture("live-search"), "nodes.parquet", |rows| {
+        let node = rows
+            .iter_mut()
+            .find(|row| text(row, "id") == Some("neka-nat/kinpy"))
+            .expect("kinpy node");
+        set(node, "format", Some("Docker image"));
+    });
+    let edges = input.join("edges.parquet");
+    let mut rows = read_rows(&edges);
+    name_only_describes_edge(&mut rows);
+    write_rows(&edges, &rows);
+    let output = priora(&[
+        "collect-search",
+        &path_arg(&input),
+        &path_arg(&temp.0.join("bundle")),
+        "plain",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(NAME_ONLY));
 }
