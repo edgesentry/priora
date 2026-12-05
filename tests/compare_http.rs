@@ -311,6 +311,21 @@ fn http_compare_matches_local_directory_compare_and_requests_only_static_files()
     ]));
     assert_eq!(http_out, local_out);
 
+    let local_json = success(priora(&[
+        "compare",
+        "--format=json",
+        &pinned.display().to_string(),
+        &search.display().to_string(),
+    ]));
+    let http_json = success(priora(&[
+        "compare",
+        &server.url("/so101-pinned"),
+        &server.url("/so101-search"),
+        "--format",
+        "json",
+    ]));
+    assert_eq!(http_json, local_json);
+
     let requests = server.requests();
     assert!(
         requests.iter().all(|(method, _)| method == "GET"),

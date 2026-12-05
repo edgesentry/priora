@@ -5,7 +5,15 @@ use crate::ask::{
 };
 use crate::ask_search::{column, conflict_groups, ConflictGroup};
 use crate::bundle::Bundle;
+use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
+use crate::diff_summary::{DiffClaim, DiffConflict, DiffEdge, DiffSummary};
 use crate::parquet::TableRow;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompareFormat {
+    Text,
+    Json,
+}
 
 struct DerivedRows {
     links: Vec<LinkRow>,
@@ -128,6 +136,185 @@ fn conflict_items(groups: &[ConflictGroup]) -> Conflicts {
         items.insert((group.id.clone(), group.subject.clone()), claims);
     }
     items
+}
+
+type EdgeKey = (String, String, String);
+type RawEdges = BTreeMap<EdgeKey, BTreeSet<String>>;
+
+fn raw_edges(rows: &[TableRow]) -> Result<RawEdges, String> {
+    let mut edges = RawEdges::new();
+    for (index, row) in rows.iter().enumerate() {
+        let required = |name| {
+            column(row, name)
+                .ok_or_else(|| format!("error: edge row {} has no non-null '{name}'", index + 1))
+        };
+        let key = (
+            required("from")?.to_owned(),
+            required("to")?.to_owned(),
+            required("relation")?.to_owned(),
+        );
+        edges
+            .entry(key)
+            .or_default()
+            .insert(required("asserting_source")?.to_owned());
+    }
+    Ok(edges)
+}
+
+fn edge_diff(key: &EdgeKey, source: &str, old_source: Option<String>) -> DiffEdge {
+    DiffEdge {
+        from: key.0.clone(),
+        to: key.1.clone(),
+        relation: key.2.clone(),
+        asserting_source: source.to_owned(),
+        old_asserting_source: old_source,
+    }
+}
+
+fn raw_edge_diff(
+    old: &[TableRow],
+    new: &[TableRow],
+) -> Result<(Vec<DiffEdge>, Vec<DiffEdge>), String> {
+    let old = raw_edges(old)?;
+    let new = raw_edges(new)?;
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+
+    for (key, new_sources) in &new {
+        let Some(old_sources) = old.get(key) else {
+            added.extend(
+                new_sources
+                    .iter()
+                    .map(|source| edge_diff(key, source, None)),
+            );
+            continue;
+        };
+        if old_sources == new_sources {
+            continue;
+        }
+        if old_sources.len() == 1 && new_sources.len() == 1 {
+            let old_source = old_sources.iter().next().expect("one old source");
+            let new_source = new_sources.iter().next().expect("one new source");
+            added.push(edge_diff(key, new_source, Some(old_source.clone())));
+            continue;
+        }
+        added.extend(
+            new_sources
+                .difference(old_sources)
+                .map(|source| edge_diff(key, source, None)),
+        );
+        removed.extend(
+            old_sources
+                .difference(new_sources)
+                .map(|source| edge_diff(key, source, None)),
+        );
+    }
+    for (key, old_sources) in &old {
+        if !new.contains_key(key) {
+            removed.extend(
+                old_sources
+                    .iter()
+                    .map(|source| edge_diff(key, source, None)),
+            );
+        }
+    }
+    Ok((added, removed))
+}
+
+type ClaimFingerprint = (String, String, Option<String>);
+
+struct ConflictVersion {
+    status: String,
+    claims: Vec<ClaimFingerprint>,
+    summary: DiffConflict,
+}
+
+fn unresolved_conflicts(
+    groups: &[ConflictGroup],
+) -> Result<BTreeMap<Key, ConflictVersion>, String> {
+    let mut conflicts = BTreeMap::new();
+    for group in groups {
+        let mut evaluated_claims = Vec::with_capacity(group.claims.len());
+        for claim in &group.claims {
+            let raw_kind = claim.evidence_kind.as_deref().ok_or_else(|| {
+                format!(
+                    "error: conflict '{}' has a claim without claim_evidence_kind",
+                    group.id
+                )
+            })?;
+            let evidence_kind = ClaimEvidenceKind::parse(raw_kind).ok_or_else(|| {
+                format!(
+                    "error: conflict '{}' has unknown claim_evidence_kind '{raw_kind}'",
+                    group.id
+                )
+            })?;
+            evaluated_claims.push(ConflictClaim {
+                value: claim.value.clone(),
+                source_url: claim.source_url.clone(),
+                evidence_kind,
+            });
+        }
+        if evaluate_conflict(&evaluated_claims).status != "unresolved" {
+            continue;
+        }
+
+        let mut claims: Vec<ClaimFingerprint> = group
+            .claims
+            .iter()
+            .map(|claim| {
+                (
+                    claim.value.clone(),
+                    claim.source_url.clone(),
+                    claim.evidence_kind.clone(),
+                )
+            })
+            .collect();
+        claims.sort();
+        let summary = DiffConflict {
+            id: group.id.clone(),
+            subject: group.subject.clone(),
+            claims: claims
+                .iter()
+                .map(|(value, source, _)| DiffClaim {
+                    value: value.clone(),
+                    asserting_source: source.clone(),
+                })
+                .collect(),
+        };
+        conflicts.insert(
+            (group.id.clone(), group.subject.clone()),
+            ConflictVersion {
+                status: group.status.clone(),
+                claims,
+                summary,
+            },
+        );
+    }
+    Ok(conflicts)
+}
+
+fn render_json_compare(old: &Bundle, new: &Bundle) -> Result<String, String> {
+    let (added_edges, removed_edges) = raw_edge_diff(&old.edges, &new.edges)?;
+    let old_conflicts = unresolved_conflicts(&conflict_groups(&old.conflicts)?)?;
+    let new_conflicts = unresolved_conflicts(&conflict_groups(&new.conflicts)?)?;
+    let mut changed_conflicts = Vec::new();
+    for (key, version) in new_conflicts {
+        let changed = match old_conflicts.get(&key) {
+            None => true,
+            Some(previous) => {
+                previous.status != version.status || previous.claims != version.claims
+            }
+        };
+        if changed {
+            changed_conflicts.push(version.summary);
+        }
+    }
+    let summary = DiffSummary {
+        added_edges,
+        removed_edges,
+        new_or_changed_conflicts: changed_conflicts,
+    };
+    Ok(format!("{}\n", summary.to_json_string()?))
 }
 
 pub(crate) fn link_row_entry(relation: &str, id: &str, label: &str, source: &str) -> String {
@@ -299,7 +486,14 @@ fn render_compare(
     out
 }
 
-pub(crate) fn compare_loaded_bundles(old: &Bundle, new: &Bundle) -> Result<String, String> {
+pub(crate) fn compare_loaded_bundles(
+    old: &Bundle,
+    new: &Bundle,
+    format: CompareFormat,
+) -> Result<String, String> {
+    if format == CompareFormat::Json {
+        return render_json_compare(old, new);
+    }
     let intents = compile_intents()?;
     let robot_id = pinned_robot_id(&intents)?;
     let old_rows = derive_rows(&old.nodes, &old.edges, &old.conflicts, &intents)?;
@@ -416,6 +610,27 @@ mod tests {
         let old = derive_rows(&old.0, &old.1, &old.2, &intents).expect("old derived rows");
         let new = derive_rows(&new.0, &new.1, &new.2, &intents).expect("new derived rows");
         render_compare("old", "new", "SO-101", &old, &new)
+    }
+
+    #[test]
+    fn multi_source_change_reports_only_new_and_old_sources() {
+        let row = |source: &str| {
+            vec![
+                ("from".to_owned(), Some("from".to_owned())),
+                ("to".to_owned(), Some("to".to_owned())),
+                ("relation".to_owned(), Some("uses".to_owned())),
+                ("asserting_source".to_owned(), Some(source.to_owned())),
+            ]
+        };
+        let old = vec![row("shared"), row("old-only")];
+        let new = vec![row("shared"), row("new-only")];
+        let (added, removed) = raw_edge_diff(&old, &new).expect("raw edge diff");
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].asserting_source, "new-only");
+        assert_eq!(added[0].old_asserting_source, None);
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].asserting_source, "old-only");
+        assert_eq!(removed[0].old_asserting_source, None);
     }
 
     #[test]

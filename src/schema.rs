@@ -510,6 +510,42 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
             schema_resolution_rules_json(),
         );
         root.insert(
+            "diff_summary".to_owned(),
+            serde_json::json!({
+                "description": "Shared three-list JSON summary. compare --format json is a raw two-bundle edges-table diff. preflight --format json will reuse this shape for replacement impact: what would be gained and lost if the pin replaced the public asset, while its in-memory join and default text stay additive.",
+                "added_edges": {
+                    "meaning": "Raw edges or asserting sources present only in the new bundle; a single-source change is one addition and is not also removed.",
+                    "fields": {
+                        "from": "Raw edge from endpoint.",
+                        "to": "Raw edge to endpoint.",
+                        "relation": "Raw edge relation.",
+                        "asserting_source": "Asserting source in the new bundle.",
+                        "old_asserting_source": "Optional old asserting source, present only when an edge in both bundles changed its single source."
+                    }
+                },
+                "removed_edges": {
+                    "meaning": "Raw edges or asserting sources present only in the old bundle.",
+                    "fields": {
+                        "from": "Raw edge from endpoint.",
+                        "to": "Raw edge to endpoint.",
+                        "relation": "Raw edge relation.",
+                        "asserting_source": "Asserting source in the old bundle."
+                    }
+                },
+                "new_or_changed_conflicts": {
+                    "meaning": "Unresolved conflicts introduced in the new bundle or changed in claim set or status; conflicts resolved by the evidence-kind rule are omitted.",
+                    "fields": {
+                        "id": "Conflict identifier.",
+                        "subject": "Conflict subject.",
+                        "claims": {
+                            "value": "Claim value.",
+                            "asserting_source": "Claim source from the conflicts table claim_source_url field."
+                        }
+                    }
+                }
+            }),
+        );
+        root.insert(
             "property_notes".to_owned(),
             serde_json::json!({
                 "license": "normalised to SPDX identifier (e.g. Apache-2.0); raw upstream value is kept in license_raw; unknown or missing licences are null"
