@@ -4829,3 +4829,125 @@ Follow the [LeRobot SO-101 guide](https://huggingface.co/docs/lerobot/so101) to 
         "linked SimulationAsset must not appear in Unlinked but named SO-101:\n{unlinked_section}"
     );
 }
+
+#[test]
+fn rebuild_comments_do_not_claim_license_is_stored_exactly_as_written() {
+    let rebuild_src = include_str!("rebuild.rs");
+    assert!(
+        !rebuild_src.contains("license is the card's front-matter value exactly as written"),
+        "src/rebuild.rs still contains stale comment claiming license is stored exactly as written"
+    );
+    assert!(
+        !rebuild_src.contains("The license is the card's front-matter value exactly as written"),
+        "src/rebuild.rs still contains stale comment claiming The license is stored exactly as written"
+    );
+}
+
+#[test]
+fn license_raw_is_bounded_to_maximum_length_on_collection_and_validation() {
+    use crate::bundle::validate_bundle_rows;
+
+    let dir = format!(
+        "{}/priora-license-raw-max-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&dir);
+    let _guard = TempDirGuard(dir.clone());
+    let pins_dir = format!("{dir}/pins");
+    let parquet_dir = format!("{dir}/parquet");
+    fs::create_dir_all(format!("{pins_dir}/so-arm100")).expect("robot pins dir");
+    fs::create_dir_all(format!("{pins_dir}/ds-long")).expect("ds-long dir");
+    fs::create_dir_all(&parquet_dir).expect("parquet dir");
+
+    fs::write(
+        format!("{pins_dir}/so-arm100/LICENSE"),
+        "Apache License\nVersion 2.0, January 2004\n",
+    )
+    .expect("robot license");
+    fs::write(
+        format!("{pins_dir}/so-arm100/README.md"),
+        "See [URDF](https://github.com/TheRobotStudio/SO-ARM100/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Simulation/SO101/so101_new_calib.urdf)\n",
+    )
+    .expect("robot readme");
+    let long_license = "x".repeat(500);
+    fs::write(
+        format!("{pins_dir}/ds-long/README.md"),
+        format!("---\nlicense: {long_license}\n---\n"),
+    )
+    .expect("ds-long readme");
+    fs::write(
+        format!("{pins_dir}/ds-long/info.json"),
+        r#"{"codebase_version": "v2.0", "robot_type": "so101_follower"}"#,
+    )
+    .expect("ds-long info.json");
+
+    let manifest = r#"{
+  "nodes": [
+    {
+      "id": "SO-101",
+      "kind": "Robot",
+      "label": "SO-101",
+      "source_url": "https://github.com/TheRobotStudio/SO-ARM100",
+      "retrieved_at": "2026-11-29T00:00:00Z",
+      "license_file": "so-arm100/LICENSE"
+    },
+    {
+      "id": "org/ds-long",
+      "kind": "Dataset",
+      "label": "DS Long",
+      "source_url": "https://huggingface.co/datasets/org/ds-long",
+      "retrieved_at": "2026-11-29T00:00:00Z",
+      "info_json_url": "https://huggingface.co/datasets/org/ds-long/blob/0000000000000000000000000000000000000000/meta/info.json",
+      "card": "ds-long/README.md",
+      "info_json": "ds-long/info.json"
+    }
+  ]
+}"#;
+    fs::write(format!("{pins_dir}/manifest.json"), manifest).expect("manifest");
+    let doc = crate::rebuild::rebuild_document(&pins_dir).expect("rebuild");
+    let nodes = crate::parquet::nodes_table(&doc).expect("nodes_table");
+    let ds_row = crate::parquet::table_rows(&nodes)
+        .into_iter()
+        .find(|row| {
+            row.iter()
+                .any(|(k, v)| k == "id" && v.as_deref() == Some("org/ds-long"))
+        })
+        .expect("ds-long row");
+    let raw_val = ds_row
+        .iter()
+        .find(|(k, _)| k == "license_raw")
+        .and_then(|(_, v)| v.as_deref())
+        .expect("license_raw present");
+    assert!(
+        raw_val.chars().count() <= 256,
+        "license_raw exceeded max length 256: len={}",
+        raw_val.chars().count()
+    );
+
+    let oversize_row = vec![
+        ("id".to_owned(), Some("org/ds-long".to_owned())),
+        ("kind".to_owned(), Some("Dataset".to_owned())),
+        ("label".to_owned(), Some("DS Long".to_owned())),
+        (
+            "source_url".to_owned(),
+            Some("https://huggingface.co/datasets/org/ds-long".to_owned()),
+        ),
+        (
+            "retrieved_at".to_owned(),
+            Some("2026-11-29T00:00:00Z".to_owned()),
+        ),
+        ("license_raw".to_owned(), Some(long_license)),
+        (
+            "info_json_url".to_owned(),
+            Some("https://huggingface.co/datasets/org/ds-long/raw/main/meta/info.json".to_owned()),
+        ),
+    ];
+    let violations = validate_bundle_rows(&[oversize_row], &[], &[]);
+    assert!(
+        violations
+            .iter()
+            .any(|v| v.contains("license_raw") && v.contains("maximum length")),
+        "expected license_raw max-length violation, got {violations:?}"
+    );
+}

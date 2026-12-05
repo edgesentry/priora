@@ -63,6 +63,28 @@ pub(crate) fn card_license(card: &str) -> Option<&str> {
 // Small, explicit mapping from upstream licence spellings to SPDX identifiers.
 // Unrecognised or ambiguous strings return None so they stay null in the
 // normalised column and are never guessed.
+pub(crate) const MAX_LICENSE_RAW_LEN: usize = 256;
+
+pub(crate) fn clamp_license_raw(raw: &str) -> String {
+    raw.chars().take(MAX_LICENSE_RAW_LEN).collect()
+}
+
+pub(crate) fn push_license_fields(
+    fields: &mut Vec<(&'static str, crate::json::Json)>,
+    raw: Option<&str>,
+) {
+    let Some(raw) = raw.filter(|s| !s.is_empty()) else {
+        return;
+    };
+    if let Some(normalized) = normalize_license(raw) {
+        fields.push(("license", crate::json::string_value(normalized)));
+    }
+    fields.push((
+        "license_raw",
+        crate::json::string_value(&clamp_license_raw(raw)),
+    ));
+}
+
 pub(crate) fn normalize_license(raw: &str) -> Option<&'static str> {
     let key = raw
         .trim()
