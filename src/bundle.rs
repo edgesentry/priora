@@ -356,12 +356,13 @@ fn manifest(snapshot_id: &str, counts: &[usize; 3]) -> Json {
 
 pub(crate) fn validate_snapshot_id(snapshot_id: &str) -> Result<(), String> {
     if snapshot_id.is_empty()
+        || snapshot_id.starts_with('.')
         || !snapshot_id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
     {
         return Err(format!(
-            "error: invalid snapshot id '{snapshot_id}': use only ASCII letters, digits, '.', '_', and '-'"
+            "error: invalid snapshot id '{snapshot_id}': must start with a letter, digit, '_' or '-' and use only ASCII letters, digits, '.', '_', and '-'"
         ));
     }
     Ok(())

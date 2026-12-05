@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Arc, Barrier};
+use std::thread;
 
 use priora::sha256::hex_digest;
 use serde_json::Value;
@@ -104,6 +106,14 @@ fn write_json(path: &Path, value: &Value) {
     let mut bytes = serde_json::to_vec_pretty(value).expect("serialize JSON");
     bytes.push(b'\n');
     fs::write(path, bytes).expect("write JSON");
+}
+
+fn assert_manifest_checksums(manifest_path: &Path, snapshot_dir: &Path) {
+    let manifest = json(manifest_path);
+    for (name, entry) in manifest["files"].as_object().expect("files object") {
+        let actual = hex_digest(&fs::read(snapshot_dir.join(name)).expect("checksummed file"));
+        assert_eq!(entry["sha256"].as_str(), Some(actual.as_str()), "{name}");
+    }
 }
 
 #[test]
@@ -282,6 +292,199 @@ fn an_invalid_bundle_exits_two_and_writes_nothing() {
     let out = temp.0.join("out");
     failure(&publish(&bundle, &out), "row count mismatch");
     assert!(!out.exists(), "invalid input created output");
+}
+
+#[test]
+fn dot_snapshot_ids_are_rejected_by_bundle_and_publish_layout() {
+    let temp = TempDir::new("dot-snapshot-ids");
+    let source = fixture("bundles/so101-search");
+    for (tag, id) in [("dot", "."), ("dotdot", "..")] {
+        let bundle = temp.0.join(format!("bundle-{tag}"));
+        copy_bundle(&source, &bundle);
+        let manifest_path = bundle.join("manifest.json");
+        let mut manifest = json(&manifest_path);
+        manifest["snapshot_id"] = Value::String(id.to_owned());
+        write_json(&manifest_path, &manifest);
+
+        let out = temp.0.join(format!("out-{tag}"));
+        let before = tree(&temp.0);
+        failure(
+            &publish(&bundle, &out),
+            &format!("invalid snapshot id '{id}'"),
+        );
+        assert_eq!(tree(&temp.0), before);
+        assert!(
+            !out.exists()
+                || fs::read_dir(&out)
+                    .expect("output directory")
+                    .next()
+                    .is_none(),
+            "invalid snapshot id created output"
+        );
+
+        let bundled = temp.0.join(format!("b-{tag}"));
+        let before = tree(&temp.0);
+        failure(
+            &priora(&[
+                "bundle",
+                source.to_str().expect("UTF-8 fixture path"),
+                bundled.to_str().expect("UTF-8 bundle path"),
+                id,
+            ]),
+            &format!("invalid snapshot id '{id}'"),
+        );
+        assert_eq!(tree(&temp.0), before);
+        assert!(
+            !bundled.exists()
+                || fs::read_dir(&bundled)
+                    .expect("bundle output directory")
+                    .next()
+                    .is_none(),
+            "invalid snapshot id created a bundle"
+        );
+    }
+}
+
+#[test]
+fn stale_staging_and_pointer_files_do_not_block_publishing() {
+    let temp = TempDir::new("stale-staging");
+    let bundle = fixture("bundles/so101-search");
+    let out = temp.0.join("out");
+    let stale = out.join("v1/snapshots/.tmp-so101-search-1-0");
+    fs::create_dir_all(&stale).expect("stale staging directory");
+    fs::write(stale.join("nodes.parquet"), b"partial").expect("stale staging file");
+    let stale_pointer = out.join("v1/latest/.manifest.json.1.tmp");
+    fs::create_dir_all(stale_pointer.parent().expect("pointer parent")).expect("latest directory");
+    fs::write(&stale_pointer, b"stale pointer").expect("stale pointer file");
+
+    success(publish(&bundle, &out));
+    let snapshot_dir = out.join("v1/snapshots/so101-search");
+    assert_eq!(
+        tree(&snapshot_dir)
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "conflicts.parquet",
+            "edges.parquet",
+            "manifest.json",
+            "nodes.parquet",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(snapshot_dir.join("manifest.json")).expect("snapshot manifest"),
+        include_str!("golden/publish_layout/v1/snapshots/so101-search/manifest.json")
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("v1/latest/manifest.json")).expect("pointer"),
+        include_str!("golden/publish_layout/v1/latest/manifest.json")
+    );
+    for name in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+        assert_eq!(
+            fs::read(snapshot_dir.join(name)).expect("published table"),
+            fs::read(bundle.join(name)).expect("fixture table")
+        );
+    }
+    assert_eq!(
+        fs::read(stale.join("nodes.parquet")).expect("untouched stale staging file"),
+        b"partial"
+    );
+    assert_eq!(
+        fs::read(&stale_pointer).expect("untouched stale pointer"),
+        b"stale pointer"
+    );
+
+    let before = tree(&out);
+    success(publish(&bundle, &out));
+    assert_eq!(tree(&out), before, "second publication was not idempotent");
+}
+
+#[test]
+fn a_partial_final_snapshot_is_refused_without_replacing_it_or_the_pointer() {
+    let temp = TempDir::new("partial-final");
+    let bundle = fixture("bundles/so101-search");
+    let out = temp.0.join("out");
+    let snapshot_dir = out.join("v1/snapshots/so101-search");
+    fs::create_dir_all(&snapshot_dir).expect("partial snapshot directory");
+    fs::write(snapshot_dir.join("nodes.parquet"), b"truncated").expect("partial table");
+    let before = tree(&snapshot_dir);
+
+    // A partial final snapshot is refused as immutable; only this run's staging is removed.
+    let output = publish(&bundle, &out);
+    let differing = snapshot_dir.join("nodes.parquet");
+    failure(
+        &output,
+        &format!("immutable snapshot file '{}'", differing.display()),
+    );
+    assert_eq!(tree(&snapshot_dir), before);
+    assert!(!out.join("v1/latest/manifest.json").exists());
+    let entries = fs::read_dir(out.join("v1/snapshots"))
+        .expect("snapshots directory")
+        .map(|entry| {
+            entry
+                .expect("snapshot entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(entries, ["so101-search"]);
+}
+
+#[test]
+fn concurrent_publishers_are_idempotent_and_leave_no_staging_files() {
+    let temp = TempDir::new("concurrent");
+    let bundle = fixture("bundles/so101-search");
+    for iteration in 0..20 {
+        let out = temp.0.join(format!("out-{iteration}"));
+        let barrier = Arc::new(Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let barrier = Arc::clone(&barrier);
+            let bundle = bundle.clone();
+            let out = out.clone();
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                let args = [
+                    "publish-layout".into(),
+                    bundle.to_string_lossy().into_owned(),
+                    out.to_string_lossy().into_owned(),
+                ];
+                priora::cli::run(&args)
+            }));
+        }
+        for handle in handles {
+            handle
+                .join()
+                .expect("publisher thread")
+                .expect("concurrent publish-layout");
+        }
+
+        assert_eq!(
+            tree(&out).keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "v1/latest/manifest.json",
+                "v1/snapshots/so101-search/conflicts.parquet",
+                "v1/snapshots/so101-search/edges.parquet",
+                "v1/snapshots/so101-search/manifest.json",
+                "v1/snapshots/so101-search/nodes.parquet",
+            ]
+        );
+        let snapshot_dir = out.join("v1/snapshots/so101-search");
+        let snapshots = fs::read_dir(out.join("v1/snapshots"))
+            .expect("snapshots directory")
+            .map(|entry| {
+                entry
+                    .expect("snapshot entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(snapshots, ["so101-search"]);
+        assert_manifest_checksums(&snapshot_dir.join("manifest.json"), &snapshot_dir);
+        assert_manifest_checksums(&out.join("v1/latest/manifest.json"), &snapshot_dir);
+    }
 }
 
 #[test]
