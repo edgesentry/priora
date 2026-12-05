@@ -6,7 +6,8 @@
         "label": "string",
         "source_url": "iri",
         "retrieved_at": "datetime",
-        "license": "string"
+        "license": "string",
+        "license_raw": "string"
       },
       "unique_properties": []
     },
@@ -17,6 +18,7 @@
         "source_url": "iri",
         "retrieved_at": "datetime",
         "license": "string",
+        "license_raw": "string",
         "format": "string",
         "overview_commit": "string",
         "overview_commit_asserting_source": "iri",
@@ -32,6 +34,7 @@
         "source_url": "iri",
         "retrieved_at": "datetime",
         "license": "string",
+        "license_raw": "string",
         "info_json_url": "iri",
         "codebase_version": "string"
       },
@@ -43,7 +46,8 @@
         "label": "string",
         "source_url": "iri",
         "retrieved_at": "datetime",
-        "license": "string"
+        "license": "string",
+        "license_raw": "string"
       },
       "unique_properties": []
     },
@@ -54,6 +58,7 @@
         "source_url": "iri",
         "retrieved_at": "datetime",
         "license": "string",
+        "license_raw": "string",
         "model_version": "string",
         "environment_version": "string",
         "seed": "string",
@@ -81,6 +86,7 @@
         "source_url": "iri",
         "retrieved_at": "datetime",
         "license": "string",
+        "license_raw": "string",
         "model_version": "string",
         "hardware_version": "string",
         "seed": "string",

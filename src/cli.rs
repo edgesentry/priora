@@ -33,7 +33,8 @@ Usage: priora schema
 
 No arguments. Prints one JSON object with `labels` (node kinds and properties), \
 `relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source), \
-`claim_evidence_kinds`, and `conflict_resolution_rules`.
+`claim_evidence_kinds`, `conflict_resolution_rules`, and `property_notes` (`license` is \
+normalised to SPDX; raw upstream values stay in `license_raw`).
 
 Use this before writing Intent JSON for `priora query`. \
 Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match). \

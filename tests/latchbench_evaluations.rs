@@ -9,13 +9,14 @@ use parquet::record::Field;
 type Row = Vec<(String, Option<String>)>;
 const R: &str = "2026-12-02T09:50:16Z";
 const S: &str = "https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90";
-const NODE_COLUMNS: [&str; 12] = [
+const NODE_COLUMNS: [&str; 13] = [
     "id",
     "kind",
     "environment_version",
     "format",
     "label",
     "license",
+    "license_raw",
     "metric",
     "model_version",
     "retrieved_at",
@@ -200,6 +201,7 @@ fn collector_reproduces_the_bundle_and_exact_recorded_cells() {
                     "IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc",
                 ),
                 ("license", "Apache-2.0"),
+                ("license_raw", "License Apache-2.0."),
                 ("metric", "telemetry-vs-oracle gap-closure"),
                 ("model_version", "GR00T N1.7 v0 and v1 fine-tunes"),
             ],

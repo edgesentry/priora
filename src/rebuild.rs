@@ -3,6 +3,7 @@ use std::fs;
 use crate::conflict::{conflict_json, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::{
     apache_license, card_datasets, card_license, derivation_commits, overview_commit,
+    push_license_fields,
 };
 use crate::json::{obj, serialize_snapshot, string_value, text, Json, Parser};
 
@@ -131,7 +132,8 @@ fn read_pin(pins_dir: &str, relative: &str) -> Result<String, String> {
 }
 
 // A Dataset node from its manifest entry plus the pinned card and info.json.
-// The license is the card's front-matter value exactly as written and the
+// The license is normalised to SPDX from the card's front-matter value
+// (with the raw upstream value kept in license_raw) and the
 // codebase_version the info.json's own string; a robot_type of
 // so101_follower asserts a `uses` edge to the Robot, a robot_type of
 // so100_follower asserts nothing, and a so100_follower on a dataset whose
@@ -164,9 +166,7 @@ fn rebuild_dataset(
         ("source_url", string_value(source_url)),
         ("retrieved_at", string_value(retrieved_at)),
     ];
-    if let Some(license) = card_license(&card) {
-        fields.push(("license", string_value(license)));
-    }
+    push_license_fields(&mut fields, card_license(&card));
     fields.push(("info_json_url", string_value(info_json_url)));
     if let Some(version) = info.get("codebase_version").and_then(Json::as_str) {
         fields.push(("codebase_version", string_value(version)));
@@ -206,7 +206,8 @@ fn rebuild_dataset(
 }
 
 // A Model node from its manifest entry plus the pinned README card. The
-// license is the card's front-matter value exactly as written. The card
+// license is normalised to SPDX from the card's front-matter value (with the
+// raw upstream value kept in license_raw). The card
 // asserts a `derived_from` edge to each Dataset the manifest lists whose
 // repository it names in its front matter — no name, or a name no manifest
 // Dataset carries, asserts nothing — and each edge's asserting_source is the
@@ -233,9 +234,7 @@ fn rebuild_model(
         ("source_url", string_value(source_url)),
         ("retrieved_at", string_value(retrieved_at)),
     ];
-    if let Some(license) = card_license(&card) {
-        fields.push(("license", string_value(license)));
-    }
+    push_license_fields(&mut fields, card_license(&card));
 
     let named = card_datasets(&card);
     for dataset in datasets {
@@ -268,9 +267,7 @@ fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, Strin
         ("source_url", string_value(source_url)),
         ("retrieved_at", string_value(retrieved_at)),
     ];
-    if let Some(license) = apache_license(&license_text) {
-        fields.push(("license", string_value(license)));
-    }
+    push_license_fields(&mut fields, apache_license(&license_text));
     Ok(obj(fields))
 }
 
@@ -323,9 +320,7 @@ fn rebuild_simulation_asset(
         ("source_url", string_value(source_url)),
         ("retrieved_at", string_value(retrieved_at)),
     ];
-    if let Some(license) = license {
-        fields.push(("license", string_value(license)));
-    }
+    push_license_fields(&mut fields, license);
     if let Some(asset_format) = stated_format {
         fields.push(("format", string_value(asset_format)));
     }

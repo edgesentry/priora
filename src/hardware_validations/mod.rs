@@ -9,7 +9,7 @@
 //!
 //! ## `RealHardwareValidation` properties
 //!
-//! Shared node fields: `id`, `label`, `source_url`, `retrieved_at`, `license`.
+//! Shared node fields: `id`, `label`, `source_url`, `retrieved_at`, `license`, `license_raw`.
 //! Validation provenance (absent values stay null in Parquet): `model_version`,
 //! `hardware_version`, `seed`, `metric`, `score`.
 //!
@@ -29,6 +29,7 @@ use crate::bundle::{load_bundle, validate_bundle_rows};
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
+use crate::front_matter::{clamp_license_raw, normalize_license};
 use crate::json::{obj, string_value, text, Json, Parser};
 use crate::parquet::{
     conflicts_table, edges_table, nodes_table, table_rows, write_table, Table, TableRow,
@@ -410,8 +411,18 @@ fn validation_document(record: &Json) -> Result<Json, String> {
                     "license",
                     if license.is_empty() {
                         Json::Null
+                    } else if let Some(normalized) = normalize_license(license) {
+                        string_value(normalized)
                     } else {
-                        string_value(license)
+                        Json::Null
+                    },
+                ),
+                (
+                    "license_raw",
+                    if license.is_empty() {
+                        Json::Null
+                    } else {
+                        string_value(&clamp_license_raw(license))
                     },
                 ),
                 ("metric", Json::Null),
@@ -1109,5 +1120,63 @@ mod tests {
             Err(message) => message,
         };
         assert!(err.contains("states a score"), "{err}");
+    }
+
+    #[test]
+    fn hardware_validation_normalises_license_and_emits_license_raw() {
+        let lower_json = linkable_leaderboard_records_json()
+            .replace(
+                "\"as_on_page\": \"Apache-2.0\"",
+                "\"as_on_page\": \"apache-2.0\"",
+            )
+            .replace(
+                "policy checkpoint act-so101-v3.",
+                "policy checkpoint act-so101-v3. apache-2.0",
+            );
+        let path = std::env::temp_dir().join(format!(
+            "priora-hardware-license-norm-{}",
+            std::process::id()
+        ));
+        fs::write(&path, lower_json).expect("write records");
+        let (nodes, _, _, _, _) =
+            hardware_validation_tables_from_records(path.to_str().expect("path"))
+                .expect("tables from linkable record");
+        let _ = fs::remove_file(&path);
+        let node_rows = table_rows(&nodes);
+        let validation = node_rows
+            .iter()
+            .find(|row| column(row, "kind") == Some(REAL_HARDWARE_VALIDATION_KIND))
+            .expect("RealHardwareValidation row");
+        assert_eq!(column(validation, "license"), Some("Apache-2.0"));
+        assert_eq!(column(validation, "license_raw"), Some("apache-2.0"));
+
+        let unknown_json = linkable_leaderboard_records_json()
+            .replace(
+                "\"as_on_page\": \"Apache-2.0\"",
+                "\"as_on_page\": \"custom-vendor-1.0\"",
+            )
+            .replace(
+                "policy checkpoint act-so101-v3.",
+                "policy checkpoint act-so101-v3. custom-vendor-1.0",
+            );
+        let path2 = std::env::temp_dir().join(format!(
+            "priora-hardware-license-unknown-{}",
+            std::process::id()
+        ));
+        fs::write(&path2, unknown_json).expect("write unknown records");
+        let (nodes2, _, _, _, _) =
+            hardware_validation_tables_from_records(path2.to_str().expect("path"))
+                .expect("tables from unknown license record");
+        let _ = fs::remove_file(&path2);
+        let node_rows2 = table_rows(&nodes2);
+        let validation2 = node_rows2
+            .iter()
+            .find(|row| column(row, "kind") == Some(REAL_HARDWARE_VALIDATION_KIND))
+            .expect("RealHardwareValidation row");
+        assert_eq!(column(validation2, "license"), None);
+        assert_eq!(
+            column(validation2, "license_raw"),
+            Some("custom-vendor-1.0")
+        );
     }
 }

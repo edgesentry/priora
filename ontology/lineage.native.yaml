@@ -128,6 +128,9 @@ properties:
   - name: license
     owner_class: Robot
     datatype: string
+  - name: license_raw
+    owner_class: Robot
+    datatype: string
   - name: id
     owner_class: SimulationAsset
     datatype: string
@@ -141,6 +144,9 @@ properties:
     owner_class: SimulationAsset
     datatype: datetime
   - name: license
+    owner_class: SimulationAsset
+    datatype: string
+  - name: license_raw
     owner_class: SimulationAsset
     datatype: string
   - name: format
@@ -173,6 +179,9 @@ properties:
   - name: license
     owner_class: Dataset
     datatype: string
+  - name: license_raw
+    owner_class: Dataset
+    datatype: string
   - name: info_json_url
     owner_class: Dataset
     datatype: iri
@@ -194,6 +203,9 @@ properties:
   - name: license
     owner_class: Model
     datatype: string
+  - name: license_raw
+    owner_class: Model
+    datatype: string
   - name: id
     owner_class: SimulationEvaluation
     datatype: string
@@ -207,6 +219,9 @@ properties:
     owner_class: SimulationEvaluation
     datatype: datetime
   - name: license
+    owner_class: SimulationEvaluation
+    datatype: string
+  - name: license_raw
     owner_class: SimulationEvaluation
     datatype: string
   - name: model_version
@@ -258,6 +273,9 @@ properties:
     owner_class: RealHardwareValidation
     datatype: datetime
   - name: license
+    owner_class: RealHardwareValidation
+    datatype: string
+  - name: license_raw
     owner_class: RealHardwareValidation
     datatype: string
   - name: model_version
