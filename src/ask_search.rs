@@ -11,6 +11,7 @@ use crate::embedded::{
 };
 use crate::parquet::{read_table, row_text, TableRow};
 use crate::rebuild::names_so101;
+use crate::skipped::{read_skipped_table, render_skipped_section};
 use crate::traverse::cypher_ident;
 
 // ---- ask-search: the widened questions on the recorded tables ----
@@ -24,8 +25,8 @@ use crate::traverse::cypher_ident;
 // The three committed linked-asset intents answer the earlier question over
 // the widened slice, and the committed unlinked intents answer which
 // datasets and simulation assets stay unlinked with an unresolved conflict
-// and which conflict is why. `live-search` prints this same answer, plus the
-// fetch-time notes no Parquet table carries.
+// and which conflict is why. An optional skipped.parquet sidecar appends its
+// fixed-reason collection skips. `live-search` prints this same answer.
 
 // The committed unlinked-with-conflict intents, executed in this order.
 pub(crate) const UNLINKED_INTENTS: [&str; 2] = [
@@ -609,5 +610,6 @@ pub(crate) fn ask_search_parquet_dir(parquet_dir: &str) -> Result<String, String
         &mut conn, &unlinked, &groups, &robot_id, &nodes, &edges, &links,
     )?);
     out.push_str(&render_unresolved_conflicts(&conflicts)?);
+    out.push_str(&render_skipped_section(&read_skipped_table(parquet_dir)?));
     Ok(out)
 }

@@ -84,14 +84,16 @@ with the local bundle reader before writing only beneath OUT_DIR/v1, with no net
 Publish-layout refuses tables, columns or values outside the allow-list; `uses` and `describes` \
 edges must be backed by a declared or stated claim, never a name match alone. Every string value \
 is length-bounded in characters: only ids, relationships, source URLs and short values are \
-published, never upstream document bodies. The three Parquet tables are copied byte-for-byte to \
-v1/snapshots/<snapshot_id>/ beside manifest.json. The snapshot manifest has format \
+published, never upstream document bodies. The three required Parquet tables and optional \
+skipped.parquet are copied byte-for-byte to v1/snapshots/<snapshot_id>/ beside manifest.json. \
+When present, skipped.parquet is allow-listed and included in both manifests; `ask-search` then \
+appends a `Skipped during collection` section of ids and fixed reason codes. The snapshot manifest has format \
 priora-snapshot and records data_format_major, snapshot_id, schema_version, \
 min_priora_version, and each table's row count and sha256.
 
 v1/latest/manifest.json is a priora-snapshot-pointer manifest with the same compatibility \
 fields, a relative snapshot_path (snapshots/<snapshot_id>), and sha256 values for the snapshot \
-manifest and all three tables. It is replaced by a temporary-file rename after the snapshot is \
+manifest and all published tables, including skipped.parquet when present. It is replaced by a temporary-file rename after the snapshot is \
 complete and verified. Remote base URLs are intentionally not recorded.
 
 Snapshots are staged under a hidden `.tmp-` directory next to the final one and renamed into \
@@ -115,7 +117,8 @@ checksums, and byte lengths. Manifest checksums are verified when listed.
 Snapshot objects are sorted lexicographically by destination key and written first. All \
 v<N>/latest/manifest.json pointer objects follow, also sorted by key, so every latest pointer is \
 last. Expected snapshot objects are nodes.parquet, edges.parquet, conflicts.parquet, and \
-manifest.json. Hidden .tmp- staging directories are ignored.
+manifest.json, plus optional skipped.parquet when listed in the snapshot manifest. That sidecar \
+is what lets a cached `ask-search` append `Skipped during collection`. Hidden .tmp- staging directories are ignored.
 
 --key-prefix <PREFIX> prepends PREFIX/ to every destination key while source stays tree-relative. \
 Prefixes have no leading slash and no empty, '.' or '..' components. Without it, key equals source.
@@ -243,10 +246,13 @@ Commands:
   ask-hardware-validations <BUNDLE_DIR> Answer real-hardware validation and absence intents
   live-search <OUT_DIR>                 Fetch metadata only, live and unauthenticated, per the
                                         named committed public search, widening the pinned
-                                        sources' slice, write OUT_DIR's three Parquet tables,
-                                        then print the widened answer `ask-search` prints
-  ask-search <PARQUET_DIR>              No network: load the directory's three Parquet tables into
-                                        the in-memory Relate engine with the recorded conflicts
+                                        sources' slice, write OUT_DIR's three Parquet tables and
+                                        optional skipped.parquet, then print the answer `ask-search`
+                                        prints, including `Skipped during collection` when skips exist
+  ask-search <PARQUET_DIR>              No network: load the directory's three Parquet tables and
+                                        optional skipped.parquet; append `Skipped during collection`
+                                        with sorted ids and fixed reason codes when skips exist. Load
+                                        the tables into the in-memory Relate engine with the recorded conflicts
                                         as Conflict nodes, answer the committed linked and
                                         unlinked-with-conflict intents, and print each link's
                                         asserting source, the unlinked-but-named-SO-101 rows,

@@ -16,7 +16,7 @@ use parquet::schema::parser::parse_message_type;
 use crate::conflict::ClaimEvidenceKind;
 use crate::json::{text, Json};
 
-// ---- parquet: priora's three tables ----
+// ---- parquet: priora's graph tables and optional skip sidecar ----
 //
 // `live` writes what it fetched as three flat Parquet tables and `ask` reads
 // them back: nodes (id, kind, and every property column the nodes carry, all
@@ -385,14 +385,15 @@ fn read_table_file(file: fs::File, source: &str) -> Result<Vec<TableRow>, String
 // Column names and row order the production writers use: nodes are id, kind,
 // then every other property name sorted, rows sorted by id then kind; edges
 // are from, to, relation, asserting_source, rows sorted on those four
-// strings; conflicts use the fixed nine-column claim layout, rows sorted.
+// strings; conflicts use the fixed nine-column claim layout, rows sorted;
+// skipped uses id, source_url, reason, rows sorted by id then reason.
 pub fn table_with_production_columns_named(
     file_name: &str,
     present: &[String],
     rows: &[TableRow],
 ) -> Result<Table, String> {
     let kind = production_table_kind(file_name).ok_or_else(|| {
-        format!("error: '{file_name}' is not a nodes, edges, or conflicts Parquet table")
+        format!("error: '{file_name}' is not a nodes, edges, conflicts, or skipped Parquet table")
     })?;
     let names = production_column_order(kind, present)?;
     let mut rows = rows.to_vec();
@@ -414,6 +415,27 @@ pub fn table_with_production_columns_named(
     Ok(Table { columns })
 }
 
+// Caller-chosen column order, including empty tables. Production writers
+// go through table_with_production_columns_named; this keeps the given
+// names and order so a fixture can represent an invalid sidecar schema.
+pub fn table_with_named_columns(names: &[&str], rows: &[TableRow]) -> Table {
+    let columns = names
+        .iter()
+        .map(|name| {
+            let values = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .find(|(column, _)| column == name)
+                        .and_then(|(_, value)| value.clone())
+                })
+                .collect();
+            ((*name).to_owned(), values)
+        })
+        .collect();
+    Table { columns }
+}
+
 fn production_table_kind(file_name: &str) -> Option<&'static str> {
     let name = std::path::Path::new(file_name)
         .file_name()
@@ -423,6 +445,7 @@ fn production_table_kind(file_name: &str) -> Option<&'static str> {
         "nodes.parquet" => Some("nodes"),
         "edges.parquet" => Some("edges"),
         "conflicts.parquet" => Some("conflicts"),
+        "skipped.parquet" => Some("skipped"),
         _ => None,
     }
 }
@@ -462,6 +485,22 @@ fn production_column_order(kind: &str, present: &[String]) -> Result<Vec<String>
                         "from" | "to" | "relation" | "asserting_source"
                     )
                 })
+                .cloned()
+                .collect();
+            rest.sort();
+            names.extend(rest);
+            Ok(names)
+        }
+        "skipped" => {
+            let mut names = Vec::new();
+            for name in ["id", "source_url", "reason"] {
+                if has(name) {
+                    names.push(name.to_owned());
+                }
+            }
+            let mut rest: Vec<String> = present
+                .iter()
+                .filter(|name| !matches!(name.as_str(), "id" | "source_url" | "reason"))
                 .cloned()
                 .collect();
             rest.sort();
@@ -533,6 +572,12 @@ fn sort_rows_for_production(kind: &str, rows: &mut [TableRow]) {
                     row_cell(left, "asserting_source").cmp(&row_cell(right, "asserting_source"))
                 })
         }),
+        "skipped" => rows.sort_by(|left, right| {
+            row_cell(left, "id")
+                .cmp(&row_cell(right, "id"))
+                .then_with(|| row_cell(left, "reason").cmp(&row_cell(right, "reason")))
+                .then_with(|| row_cell(left, "source_url").cmp(&row_cell(right, "source_url")))
+        }),
         "conflicts" => rows.sort_by(|left, right| {
             [
                 "conflict_id",
@@ -584,17 +629,32 @@ impl Drop for TempFileGuard {
     }
 }
 
-// Read one fetched Parquet table from bytes via a private temp file cleaned up on Drop.
-pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRow>, String> {
+fn stage_parquet_bytes(bytes: &[u8], source: &str) -> Result<(PathBuf, TempFileGuard), String> {
     let seq = TEMP_PARQUET_SEQ.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
         "priora-parquet-{}-{seq}.parquet",
         std::process::id()
     ));
-    let _guard = TempFileGuard(path.clone());
     fs::write(&path, bytes)
         .map_err(|error| format!("error: cannot stage parquet '{source}': {error}"))?;
+    Ok((path.clone(), TempFileGuard(path)))
+}
+
+// Read one fetched Parquet table from bytes via a private temp file cleaned up on Drop.
+pub(crate) fn read_table_bytes(bytes: &[u8], source: &str) -> Result<Vec<TableRow>, String> {
+    let (path, _guard) = stage_parquet_bytes(bytes, source)?;
     let file = fs::File::open(&path)
         .map_err(|error| format!("error: cannot read staged parquet '{source}': {error}"))?;
     read_table_file(file, source)
+}
+
+// Column names in file schema order, including tables that have no rows.
+pub(crate) fn read_table_column_names_bytes(
+    bytes: &[u8],
+    source: &str,
+) -> Result<Vec<String>, String> {
+    let (path, _guard) = stage_parquet_bytes(bytes, source)?;
+    read_table_column_names(path.to_str().ok_or_else(|| {
+        format!("error: cannot read staged parquet '{source}': path is not UTF-8")
+    })?)
 }

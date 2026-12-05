@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use priora::parquet::{read_table, table_with_production_columns_named, write_table};
+use priora::parquet::{
+    read_table, table_with_named_columns, table_with_production_columns_named, write_table,
+};
 use priora::sha256::hex_digest;
 use serde_json::Value;
 
@@ -764,6 +766,59 @@ fn recorded_h1_tree_schema_query_and_offline_reuse() {
 }
 
 #[test]
+fn published_skipped_sidecar_is_fetched_verified_cached_and_answered() {
+    use priora::skipped::{write_skipped_table, SkipReason, SkippedCandidate};
+
+    let temp = TempDir::new("skipped-sidecar");
+    let bundle = temp.0.join("bundle");
+    fs::create_dir(&bundle).expect("bundle directory");
+    for entry in fs::read_dir(fixture("fixtures/bundles/so101-search")).expect("fixture bundle") {
+        let entry = entry.expect("fixture bundle entry");
+        fs::copy(entry.path(), bundle.join(entry.file_name())).expect("copy bundle file");
+    }
+    let skip = SkippedCandidate::new(
+        "org/published-skip",
+        "https://github.com/org/published-skip",
+        SkipReason::UnsupportedRepoType,
+    )
+    .expect("valid skipped candidate");
+    write_skipped_table(bundle.to_str().expect("UTF-8 bundle"), &[skip]).expect("write sidecar");
+    let expected_sidecar = fs::read(bundle.join("skipped.parquet")).expect("bundle sidecar");
+    let remote = temp.0.join("remote");
+    success(priora(&[
+        "publish-layout",
+        bundle.to_str().expect("UTF-8 bundle"),
+        remote.to_str().expect("UTF-8 remote"),
+    ]));
+    let server = StaticServer::start(remote);
+    let cache = temp.0.join("cache");
+    assert_eq!(success(query(&server.url(), &cache, false)), local_rows());
+    assert_eq!(
+        server.requests().len(),
+        6,
+        "pointer, manifest, and four tables"
+    );
+    assert!(server
+        .requests()
+        .iter()
+        .any(|request| request.ends_with("/skipped.parquet")));
+    let cached = cached_snapshot(&cache);
+    assert_eq!(
+        fs::read(cached.join("skipped.parquet")).expect("cached sidecar"),
+        expected_sidecar
+    );
+    let answer = success(priora(&[
+        "ask-search",
+        cached.to_str().expect("UTF-8 cache"),
+    ]));
+    assert!(answer
+        .ends_with("Skipped during collection:\n  org/published-skip  unsupported_repo_type\n"));
+    server.clear_requests();
+    assert_eq!(success(query(&server.url(), &cache, true)), local_rows());
+    assert!(server.requests().is_empty());
+}
+
+#[test]
 fn published_snapshot_query_rows_include_unresolved_conflict_ids() {
     let temp = TempDir::new("reserved-key");
     let (_remote, server) = publish(&temp);
@@ -777,5 +832,97 @@ fn published_snapshot_query_rows_include_unresolved_conflict_ids() {
                 .is_some_and(Value::is_array),
             "published query rows must include unresolved_conflict_ids: {row}"
         );
+    }
+}
+
+fn write_zero_row_skipped(path: &Path, columns: &[&str]) {
+    let table = table_with_named_columns(columns, &[]);
+    write_table(path.to_str().expect("UTF-8 skipped path"), &table).expect("write skipped");
+}
+
+fn publish_zero_row_skipped_tree(temp: &TempDir) -> PathBuf {
+    let bundle = temp.0.join("bundle");
+    fs::create_dir(&bundle).expect("bundle directory");
+    for entry in fs::read_dir(fixture("fixtures/bundles/so101-search")).expect("fixture bundle") {
+        let entry = entry.expect("fixture bundle entry");
+        fs::copy(entry.path(), bundle.join(entry.file_name())).expect("copy bundle file");
+    }
+    write_zero_row_skipped(
+        &bundle.join("skipped.parquet"),
+        &["id", "source_url", "reason"],
+    );
+    let remote = temp.0.join("remote");
+    success(priora(&[
+        "publish-layout",
+        bundle.to_str().expect("UTF-8 bundle"),
+        remote.to_str().expect("UTF-8 remote"),
+    ]));
+    remote
+}
+
+fn replace_zero_row_skipped(remote: &Path, columns: &[&str]) {
+    let snapshot = remote_snapshot(remote);
+    let path = snapshot.join("skipped.parquet");
+    write_zero_row_skipped(&path, columns);
+    let bytes = fs::read(&path).expect("replaced sidecar");
+    let hash = hex_digest(&bytes);
+    let mut snapshot_manifest = read_json(&snapshot.join("manifest.json"));
+    snapshot_manifest["files"]["skipped.parquet"]["sha256"] = Value::String(hash.clone());
+    snapshot_manifest["files"]["skipped.parquet"]["rows"] = Value::from(0_u64);
+    let snapshot_bytes = write_json(&snapshot.join("manifest.json"), &snapshot_manifest);
+    edit_pointer(remote, |pointer| {
+        pointer["files"]["manifest.json"]["sha256"] = Value::String(hex_digest(&snapshot_bytes));
+        pointer["files"]["skipped.parquet"]["sha256"] = Value::String(hash);
+    });
+}
+
+#[test]
+fn zero_row_skipped_sidecar_schema_is_checked_before_caching() {
+    let valid = TempDir::new("skipped-zero-valid");
+    let remote = publish_zero_row_skipped_tree(&valid);
+    let server = StaticServer::start(remote);
+    let cache = valid.0.join("cache");
+    assert_eq!(success(query(&server.url(), &cache, false)), local_rows());
+    let cached = cached_snapshot(&cache);
+    assert!(cached.join("skipped.parquet").exists());
+    let answer = success(priora(&[
+        "ask-search",
+        cached.to_str().expect("UTF-8 cache"),
+    ]));
+    assert!(
+        !answer.contains("Skipped during collection"),
+        "a valid zero-row sidecar must not add a skipped section:\n{answer}"
+    );
+    assert_no_staging(&cache);
+
+    for (tag, columns) in [
+        ("missing-column", &["id", "reason"] as &[&str]),
+        (
+            "extra-column",
+            &["id", "source_url", "reason", "extra"] as &[&str],
+        ),
+        (
+            "reordered-columns",
+            &["reason", "id", "source_url"] as &[&str],
+        ),
+    ] {
+        let temp = TempDir::new(tag);
+        let remote = publish_zero_row_skipped_tree(&temp);
+        replace_zero_row_skipped(&remote, columns);
+        let server = StaticServer::start(remote);
+        let cache = temp.0.join("cache");
+        failure(
+            &query(&server.url(), &cache, false),
+            "expected columns id, source_url, reason in that order",
+        );
+        assert!(
+            !cache.join("v1/latest.json").exists(),
+            "{tag}: latest pointer was written to the cache"
+        );
+        assert!(
+            !cache.join("v1/snapshots/so101-search").exists(),
+            "{tag}: snapshot was cached"
+        );
+        assert_no_staging(&cache);
     }
 }
