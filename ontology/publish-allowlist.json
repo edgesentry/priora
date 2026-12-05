@@ -59,6 +59,13 @@
         "resolved_value": { "requires": "resolved_source_url" },
         "resolved_source_url": { "max_len": 512 }
       }
+    },
+    "skipped.parquet": {
+      "columns": {
+        "id": {},
+        "source_url": { "max_len": 512 },
+        "reason": {}
+      }
     }
   }
 }

@@ -22,10 +22,11 @@ use crate::schema::check_texts;
 use crate::search::{
     asset_admission, dataset_pins, github_repositories_search_url, github_repository_entries,
     hf_dataset_entries, hf_datasets_search_url, live_search_fetch_and_answer,
-    load_committed_search, load_search_definition, render_notes, repo_pins, safe_repository_id,
-    Admission, FetchOutcome, FetchedDataset, FetchedRepo, SearchNote, GITHUB_REPOSITORIES_CEILING,
+    load_committed_search, load_search_definition, repo_pins, safe_repository_id, Admission,
+    FetchOutcome, FetchedDataset, FetchedRepo, GITHUB_REPOSITORIES_CEILING,
     GITHUB_REST_REQUESTS_CEILING, HUGGINGFACE_DATASETS_CEILING,
 };
+use crate::skipped::SkipReason;
 use crate::traverse::node_params;
 
 const REPO_URL: &str = "https://huggingface.co/datasets/lerobot/svla_so101_pickplace";
@@ -2993,12 +2994,9 @@ fn a_dataset_without_a_readable_info_json_is_skipped_with_the_reason() {
         info: None,
     };
     match dataset_pins(&skipped, RETRIEVED) {
-        FetchOutcome::Note(SearchNote::SkippedDataset { repo, reason }) => {
-            assert_eq!(repo, "someone/so101-noinfo");
-            assert_eq!(reason, "no readable meta/info.json");
-        }
-        FetchOutcome::Note(SearchNote::NotAnAsset { .. }) => {
-            panic!("a dataset is never a not-an-asset note")
+        FetchOutcome::Note(note) => {
+            assert_eq!(note.id, "someone/so101-noinfo");
+            assert_eq!(note.reason, SkipReason::MissingMetadataFile);
         }
         FetchOutcome::Node { .. } => panic!("no readable meta/info.json must skip the dataset"),
     }
@@ -3045,12 +3043,7 @@ fn a_dataset_without_a_readable_info_json_is_skipped_with_the_reason() {
         info: Some("{}".to_owned()),
     };
     match dataset_pins(&no_card, RETRIEVED) {
-        FetchOutcome::Note(SearchNote::SkippedDataset { reason, .. }) => {
-            assert_eq!(reason, "no readable README.md");
-        }
-        FetchOutcome::Note(SearchNote::NotAnAsset { .. }) => {
-            panic!("a dataset is never a not-an-asset note")
-        }
+        FetchOutcome::Note(note) => assert_eq!(note.reason, SkipReason::MissingMetadataFile),
         FetchOutcome::Node { .. } => panic!("no readable README.md must skip the dataset"),
     }
 }
@@ -3068,12 +3061,9 @@ fn a_repository_without_asset_evidence_is_fetched_but_not_an_asset() {
         license: Some(APACHE_HEADER.to_owned()),
     };
     match repo_pins(&plain, RETRIEVED) {
-        FetchOutcome::Note(SearchNote::NotAnAsset { repo, reason }) => {
-            assert_eq!(repo, "someone/plain-repo");
-            assert_eq!(reason, "README states no MJCF or URDF asset format");
-        }
-        FetchOutcome::Note(SearchNote::SkippedDataset { .. }) => {
-            panic!("a repository is never a skipped-dataset note")
+        FetchOutcome::Note(note) => {
+            assert_eq!(note.id, "someone/plain-repo");
+            assert_eq!(note.reason, SkipReason::UnsupportedRepoType);
         }
         FetchOutcome::Node { .. } => panic!("no asset format means not an asset"),
     }
@@ -3085,12 +3075,7 @@ fn a_repository_without_asset_evidence_is_fetched_but_not_an_asset() {
         license: None,
     };
     match repo_pins(&no_name, RETRIEVED) {
-        FetchOutcome::Note(SearchNote::NotAnAsset { reason, .. }) => {
-            assert_eq!(reason, "README names no SO-101");
-        }
-        FetchOutcome::Note(SearchNote::SkippedDataset { .. }) => {
-            panic!("a repository is never a skipped-dataset note")
-        }
+        FetchOutcome::Note(note) => assert_eq!(note.reason, SkipReason::UnsupportedRepoType),
         FetchOutcome::Node { .. } => panic!("no SO-101 name means not an asset"),
     }
 
@@ -3146,41 +3131,6 @@ fn a_repository_without_asset_evidence_is_fetched_but_not_an_asset() {
         "search/github/someone/so101-urdf/LICENSE"
     );
     assert_eq!(pins.len(), 2, "the README and LICENSE pins");
-}
-
-#[test]
-fn the_fetch_notes_render_sorted_and_never_reach_parquet() {
-    // The fetch-time facts print after the answer, sorted by repository id,
-    // skipped datasets first; they are fetch-time facts no Parquet table
-    // carries, so `ask-search` never prints them.
-    let notes = [
-        SearchNote::NotAnAsset {
-            repo: "someone/plain-b".to_owned(),
-            reason: "README states no MJCF or URDF asset format".to_owned(),
-        },
-        SearchNote::SkippedDataset {
-            repo: "someone/so101-noinfo-b".to_owned(),
-            reason: "no readable meta/info.json".to_owned(),
-        },
-        SearchNote::SkippedDataset {
-            repo: "someone/so101-noinfo-a".to_owned(),
-            reason: "no readable meta/info.json".to_owned(),
-        },
-        SearchNote::NotAnAsset {
-            repo: "someone/plain-a".to_owned(),
-            reason: "README names no SO-101".to_owned(),
-        },
-    ];
-    assert_eq!(
-        render_notes(&notes),
-        "Skipped datasets:\n  \
-         someone/so101-noinfo-a: no readable meta/info.json\n  \
-         someone/so101-noinfo-b: no readable meta/info.json\n\
-         Fetched but not assets:\n  \
-         someone/plain-a: README names no SO-101\n  \
-         someone/plain-b: README states no MJCF or URDF asset format\n"
-    );
-    assert_eq!(render_notes(&[]), "", "no notes print no sections");
 }
 
 #[test]
@@ -3286,7 +3236,6 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
     // claims, and every unresolved conflict.
     let (dir, pins_dir, mut entries) = widened_pins("answer");
     let _guard = TempDirGuard(dir.clone());
-    let mut notes: Vec<SearchNote> = Vec::new();
 
     let linked = fetched_dataset("someone/so101-linked", "so101_follower");
     let FetchOutcome::Node { entry, pins } = dataset_pins(&linked, RETRIEVED) else {
@@ -3309,7 +3258,7 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
         info: None,
     };
     match dataset_pins(&skipped, RETRIEVED) {
-        FetchOutcome::Note(note) => notes.push(note),
+        FetchOutcome::Note(_) => {}
         FetchOutcome::Node { .. } => panic!("no readable info.json must skip the dataset"),
     }
 
@@ -3332,7 +3281,7 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
         license: Some(APACHE_HEADER.to_owned()),
     };
     match repo_pins(&plain, RETRIEVED) {
-        FetchOutcome::Note(note) => notes.push(note),
+        FetchOutcome::Note(_) => {}
         FetchOutcome::Node { .. } => panic!("no asset evidence means not an asset"),
     }
 
@@ -3454,16 +3403,6 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
     assert!(
         !unlinked.contains("SO-101 follower"),
         "the robot itself is not a fetched asset"
-    );
-
-    // The fetch notes list the skipped dataset and the not-an-asset
-    // repository, sorted, and only `live-search` prints them.
-    assert_eq!(
-        render_notes(&notes),
-        "Skipped datasets:\n  \
-         someone/so101-noinfo: no readable meta/info.json\n\
-         Fetched but not assets:\n  \
-         someone/plain-repo: README states no MJCF or URDF asset format\n"
     );
 }
 

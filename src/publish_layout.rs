@@ -9,6 +9,7 @@ use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::read_table;
 use crate::publish_check::publish_violations;
 use crate::sha256::hex_digest;
+use crate::skipped::{read_skipped_table, SKIPPED_FILE};
 
 pub const DATA_FORMAT_MAJOR: &str = "1";
 
@@ -234,7 +235,14 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
         let path = Path::new(bundle_dir).join(name);
         raw.push(read_table(&path.to_string_lossy())?);
     }
-    let violations = publish_violations(&raw[0], &raw[1], &raw[2]);
+    let skipped_path = Path::new(bundle_dir).join(SKIPPED_FILE);
+    let skipped = read_skipped_table(bundle_dir)?;
+    let skipped_raw = if skipped_path.is_file() {
+        read_table(&skipped_path.to_string_lossy())?
+    } else {
+        Vec::new()
+    };
+    let violations = publish_violations(&raw[0], &raw[1], &raw[2], &skipped_raw);
     if !violations.is_empty() {
         let mut message =
             "error: publish allow-list violations (ontology/publish-allowlist.json):\n".to_owned();
@@ -257,6 +265,19 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
         let bytes = fs::read(&path)
             .map_err(|error| format!("error: cannot read table '{}': {error}\n", path.display()))?;
         tables.push(Table { name, bytes, rows });
+    }
+    if skipped_path.is_file() {
+        let bytes = fs::read(&skipped_path).map_err(|error| {
+            format!(
+                "error: cannot read table '{}': {error}\n",
+                skipped_path.display()
+            )
+        })?;
+        tables.push(Table {
+            name: SKIPPED_FILE,
+            bytes,
+            rows: skipped.len(),
+        });
     }
     let (snapshot_manifest, pointer) = manifests(&bundle.snapshot_id, &tables)?;
 

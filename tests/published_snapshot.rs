@@ -764,6 +764,59 @@ fn recorded_h1_tree_schema_query_and_offline_reuse() {
 }
 
 #[test]
+fn published_skipped_sidecar_is_fetched_verified_cached_and_answered() {
+    use priora::skipped::{write_skipped_table, SkipReason, SkippedCandidate};
+
+    let temp = TempDir::new("skipped-sidecar");
+    let bundle = temp.0.join("bundle");
+    fs::create_dir(&bundle).expect("bundle directory");
+    for entry in fs::read_dir(fixture("fixtures/bundles/so101-search")).expect("fixture bundle") {
+        let entry = entry.expect("fixture bundle entry");
+        fs::copy(entry.path(), bundle.join(entry.file_name())).expect("copy bundle file");
+    }
+    let skip = SkippedCandidate::new(
+        "org/published-skip",
+        "https://github.com/org/published-skip",
+        SkipReason::UnsupportedRepoType,
+    )
+    .expect("valid skipped candidate");
+    write_skipped_table(bundle.to_str().expect("UTF-8 bundle"), &[skip]).expect("write sidecar");
+    let expected_sidecar = fs::read(bundle.join("skipped.parquet")).expect("bundle sidecar");
+    let remote = temp.0.join("remote");
+    success(priora(&[
+        "publish-layout",
+        bundle.to_str().expect("UTF-8 bundle"),
+        remote.to_str().expect("UTF-8 remote"),
+    ]));
+    let server = StaticServer::start(remote);
+    let cache = temp.0.join("cache");
+    assert_eq!(success(query(&server.url(), &cache, false)), local_rows());
+    assert_eq!(
+        server.requests().len(),
+        6,
+        "pointer, manifest, and four tables"
+    );
+    assert!(server
+        .requests()
+        .iter()
+        .any(|request| request.ends_with("/skipped.parquet")));
+    let cached = cached_snapshot(&cache);
+    assert_eq!(
+        fs::read(cached.join("skipped.parquet")).expect("cached sidecar"),
+        expected_sidecar
+    );
+    let answer = success(priora(&[
+        "ask-search",
+        cached.to_str().expect("UTF-8 cache"),
+    ]));
+    assert!(answer
+        .ends_with("Skipped during collection:\n  org/published-skip  unsupported_repo_type\n"));
+    server.clear_requests();
+    assert_eq!(success(query(&server.url(), &cache, true)), local_rows());
+    assert!(server.requests().is_empty());
+}
+
+#[test]
 fn published_snapshot_query_rows_include_unresolved_conflict_ids() {
     let temp = TempDir::new("reserved-key");
     let (_remote, server) = publish(&temp);

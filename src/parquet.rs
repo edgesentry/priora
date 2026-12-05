@@ -16,7 +16,7 @@ use parquet::schema::parser::parse_message_type;
 use crate::conflict::ClaimEvidenceKind;
 use crate::json::{text, Json};
 
-// ---- parquet: priora's three tables ----
+// ---- parquet: priora's graph tables and optional skip sidecar ----
 //
 // `live` writes what it fetched as three flat Parquet tables and `ask` reads
 // them back: nodes (id, kind, and every property column the nodes carry, all
@@ -385,14 +385,15 @@ fn read_table_file(file: fs::File, source: &str) -> Result<Vec<TableRow>, String
 // Column names and row order the production writers use: nodes are id, kind,
 // then every other property name sorted, rows sorted by id then kind; edges
 // are from, to, relation, asserting_source, rows sorted on those four
-// strings; conflicts use the fixed nine-column claim layout, rows sorted.
+// strings; conflicts use the fixed nine-column claim layout, rows sorted;
+// skipped uses id, source_url, reason, rows sorted by id then reason.
 pub fn table_with_production_columns_named(
     file_name: &str,
     present: &[String],
     rows: &[TableRow],
 ) -> Result<Table, String> {
     let kind = production_table_kind(file_name).ok_or_else(|| {
-        format!("error: '{file_name}' is not a nodes, edges, or conflicts Parquet table")
+        format!("error: '{file_name}' is not a nodes, edges, conflicts, or skipped Parquet table")
     })?;
     let names = production_column_order(kind, present)?;
     let mut rows = rows.to_vec();
@@ -423,6 +424,7 @@ fn production_table_kind(file_name: &str) -> Option<&'static str> {
         "nodes.parquet" => Some("nodes"),
         "edges.parquet" => Some("edges"),
         "conflicts.parquet" => Some("conflicts"),
+        "skipped.parquet" => Some("skipped"),
         _ => None,
     }
 }
@@ -462,6 +464,22 @@ fn production_column_order(kind: &str, present: &[String]) -> Result<Vec<String>
                         "from" | "to" | "relation" | "asserting_source"
                     )
                 })
+                .cloned()
+                .collect();
+            rest.sort();
+            names.extend(rest);
+            Ok(names)
+        }
+        "skipped" => {
+            let mut names = Vec::new();
+            for name in ["id", "source_url", "reason"] {
+                if has(name) {
+                    names.push(name.to_owned());
+                }
+            }
+            let mut rest: Vec<String> = present
+                .iter()
+                .filter(|name| !matches!(name.as_str(), "id" | "source_url" | "reason"))
                 .cloned()
                 .collect();
             rest.sort();
@@ -532,6 +550,12 @@ fn sort_rows_for_production(kind: &str, rows: &mut [TableRow]) {
                 .then_with(|| {
                     row_cell(left, "asserting_source").cmp(&row_cell(right, "asserting_source"))
                 })
+        }),
+        "skipped" => rows.sort_by(|left, right| {
+            row_cell(left, "id")
+                .cmp(&row_cell(right, "id"))
+                .then_with(|| row_cell(left, "reason").cmp(&row_cell(right, "reason")))
+                .then_with(|| row_cell(left, "source_url").cmp(&row_cell(right, "source_url")))
         }),
         "conflicts" => rows.sort_by(|left, right| {
             [
