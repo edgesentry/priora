@@ -34,8 +34,8 @@ Usage: priora schema
 
 No arguments. Prints one JSON object with `labels` (node kinds and properties), \
 `relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source), \
-`claim_evidence_kinds`, `conflict_resolution_rules`, and `property_notes` (`license` is \
-normalised to SPDX; raw upstream values stay in `license_raw`).
+`claim_evidence_kinds`, `conflict_resolution_rules`, `query_row_reserved_keys`, and \
+`property_notes` (`license` is normalised to SPDX; raw upstream values stay in `license_raw`).
 
 Use this before writing Intent JSON for `priora query`. \
 Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match). \
@@ -78,8 +78,10 @@ Usage: priora query <PARQUET_DIR> <INTENT.json>
 Workflow: open a bundle directory (including a `live-search` output directory), run \
 `priora schema`, write Intent JSON, then run this command. Return keys use each return \
 field's `as_name` (including relationship properties such as asserting_source when bound as \
-`source`). `traverse` is optional and may list several hops; `order_by` is optional and its \
-`alias` must name a projected `as_name` or a bound pattern alias. \
+`source`). Every row includes reserved key `unresolved_conflict_ids`, an array of unresolved \
+conflict ids; that name cannot be used as a return `as_name`. `traverse` is optional and may list \
+several hops; `order_by` is optional and its `alias` must name a projected `as_name` or a bound \
+pattern alias. \
 An Intent without `traverse` is valid and returns matching nodes whether or not they have edges. \
 Traverse `direction` may be `out` (from `from_class` to `to_class`), `in` (from `to_class` to \
 `from_class`), or `both` (validated against the current class).

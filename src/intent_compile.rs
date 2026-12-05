@@ -8,7 +8,7 @@ use relate::Value;
 
 use crate::ask::relate_param_value;
 use crate::embedded::load_committed_ontology;
-use crate::schema::looks_like_datetime;
+use crate::schema::{looks_like_datetime, UNRESOLVED_CONFLICT_IDS_KEY};
 
 pub(crate) const FILTER_OPERATORS_HELP: &str = "\
 Filter operators (string comparisons are case-sensitive): eq, neq, lt, lte, gt, gte, in, contains. \
@@ -31,6 +31,30 @@ fn intent_compile_error(intent_path: &str, error: &dyn std::fmt::Display) -> Str
 
 fn json_string(value: &serde_json::Value) -> Option<&str> {
     value.as_str()
+}
+
+fn validate_return_as_names(
+    intent_path: &str,
+    intent_json: &serde_json::Value,
+) -> Result<(), String> {
+    let uses_reserved_name = intent_json
+        .get("return")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|returns| {
+            returns.iter().any(|column| {
+                column.get("as_name").and_then(serde_json::Value::as_str)
+                    == Some(UNRESOLVED_CONFLICT_IDS_KEY)
+            })
+        });
+    if uses_reserved_name {
+        return Err(intent_compile_error(
+            intent_path,
+            &format!(
+                "return as_name '{UNRESOLVED_CONFLICT_IDS_KEY}' is reserved and cannot be used as a return as_name"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 fn scalar_filter_violation(value: &serde_json::Value, datatype: &Datatype) -> Option<String> {
@@ -215,6 +239,7 @@ pub(crate) fn compile_intent_value(
     let intent: Intent = serde_json::from_value(intent_json.clone()).map_err(|error| {
         format!("error: invalid intent '{intent_path}': {error}\n{FILTER_OPERATORS_HELP}")
     })?;
+    validate_return_as_names(intent_path, intent_json)?;
     validate_filters_in_json(
         &ontology,
         intent_path,

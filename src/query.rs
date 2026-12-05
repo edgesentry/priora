@@ -1,9 +1,12 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use relate::{Connection, Value};
 
 use crate::ask::load_graph;
-use crate::ask_search::load_conflicts;
+use crate::ask_search::{column, conflict_groups, disputed_node, load_conflicts};
 use crate::intent_compile::{compile_intent_file, explain_json};
-use crate::parquet::read_table;
+use crate::parquet::{read_table, TableRow};
+use crate::schema::UNRESOLVED_CONFLICT_IDS_KEY;
 
 fn intent_starts_on_conflict(intent: &serde_json::Value) -> bool {
     intent
@@ -13,7 +16,13 @@ fn intent_starts_on_conflict(intent: &serde_json::Value) -> bool {
         == Some("Conflict")
 }
 
-fn open_graph(parquet_dir: &str, intent: &serde_json::Value) -> Result<Connection, String> {
+struct OpenGraph {
+    connection: Connection,
+    nodes: Vec<TableRow>,
+    conflicts: Vec<TableRow>,
+}
+
+fn open_graph(parquet_dir: &str, intent: &serde_json::Value) -> Result<OpenGraph, String> {
     let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
     let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
     let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
@@ -21,7 +30,11 @@ fn open_graph(parquet_dir: &str, intent: &serde_json::Value) -> Result<Connectio
     if intent_starts_on_conflict(intent) {
         let _groups = load_conflicts(&mut conn, &nodes, &conflicts)?;
     }
-    Ok(conn)
+    Ok(OpenGraph {
+        connection: conn,
+        nodes,
+        conflicts,
+    })
 }
 
 fn relate_value_to_json(value: &Value) -> serde_json::Value {
@@ -41,7 +54,38 @@ fn relate_value_to_json(value: &Value) -> serde_json::Value {
     serde_json::Value::Null
 }
 
-fn rows_to_json(columns: &[String], rows: &[Vec<Value>]) -> String {
+fn unresolved_conflicts_by_node(
+    nodes: &[TableRow],
+    conflicts: &[TableRow],
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut by_node: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for group in conflict_groups(conflicts)? {
+        if group.status != "unresolved" {
+            continue;
+        }
+        let Some((node, _)) = disputed_node(nodes, &group) else {
+            continue;
+        };
+        let Some(node_id) = column(node, "id") else {
+            continue;
+        };
+        by_node
+            .entry(node_id.to_owned())
+            .or_default()
+            .push(group.id.clone());
+    }
+    for ids in by_node.values_mut() {
+        ids.sort();
+        ids.dedup();
+    }
+    Ok(by_node)
+}
+
+fn rows_to_json(
+    columns: &[String],
+    rows: &[Vec<Value>],
+    conflicts_by_node: &BTreeMap<String, Vec<String>>,
+) -> String {
     let out: Vec<serde_json::Value> = rows
         .iter()
         .map(|row| {
@@ -53,6 +97,21 @@ fn rows_to_json(columns: &[String], rows: &[Vec<Value>]) -> String {
                     .unwrap_or(serde_json::Value::Null);
                 object.insert(column.clone(), cell);
             }
+            let mut conflict_ids = BTreeSet::new();
+            for cell in row.iter().filter_map(Value::as_string) {
+                if let Some(ids) = conflicts_by_node.get(cell) {
+                    conflict_ids.extend(ids.iter().cloned());
+                }
+            }
+            object.insert(
+                UNRESOLVED_CONFLICT_IDS_KEY.to_owned(),
+                serde_json::Value::Array(
+                    conflict_ids
+                        .into_iter()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                ),
+            );
             serde_json::Value::Object(object)
         })
         .collect();
@@ -63,13 +122,18 @@ fn run_compiled(
     compiled: &crate::intent_compile::CompiledQuery,
     parquet_dir: &str,
 ) -> Result<String, String> {
-    let mut conn = open_graph(parquet_dir, &compiled.intent)?;
+    let OpenGraph {
+        connection: mut conn,
+        nodes,
+        conflicts,
+    } = open_graph(parquet_dir, &compiled.intent)?;
     let returned = conn
         .query_with_params(&compiled.query, compiled.params.clone())
         .map_err(|error| format!("error: the intent query failed: {error}"))?;
+    let conflicts_by_node = unresolved_conflicts_by_node(&nodes, &conflicts)?;
     Ok(format!(
         "{}\n",
-        rows_to_json(&returned.header.columns, &returned.rows)
+        rows_to_json(&returned.header.columns, &returned.rows, &conflicts_by_node,)
     ))
 }
 
