@@ -5,6 +5,8 @@
 # Scheduled refresh of the committed SO-101 public search bundle. The job runs
 # `priora collect-search live` within the unauthenticated limits recorded in
 # the repository (#43, #46), then uploads the bundle directory as an artifact.
+# Before any upload, the job serves the published tree on loopback and checks
+# that a fresh cache and a later --offline run answer like the local bundle.
 # Publication always emits a dry-run plan. Only an explicit manual upload request
 # with owner-supplied object-store secrets applies that plan.
 name: collect-search-schedule
@@ -70,6 +72,40 @@ jobs:
         priora collect-search live /tmp/so101-bundle "${SNAPSHOT_ID}"
     - name: Publish snapshot tree
       run: priora publish-layout /tmp/so101-bundle /tmp/so101-published
+    - name: Check the published tree from a fresh cache
+      env:
+        CHECK_PORT: '8148'
+      run: |
+        set -euo pipefail
+        # Serve the tree on loopback only, fetch it into a fresh cache with the
+        # released binary, compare with the local answers, then answer again with
+        # --offline and require that the offline runs made no request.
+        CACHE="$(mktemp -d)"
+        LOG=/tmp/so101-check-server.log
+        python3 -m http.server "${CHECK_PORT}" --bind 127.0.0.1 --directory /tmp/so101-published > /dev/null 2> "${LOG}" &
+        SERVER=$!
+        trap 'kill "${SERVER}" 2> /dev/null || true' EXIT
+        BASE="http://127.0.0.1:${CHECK_PORT}"
+        for _ in $(seq 1 100); do
+          if (exec 3<> "/dev/tcp/127.0.0.1/${CHECK_PORT}") 2> /dev/null; then break; fi
+          sleep 0.1
+        done
+        cat > /tmp/so101-intent.json <<'JSON'
+        {"start":{"class":"Dataset","alias":"dataset"},"traverse":[{"relationship":"uses","direction":"out","alias":"link","to":{"class":"Robot","alias":"robot"}}],"filter":[{"alias":"robot","property":"id","op":"eq","value":"SO-101"}],"return":[{"alias":"dataset","property":"id","as_name":"id"},{"alias":"dataset","property":"label","as_name":"label"},{"alias":"link","property":"asserting_source","as_name":"source"}],"order_by":{"alias":"id","descending":false}}
+        JSON
+        priora schema > /dev/null
+        priora query --base-url "${BASE}" --cache-dir "${CACHE}" /tmp/so101-intent.json > /tmp/so101-query.json
+        priora query /tmp/so101-bundle /tmp/so101-intent.json | cmp - /tmp/so101-query.json
+        priora ask-search --base-url "${BASE}" --cache-dir "${CACHE}" > /tmp/so101-answer.txt
+        priora ask-search /tmp/so101-bundle | cmp - /tmp/so101-answer.txt
+        BEFORE="$(wc -l < "${LOG}")"
+        priora query --offline --cache-dir "${CACHE}" /tmp/so101-intent.json | cmp - /tmp/so101-query.json
+        priora ask-search --offline --cache-dir "${CACHE}" | cmp - /tmp/so101-answer.txt
+        if [[ "$(wc -l < "${LOG}")" != "${BEFORE}" ]]; then
+          echo "error: an --offline run contacted the published tree" >&2
+          exit 1
+        fi
+        echo "Checked the published tree from a fresh cache and offline"
     - name: Print dry-run upload plan
       env:
         KEY_PREFIX: ${{ vars.OBJECT_STORE_PREFIX }}

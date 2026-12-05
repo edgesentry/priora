@@ -1,0 +1,38 @@
+== ask-search
+Linked to SO-101 (Ontographia intents on Relate):
+  describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+  uses      2  arash2060/so101-generalist-pretrain-v1 dataset
+    asserting_source: https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json
+  uses      3  youliangtan/so101-table-cleanup dataset
+    asserting_source: https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json
+Models derived from datasets linked to SO-101:
+  DozenDucc/smolvla3  DozenDucc/smolvla3 model
+    derived_from: 3
+    asserting_source: https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md
+Unlinked but named SO-101:
+  1  lerobot/svla_so101_pickplace dataset
+Unresolved conflicts:
+  none
+== query datasets_using_robot.json exit 0
+[{"id":"2","label":"arash2060/so101-generalist-pretrain-v1 dataset","source":"https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json","unresolved_conflict_ids":[]},{"id":"3","label":"youliangtan/so101-table-cleanup dataset","source":"https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json","unresolved_conflict_ids":[]}]
+== query evaluations_on_robot_environment.json exit 0
+[]
+== query hardware_validations_on_robot.json exit 0
+[]
+== query models_derived_from_robot_datasets.json exit 0
+[{"id":"DozenDucc/smolvla3","label":"DozenDucc/smolvla3 model","dataset":"3","source":"https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md","unresolved_conflict_ids":[]}]
+== query query_help_all_datasets.json exit 0
+[{"id":"1","label":"lerobot/svla_so101_pickplace dataset","unresolved_conflict_ids":[]},{"id":"2","label":"arash2060/so101-generalist-pretrain-v1 dataset","unresolved_conflict_ids":[]},{"id":"3","label":"youliangtan/so101-table-cleanup dataset","unresolved_conflict_ids":[]}]
+== query real_hardware_validation_absence_on_robot.json exit 0
+[]
+== query sim_assets_describing_robot.json exit 0
+[{"id":"robotstudio_so101","label":"The Robot Studio SO101 Description (MJCF)","source":"https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md","unresolved_conflict_ids":[]}]
+== query unlinked_datasets_with_conflict.json exit 0
+[]
+== query unlinked_opened_evaluation_sources.json exit 0
+[]
+== query unlinked_opened_hardware_validation_sources.json exit 0
+[]
+== query unlinked_sim_assets_with_conflict.json exit 0
+[]

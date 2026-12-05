@@ -408,9 +408,11 @@ fn template_text() -> String {
     fs::read_to_string(&path).expect("workflow template")
 }
 
-fn emit_static_bundle_script(template: &str) -> String {
-    let marker = "- name: Emit static bundle\n";
-    let start = template.find(marker).expect("Emit static bundle step");
+fn step_script(template: &str, name: &str) -> String {
+    let marker = format!("- name: {name}\n");
+    let start = template
+        .find(&marker)
+        .unwrap_or_else(|| panic!("{name} step"));
     let rest = &template[start + marker.len()..];
     let end = rest.find("\n    - ").unwrap_or(rest.len());
     let step = &rest[..end];
@@ -423,40 +425,35 @@ fn emit_static_bundle_script(template: &str) -> String {
     } else if let Some((_, line)) = step.split_once("run: ") {
         line.trim().to_owned()
     } else {
-        panic!("Emit static bundle step has no run script");
+        panic!("{name} step has no run script");
     }
 }
 
+fn write_stub(path: &Path, body: &str) {
+    fs::write(path, body).expect("stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).expect("executable stub");
+    }
+}
+
+const DATE_STUB: &str = "#!/bin/sh\nif [ \"$1\" = \"-u\" ] && [ \"$2\" = \"+%Y%m%d\" ]; then\n  printf '%s\\n' \"$STUB_DATE\"\n  exit 0\nfi\necho \"unexpected date arguments: $*\" >&2\nexit 1\n";
+
 fn snapshot_id_from_template(date: &str, run_id: &str, attempt: &str) -> String {
-    let script = emit_static_bundle_script(&template_text());
+    let script = step_script(&template_text(), "Emit static bundle");
     let temp = TempDir::new(&format!("id-{run_id}-{attempt}"));
     let bin = temp.0.join("bin");
     fs::create_dir(&bin).expect("stub bin");
-    let date_stub = bin.join("date");
-    fs::write(
-        &date_stub,
-        "#!/bin/sh\nif [ \"$1\" = \"-u\" ] && [ \"$2\" = \"+%Y%m%d\" ]; then\n  printf '%s\\n' \"$STUB_DATE\"\n  exit 0\nfi\necho \"unexpected date arguments: $*\" >&2\nexit 1\n",
-    )
-    .expect("date stub");
-    let priora_stub = bin.join("priora");
+    write_stub(&bin.join("date"), DATE_STUB);
     let recorded = temp.0.join("snapshot-id");
-    fs::write(
-        &priora_stub,
-        format!(
+    write_stub(
+        &bin.join("priora"),
+        &format!(
             "#!/bin/sh\nprintf '%s' \"$4\" > \"{}\"\n",
             recorded.display()
         ),
-    )
-    .expect("priora stub");
-    for path in [&date_stub, &priora_stub] {
-        let mut permissions = fs::metadata(path).expect("stub metadata").permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            permissions.set_mode(0o755);
-            fs::set_permissions(path, permissions).expect("executable stub");
-        }
-    }
+    );
     let mut path = bin.to_string_lossy().into_owned();
     path.push(':');
     path.push_str(&std::env::var("PATH").unwrap_or_default());
@@ -573,4 +570,144 @@ fn scheduled_runs_get_unique_snapshot_keys_and_the_same_run_is_idempotent() {
     }
     let same_snapshots = same_keys[..same_keys.len() - 1].to_vec();
     assert_eq!(same_snapshots, first_snapshots);
+}
+
+// The recorded SO-101 search tables plus one skip per reason from the collection predicates.
+fn write_recorded_collection(dest: &Path) -> [&'static str; 2] {
+    use priora::skipped::{dataset_skip, repository_skip, write_skipped_table};
+    let ids = ["example-lab/so101-no-info", "example-lab/so101-notes"];
+    copy_live_search_tables(dest);
+    let skips = [
+        dataset_skip(ids[0], Some("---\nlicense: apache-2.0\n---\n"), None),
+        repository_skip(ids[1], "# SO-101 build notes\n"),
+    ];
+    let skips = skips.map(|skip| skip.expect("recorded candidate is skipped"));
+    write_skipped_table(dest.to_str().expect("UTF-8 path"), &skips).expect("skipped table");
+    ids
+}
+
+fn listed_sha256(manifest: &Path, file: &str) -> String {
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(manifest).expect("manifest")).expect("manifest JSON");
+    doc["files"][file]["sha256"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} lists no {file}", manifest.display()))
+        .to_owned()
+}
+
+#[test]
+fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collection_offline() {
+    let temp = TempDir::new("scheduled-fixture");
+    let root = &temp.0;
+    let recorded = root.join("recorded");
+    let skipped_ids = write_recorded_collection(&recorded);
+    let bin = root.join("bin");
+    let tmp = root.join("tmp");
+    fs::create_dir(&bin).expect("stub bin");
+    fs::create_dir(&tmp).expect("TMPDIR");
+    write_stub(&bin.join("date"), DATE_STUB);
+    // Only the network collection is replaced; every other command is the real binary.
+    let real = env!("CARGO_BIN_EXE_priora");
+    write_stub(
+        &bin.join("priora"),
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = collect-search ] && [ \"$2\" = live ]; then\n  exec \"{real}\" collect-search \"{}\" \"$3\" \"$4\"\nfi\nexec \"{real}\" \"$@\"\n",
+            recorded.display()
+        ),
+    );
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("free loopback port")
+        .port();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let template = template_text();
+    for step in [
+        "Emit static bundle",
+        "Publish snapshot tree",
+        "Check the published tree from a fresh cache",
+        "Print dry-run upload plan",
+    ] {
+        let script = step_script(&template, step)
+            .replace("/tmp/so101-", &format!("{}/so101-", root.display()));
+        let mut command = Command::new("bash");
+        for key in [
+            "HTTP_PROXY",
+            "http_proxy",
+            "HTTPS_PROXY",
+            "https_proxy",
+            "ALL_PROXY",
+        ] {
+            command.env_remove(key);
+        }
+        let output = command
+            .args(["-c", &script])
+            .env_remove("PRIORA_SNAPSHOT_BASE_URL")
+            .env_remove("PRIORA_CACHE_DIR")
+            .envs([("PATH", path.as_str()), ("STUB_DATE", "20260101")])
+            .envs([("RUN_ID", "7"), ("RUN_ATTEMPT", "1"), ("KEY_PREFIX", "")])
+            .env("CHECK_PORT", port.to_string())
+            .env("TMPDIR", &tmp)
+            .output()
+            .expect("run template step");
+        assert!(
+            output.status.success(),
+            "{step} failed\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let snapshot_id = "so101-20260101-7-1";
+    let tree = root.join("so101-published/v1");
+    let snapshot = tree.join("snapshots").join(snapshot_id);
+    let mut files = fs::read_dir(&snapshot)
+        .expect("snapshot directory")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .into_string()
+                .expect("name")
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    assert_eq!(
+        files,
+        [
+            "conflicts.parquet",
+            "edges.parquet",
+            "manifest.json",
+            "nodes.parquet",
+            "search-index.parquet",
+            "skipped.parquet"
+        ]
+    );
+    for file in ["search-index.parquet", "skipped.parquet"] {
+        let digest = priora::sha256::hex_digest(&fs::read(snapshot.join(file)).expect("bytes"));
+        assert_eq!(listed_sha256(&snapshot.join("manifest.json"), file), digest);
+        assert_eq!(
+            listed_sha256(&tree.join("latest/manifest.json"), file),
+            digest
+        );
+    }
+    let answer = fs::read_to_string(root.join("so101-answer.txt")).expect("published answer");
+    assert!(answer.contains("Skipped during collection:"), "{answer}");
+    for id in skipped_ids {
+        assert!(answer.contains(id), "answer lacks skipped {id}:\n{answer}");
+    }
+    let (keys, latest) = plan_keys(&root.join("so101-published"));
+    assert_eq!(latest, "v1/latest/manifest.json");
+    for file in ["search-index.parquet", "skipped.parquet"] {
+        let key = format!("v1/snapshots/{snapshot_id}/{file}");
+        assert!(keys[..keys.len() - 1].contains(&key), "plan lacks {key}");
+    }
+    let log = fs::read_to_string(root.join("so101-check-server.log")).expect("server log");
+    assert!(
+        log.contains(&format!("/v1/snapshots/{snapshot_id}/search-index.parquet")),
+        "the published answer did not fetch the index:\n{log}"
+    );
 }

@@ -1,0 +1,45 @@
+== ask-search
+Linked to SO-101 (Ontographia intents on Relate):
+  describes legalaspro/so101-ros-physical-ai  legalaspro/so101-ros-physical-ai simulation asset (URDF)
+    asserting_source: https://github.com/legalaspro/so101-ros-physical-ai/blob/58318c905a2c61289fa907de85cb8473322fbe68/README.md
+  describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+  uses      1006labs/so101-table-clean-mujoco  1006labs/so101-table-clean-mujoco dataset
+    asserting_source: https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco/blob/32491ac9aa4953fa031dce03bd3764ccad203518/meta/info.json
+  uses      arash2060/so101-generalist-pretrain-v1  arash2060/so101-generalist-pretrain-v1 dataset
+    asserting_source: https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json
+  uses      youliangtan/so101-table-cleanup  youliangtan/so101-table-cleanup dataset
+    asserting_source: https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json
+Models derived from datasets linked to SO-101:
+  DozenDucc/smolvla3  DozenDucc/smolvla3 model
+    derived_from: youliangtan/so101-table-cleanup
+    asserting_source: https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md
+Unlinked but named SO-101:
+  armnet/armnetbench_v01_lerobot_bimanual_so101  armnet/armnetbench_v01_lerobot_bimanual_so101 dataset
+  armnet/armnetbench_v01_lerobot_so101  armnet/armnetbench_v01_lerobot_so101 dataset
+  kmg0620/so101_bomb_pick_place_v1  kmg0620/so101_bomb_pick_place_v1 dataset
+  lerobot/svla_so101_pickplace  lerobot/svla_so101_pickplace dataset
+Unresolved conflicts:
+  none
+== query datasets_using_robot.json exit 0
+[{"id":"1006labs/so101-table-clean-mujoco","label":"1006labs/so101-table-clean-mujoco dataset","source":"https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco/blob/32491ac9aa4953fa031dce03bd3764ccad203518/meta/info.json","unresolved_conflict_ids":[]},{"id":"arash2060/so101-generalist-pretrain-v1","label":"arash2060/so101-generalist-pretrain-v1 dataset","source":"https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json","unresolved_conflict_ids":[]},{"id":"youliangtan/so101-table-cleanup","label":"youliangtan/so101-table-cleanup dataset","source":"https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json","unresolved_conflict_ids":[]}]
+== query evaluations_on_robot_environment.json exit 0
+[]
+== query hardware_validations_on_robot.json exit 0
+[{"model":"DozenDucc/smolvla3","model_label":"DozenDucc/smolvla3 model","validation":"preflight-dozenducc-real-hardware-validation","model_version":"act-so101-v3 checkpoint","hardware_version":"SO-101 follower arm hardware revision 2.1","license":"Apache-2.0","seed":null,"metric":null,"score":null,"source":"https://so101-bench.github.io/leaderboard/","unresolved_conflict_ids":[]}]
+== query models_derived_from_robot_datasets.json exit 0
+[{"id":"DozenDucc/smolvla3","label":"DozenDucc/smolvla3 model","dataset":"youliangtan/so101-table-cleanup","source":"https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md","unresolved_conflict_ids":[]}]
+== query query_help_all_datasets.json exit 0
+[{"id":"1006labs/so101-table-clean-mujoco","label":"1006labs/so101-table-clean-mujoco dataset","unresolved_conflict_ids":[]},{"id":"arash2060/so101-generalist-pretrain-v1","label":"arash2060/so101-generalist-pretrain-v1 dataset","unresolved_conflict_ids":[]},{"id":"armnet/armnetbench_v01_lerobot_bimanual_so101","label":"armnet/armnetbench_v01_lerobot_bimanual_so101 dataset","unresolved_conflict_ids":[]},{"id":"armnet/armnetbench_v01_lerobot_so101","label":"armnet/armnetbench_v01_lerobot_so101 dataset","unresolved_conflict_ids":[]},{"id":"kmg0620/so101_bomb_pick_place_v1","label":"kmg0620/so101_bomb_pick_place_v1 dataset","unresolved_conflict_ids":[]},{"id":"lerobot/svla_so101_pickplace","label":"lerobot/svla_so101_pickplace dataset","unresolved_conflict_ids":[]},{"id":"youliangtan/so101-table-cleanup","label":"youliangtan/so101-table-cleanup dataset","unresolved_conflict_ids":[]}]
+== query real_hardware_validation_absence_on_robot.json exit 0
+[]
+== query sim_assets_describing_robot.json exit 0
+[{"id":"legalaspro/so101-ros-physical-ai","label":"legalaspro/so101-ros-physical-ai simulation asset (URDF)","source":"https://github.com/legalaspro/so101-ros-physical-ai/blob/58318c905a2c61289fa907de85cb8473322fbe68/README.md","unresolved_conflict_ids":[]},{"id":"robotstudio_so101","label":"The Robot Studio SO101 Description (MJCF)","source":"https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md","unresolved_conflict_ids":[]}]
+== query unlinked_datasets_with_conflict.json exit 0
+[]
+== query unlinked_opened_evaluation_sources.json exit 0
+[]
+== query unlinked_opened_hardware_validation_sources.json exit 0
+[]
+== query unlinked_sim_assets_with_conflict.json exit 0
+[]
