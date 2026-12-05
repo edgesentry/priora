@@ -1,0 +1,30 @@
+== ask-search
+Linked to SO-101 (Ontographia intents on Relate):
+  describes isaaclab-so101  isaaclab-so101 12a3ecc (IsaacLab-Arena aa36f19)
+    asserting_source: https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90
+Models derived from datasets linked to SO-101: none
+Unlinked but named SO-101: none
+Unresolved conflicts:
+  none
+== query datasets_using_robot.json exit 0
+[]
+== query evaluations_on_robot_environment.json exit 0
+[{"model":"gr00t-n1.7-latchbench-finetunes","model_label":"GR00T N1.7 fine-tunes v0 and v1 (LatchBench README)","evaluation":"latchbench-so101-rj45-insertion","model_version":"GR00T N1.7 v0 and v1 fine-tunes","environment_version":"IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc","license":"Apache-2.0","seed":null,"metric":"telemetry-vs-oracle gap-closure","score":null,"environment":"isaaclab-so101","source":"https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90","unresolved_conflict_ids":[]}]
+== query hardware_validations_on_robot.json exit 0
+[]
+== query models_derived_from_robot_datasets.json exit 0
+[]
+== query query_help_all_datasets.json exit 0
+[]
+== query real_hardware_validation_absence_on_robot.json exit 0
+[]
+== query sim_assets_describing_robot.json exit 0
+[{"id":"isaaclab-so101","label":"isaaclab-so101 12a3ecc (IsaacLab-Arena aa36f19)","source":"https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90","unresolved_conflict_ids":[]}]
+== query unlinked_datasets_with_conflict.json exit 0
+[]
+== query unlinked_opened_evaluation_sources.json exit 0
+[]
+== query unlinked_opened_hardware_validation_sources.json exit 0
+[]
+== query unlinked_sim_assets_with_conflict.json exit 0
+[]
