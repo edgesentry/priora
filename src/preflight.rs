@@ -784,6 +784,7 @@ mod tests {
         ("collect_search.rs", include_str!("collect_search.rs")),
         ("compare.rs", include_str!("compare.rs")),
         ("conflict.rs", include_str!("conflict.rs")),
+        ("diff_summary.rs", include_str!("diff_summary.rs")),
         ("embedded.rs", include_str!("embedded.rs")),
         ("evaluations.rs", include_str!("evaluations.rs")),
         (

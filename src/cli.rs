@@ -2,6 +2,7 @@ use crate::ask::ask_parquet_dir;
 use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
 use crate::collect_search::collect_search;
+use crate::compare::CompareFormat;
 use crate::evaluations::{ask_evaluations, collect_evaluations, collect_latchbench};
 use crate::hardware_validations::{ask_hardware_validations, collect_hardware_validations};
 use crate::http_bundle::compare_bundle_sources;
@@ -34,12 +35,41 @@ Usage: priora schema
 
 No arguments. Prints one JSON object with `labels` (node kinds and properties), \
 `relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source), \
-`claim_evidence_kinds`, `conflict_resolution_rules`, and `property_notes` (`license` is \
-normalised to SPDX; raw upstream values stay in `license_raw`).
+`claim_evidence_kinds`, `conflict_resolution_rules`, `diff_summary` (the shared compare/preflight \
+JSON fields), and `property_notes` (`license` is normalised to SPDX; raw upstream values stay in \
+`license_raw`).
 
 Use this before writing Intent JSON for `priora query`. \
 Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match). \
 Traverse directions: out (from_class to to_class), in (to_class to from_class), both.
+";
+
+pub(crate) const COMPARE_HELP: &str = "\
+priora compare — compare two static bundles
+
+Usage: priora compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
+       priora compare <OLD_BUNDLE> <NEW_BUNDLE> [--format json|text]
+
+Both bundle arguments may be local directories or static HTTP URLs. `--format=json` and \
+`--format=text` are also accepted. The default is `text`, which prints the existing linked \
+assets, models, and conflicts sections unchanged.
+
+`--format json` prints a raw two-bundle edges-table diff, not a wrapper around those text \
+sections. It has exactly three lists:
+  added_edges: raw edges or asserting sources present only in the new bundle. Fields are \
+`from`, `to`, `relation`, and `asserting_source`. When an edge is in both bundles but its \
+single asserting source changed, its added item also has `old_asserting_source` and it is \
+not listed as removed.
+  removed_edges: raw edges or asserting sources present only in the old bundle, with fields \
+`from`, `to`, `relation`, and the old `asserting_source`.
+  new_or_changed_conflicts: unresolved conflicts introduced in the new bundle or whose claim \
+set or status changed. Each item has `id`, `subject`, and `claims`; each claim has `value` \
+and `asserting_source` (the conflicts table's `claim_source_url`). Conflicts resolved by the \
+evidence-kind rule are omitted. All lists and claims are deterministically sorted.
+
+The same three-list shape is what `preflight --format json` will reuse. For preflight, the \
+in-memory join and default text stay additive, while the preflight JSON summary reports \
+replacement impact (what would be gained and lost if the pin replaced the public asset).
 ";
 
 pub(crate) const PUBLISH_LAYOUT_HELP: &str = "\
@@ -136,7 +166,7 @@ Usage: priora [OPTIONS]
        priora ask-search <PARQUET_DIR>
        priora bundle <PARQUET_DIR> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora publish-layout <BUNDLE_DIR> <OUT_DIR>
-       priora compare <OLD_BUNDLE> <NEW_BUNDLE>
+       priora compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
        priora schema
@@ -182,7 +212,8 @@ Commands:
                                         Package recorded tables as a versioned static bundle
   publish-layout <BUNDLE_DIR> <OUT_DIR>  Publish an immutable v1 snapshot and latest pointer;
                                         run `priora publish-layout --help` for the manifest layout
-  compare <OLD_BUNDLE> <NEW_BUNDLE>     Compare two static bundles (local directories or
+  compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
+                                        Compare two static bundles (local directories or
                                         static HTTP URLs) in-process with no query server
   collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
                                         Emit a versioned static bundle from recorded search tables
@@ -247,12 +278,52 @@ fn help_for(args: &[String]) -> String {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         match args.first().map(String::as_str) {
             Some("schema") => return SCHEMA_HELP.to_owned(),
+            Some("compare") => return COMPARE_HELP.to_owned(),
             Some("publish-layout") => return PUBLISH_LAYOUT_HELP.to_owned(),
             Some("query") => return query_help_text(),
             _ => {}
         }
     }
     usage_text()
+}
+
+fn compare_format(value: &str) -> Result<CompareFormat, String> {
+    match value {
+        "json" => Ok(CompareFormat::Json),
+        "text" => Ok(CompareFormat::Text),
+        _ => Err(format!(
+            "error: unknown compare --format '{value}'; allowed values are 'json' and 'text'\n"
+        )),
+    }
+}
+
+fn run_compare(args: &[String]) -> Result<String, String> {
+    let mut format = CompareFormat::Text;
+    let mut sources = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        let argument = &args[index];
+        if argument == "--format" {
+            let value = args.get(index + 1).ok_or_else(|| {
+                "error: compare --format needs a value; allowed values are 'json' and 'text'\n"
+                    .to_owned()
+            })?;
+            format = compare_format(value)?;
+            index += 2;
+        } else if let Some(value) = argument.strip_prefix("--format=") {
+            format = compare_format(value)?;
+            index += 1;
+        } else {
+            sources.push(argument);
+            index += 1;
+        }
+    }
+    if sources.len() != 2 {
+        return Err(format!(
+            "error: 'compare' needs exactly two arguments: an old bundle directory or HTTP URL and a new bundle directory or HTTP URL\n\n{USAGE}"
+        ));
+    }
+    compare_bundle_sources(sources[0], sources[1], format)
 }
 
 pub fn run(args: &[String]) -> Result<String, String> {
@@ -392,14 +463,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             publish_layout(&args[1], &args[2])
         }
-        Some("compare") => {
-            if args.len() != 3 {
-                return Err(format!(
-                    "error: 'compare' needs exactly two arguments: an old bundle directory or HTTP URL and a new bundle directory or HTTP URL\n\n{USAGE}"
-                ));
-            }
-            compare_bundle_sources(&args[1], &args[2])
-        }
+        Some("compare") => run_compare(args),
         Some("collect-search") => collect_search(args),
         Some("preflight") => {
             if args.len() != 3 {
