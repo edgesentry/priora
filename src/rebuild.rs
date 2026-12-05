@@ -1,5 +1,6 @@
 use std::fs;
 
+use crate::conflict::{conflict_json, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::{
     apache_license, card_datasets, card_license, overview_commit, step_one_commit,
 };
@@ -181,35 +182,24 @@ fn rebuild_dataset(
             ]));
         }
         if robot_type == "so100_follower" && names_so101(source_url, label) {
-            conflicts.push(obj(vec![
-                ("id", string_value("dataset-robot-type")),
-                (
-                    "subject",
-                    string_value(&format!("robot type of {}", dataset_repo_name(source_url))),
-                ),
-                ("status", string_value("unresolved")),
-                (
-                    "claims",
-                    Json::Arr(vec![
-                        obj(vec![
-                            (
-                                "value",
-                                string_value("SO-101 (repository name implies SO-101)"),
-                            ),
-                            ("source_url", string_value(source_url)),
-                        ]),
-                        obj(vec![
-                            (
-                                "value",
-                                string_value(&format!(
-                                    "{robot_type} (meta/info.json declares robot_type {robot_type})"
-                                )),
-                            ),
-                            ("source_url", string_value(info_json_url)),
-                        ]),
-                    ]),
-                ),
-            ]));
+            conflicts.push(conflict_json(
+                "dataset-robot-type",
+                &format!("robot type of {}", dataset_repo_name(source_url)),
+                &[
+                    ConflictClaim {
+                        value: "SO-101 (repository name implies SO-101)".to_owned(),
+                        source_url: source_url.to_owned(),
+                        evidence_kind: ClaimEvidenceKind::InferredFromName,
+                    },
+                    ConflictClaim {
+                        value: format!(
+                            "{robot_type} (meta/info.json declares robot_type {robot_type})"
+                        ),
+                        source_url: info_json_url.to_owned(),
+                        evidence_kind: ClaimEvidenceKind::DeclaredStructuredField,
+                    },
+                ],
+            ));
         }
     }
     Ok(obj(fields))
@@ -372,34 +362,22 @@ fn rebuild_simulation_asset(
                     ),
                     None => format!("upstream commit of {} {id}", github_repo_name(source_url)),
                 };
-                conflicts.push(obj(vec![
-                    ("id", string_value("menagerie-upstream-commit")),
-                    ("subject", string_value(&subject)),
-                    ("status", string_value("unresolved")),
-                    (
-                        "claims",
-                        Json::Arr(vec![
-                            obj(vec![
-                                (
-                                    "value",
-                                    string_value(&format!(
-                                        "{overview} (Overview link to so101_new_calib.xml)"
-                                    )),
-                                ),
-                                ("source_url", string_value(readme_url)),
-                            ]),
-                            obj(vec![
-                                (
-                                    "value",
-                                    string_value(&format!(
-                                        "{step_one} (MJCF derivation step 1)"
-                                    )),
-                                ),
-                                ("source_url", string_value(readme_url)),
-                            ]),
-                        ]),
-                    ),
-                ]));
+                conflicts.push(conflict_json(
+                    "menagerie-upstream-commit",
+                    &subject,
+                    &[
+                        ConflictClaim {
+                            value: format!("{overview} (Overview link to so101_new_calib.xml)"),
+                            source_url: readme_url.to_owned(),
+                            evidence_kind: ClaimEvidenceKind::StatedInProse,
+                        },
+                        ConflictClaim {
+                            value: format!("{step_one} (MJCF derivation step 1)"),
+                            source_url: readme_url.to_owned(),
+                            evidence_kind: ClaimEvidenceKind::StatedInProse,
+                        },
+                    ],
+                ));
             }
         }
         (None, Some(_)) => {

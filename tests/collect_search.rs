@@ -245,12 +245,21 @@ fn collect_search_rejects_invalid_parquet_before_writing_bundle() {
     copy_live_search_tables(&parquet);
     let conflicts_path = parquet.join("conflicts.parquet");
     let mut conflicts = read_parquet_rows(&conflicts_path);
-    set_column(&mut conflicts[0], "status", "resolved");
+    for row in &mut conflicts {
+        if row
+            .iter()
+            .find(|(name, _)| name == "conflict_id")
+            .and_then(|(_, value)| value.as_deref())
+            == Some("menagerie-upstream-commit")
+        {
+            set_column(row, "status", "resolved");
+        }
+    }
     write_parquet_rows(&conflicts_path, &conflicts);
     let out = temp.0.join("out");
     failure(
         &collect(&parquet, &out, "bad-conflict"),
-        "status must be exactly 'unresolved'",
+        "does not match evidence-kind resolution rule",
     );
     assert!(
         !out.exists(),

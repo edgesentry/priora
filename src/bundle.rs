@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{read_table, TableRow};
 use crate::schema::check_texts;
@@ -158,19 +160,30 @@ pub(crate) fn validate_bundle_rows(
             index + 1
         ));
     }
+    type ConflictGroupKey = (String, String);
+    type ConflictMeta = (String, Option<String>, Option<String>, Option<String>);
+    let mut conflict_groups: BTreeMap<ConflictGroupKey, (ConflictMeta, Vec<ConflictClaim>)> =
+        BTreeMap::new();
     for (index, row) in conflicts.iter().enumerate() {
         let value = |column| {
             row.iter()
                 .find(|(key, _)| key == column)
                 .and_then(|(_, value)| value.as_deref())
         };
-        if value("status") != Some("unresolved") {
+        let status = value("status");
+        if !matches!(status, Some("unresolved" | "resolved")) {
             violations.push(format!(
-                "conflict row {}: status must be exactly 'unresolved'",
+                "conflict row {}: status must be 'unresolved' or 'resolved'",
                 index + 1
             ));
         }
-        for column in ["conflict_id", "subject", "claim_value", "claim_source_url"] {
+        for column in [
+            "conflict_id",
+            "subject",
+            "claim_value",
+            "claim_source_url",
+            "claim_evidence_kind",
+        ] {
             if value(column).is_none() {
                 violations.push(format!(
                     "conflict row {}: '{column}' must be non-null",
@@ -178,6 +191,19 @@ pub(crate) fn validate_bundle_rows(
                 ));
             }
         }
+        let parsed_kind = match value("claim_evidence_kind") {
+            Some(raw) => match ClaimEvidenceKind::parse(raw) {
+                Some(kind) => Some(kind),
+                None => {
+                    violations.push(format!(
+                        "conflict row {}: unknown claim_evidence_kind '{raw}'",
+                        index + 1
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
         if let Some(id) = value("conflict_id") {
             if id.starts_with(LOCAL_OVERLAY_PREFIX) {
                 violations.push(format!(
@@ -185,6 +211,62 @@ pub(crate) fn validate_bundle_rows(
                     index + 1
                 ));
             }
+        }
+        if let (
+            Some(id),
+            Some(subject),
+            Some(status),
+            Some(claim_value),
+            Some(claim_source_url),
+            Some(evidence_kind),
+        ) = (
+            value("conflict_id"),
+            value("subject"),
+            status,
+            value("claim_value"),
+            value("claim_source_url"),
+            parsed_kind,
+        ) {
+            let meta = (
+                status.to_owned(),
+                value("resolution_rule").map(str::to_owned),
+                value("resolved_value").map(str::to_owned),
+                value("resolved_source_url").map(str::to_owned),
+            );
+            let claim = ConflictClaim {
+                value: claim_value.to_owned(),
+                source_url: claim_source_url.to_owned(),
+                evidence_kind,
+            };
+            let key = (id.to_owned(), subject.to_owned());
+            match conflict_groups.get_mut(&key) {
+                Some((existing_meta, claims)) => {
+                    if *existing_meta != meta {
+                        violations.push(format!(
+                            "conflict row {}: conflict '{id}' has inconsistent status/resolution metadata across claim rows",
+                            index + 1
+                        ));
+                    }
+                    claims.push(claim);
+                }
+                None => {
+                    conflict_groups.insert(key, (meta, vec![claim]));
+                }
+            }
+        }
+    }
+    for ((id, _), ((status, rule, resolved_value, resolved_source_url), claims)) in conflict_groups
+    {
+        let expected = evaluate_conflict(&claims);
+        if status != expected.status
+            || rule.as_deref() != expected.resolution_rule
+            || resolved_value != expected.resolved_value
+            || resolved_source_url != expected.resolved_source_url
+        {
+            violations.push(format!(
+                "conflict '{id}': status/resolution does not match evidence-kind resolution rule (expected status '{}')",
+                expected.status
+            ));
         }
     }
     for (index, row) in nodes.iter().enumerate() {
@@ -491,8 +573,12 @@ mod tests {
     #[test]
     fn resolved_conflict_is_rejected() {
         let mut rows = rows("so101-pinned");
-        set(&mut rows.2[0], "status", "resolved");
-        assert_bad(&rows, "status must be exactly 'unresolved'");
+        for row in &mut rows.2 {
+            if column_text(row, "conflict_id") == Some("menagerie-upstream-commit") {
+                set(row, "status", "resolved");
+            }
+        }
+        assert_bad(&rows, "does not match evidence-kind resolution rule");
     }
 
     #[test]

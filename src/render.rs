@@ -79,6 +79,15 @@ pub(crate) fn render_conflicts(doc: &Json) -> Result<String, String> {
         let status = text(conflict, "status", "conflict")?;
         out.push_str(&format!("  [{id}] {subject}\n"));
         out.push_str(&format!("    status: {status}\n"));
+        if let Some(rule) = conflict.get("resolution_rule").and_then(Json::as_str) {
+            out.push_str(&format!("    resolution_rule: {rule}\n"));
+        }
+        if let Some(resolved_value) = conflict.get("resolved_value").and_then(Json::as_str) {
+            out.push_str(&format!("    resolved_value: {resolved_value}\n"));
+        }
+        if let Some(resolved_source) = conflict.get("resolved_source_url").and_then(Json::as_str) {
+            out.push_str(&format!("    resolved_source_url: {resolved_source}\n"));
+        }
         let claims = conflict
             .get("claims")
             .and_then(Json::as_arr)
@@ -88,6 +97,9 @@ pub(crate) fn render_conflicts(doc: &Json) -> Result<String, String> {
             let source = text(claim, "source_url", "claim")?;
             out.push_str(&format!("    claim: {value}\n"));
             out.push_str(&format!("      source_url: {source}\n"));
+            if let Some(evidence_kind) = claim.get("evidence_kind").and_then(Json::as_str) {
+                out.push_str(&format!("      evidence_kind: {evidence_kind}\n"));
+            }
         }
     }
     Ok(out)

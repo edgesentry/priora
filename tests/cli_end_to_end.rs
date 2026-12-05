@@ -167,6 +167,15 @@ fn conflicts_block(doc: &Value) -> String {
         let subject = conflict_text(conflict, "subject");
         let status = conflict_text(conflict, "status");
         out.push_str(&format!("  [{id}] {subject}\n    status: {status}\n"));
+        if let Some(rule) = conflict.get("resolution_rule").and_then(Value::as_str) {
+            out.push_str(&format!("    resolution_rule: {rule}\n"));
+        }
+        if let Some(value) = conflict.get("resolved_value").and_then(Value::as_str) {
+            out.push_str(&format!("    resolved_value: {value}\n"));
+        }
+        if let Some(source) = conflict.get("resolved_source_url").and_then(Value::as_str) {
+            out.push_str(&format!("    resolved_source_url: {source}\n"));
+        }
         for claim in conflict
             .get("claims")
             .and_then(Value::as_array)
@@ -177,6 +186,9 @@ fn conflicts_block(doc: &Value) -> String {
                 conflict_text(claim, "value"),
                 conflict_text(claim, "source_url")
             ));
+            if let Some(evidence_kind) = claim.get("evidence_kind").and_then(Value::as_str) {
+                out.push_str(&format!("      evidence_kind: {evidence_kind}\n"));
+            }
         }
     }
     out
