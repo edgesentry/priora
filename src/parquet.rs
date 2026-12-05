@@ -7,7 +7,7 @@ use std::sync::Arc;
 use parquet::basic::Compression;
 use parquet::data_type::{ByteArray, ByteArrayType};
 use parquet::file::properties::WriterProperties;
-use parquet::file::reader::SerializedFileReader;
+use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::record::reader::RowIter;
 use parquet::record::Field;
@@ -27,7 +27,7 @@ use crate::json::{text, Json};
 
 // One table as columns of nullable strings: every column carries one value
 // per row, in the fixed column order the caller chose.
-pub(crate) struct Table {
+pub struct Table {
     columns: Vec<(String, Vec<Option<String>>)>,
 }
 
@@ -63,7 +63,7 @@ impl Table {
 
 // One Parquet row as read back: column name to nullable string value, in
 // file column order.
-pub(crate) type TableRow = Vec<(String, Option<String>)>;
+pub type TableRow = Vec<(String, Option<String>)>;
 
 pub(crate) fn table_rows(table: &Table) -> Vec<TableRow> {
     let row_count = table
@@ -301,7 +301,7 @@ pub(crate) fn remap_table_string_values(
     write_table(path, &Table::from_rows(&remapped))
 }
 
-pub(crate) fn write_table(path: &str, table: &Table) -> Result<(), String> {
+pub fn write_table(path: &str, table: &Table) -> Result<(), String> {
     let rows = table
         .columns
         .first()
@@ -382,12 +382,196 @@ fn read_table_file(file: fs::File, source: &str) -> Result<Vec<TableRow>, String
     Ok(rows)
 }
 
+// Column names and row order the production writers use: nodes are id, kind,
+// then every other property name sorted, rows sorted by id then kind; edges
+// are from, to, relation, asserting_source, rows sorted on those four
+// strings; conflicts use the fixed nine-column claim layout, rows sorted.
+pub fn table_with_production_columns_named(
+    file_name: &str,
+    present: &[String],
+    rows: &[TableRow],
+) -> Result<Table, String> {
+    let kind = production_table_kind(file_name).ok_or_else(|| {
+        format!("error: '{file_name}' is not a nodes, edges, or conflicts Parquet table")
+    })?;
+    let names = production_column_order(kind, present)?;
+    let mut rows = rows.to_vec();
+    sort_rows_for_production(kind, &mut rows);
+    let columns = names
+        .into_iter()
+        .map(|name| {
+            let values = rows
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .find(|(column, _)| column == &name)
+                        .and_then(|(_, value)| value.clone())
+                })
+                .collect();
+            (name, values)
+        })
+        .collect();
+    Ok(Table { columns })
+}
+
+fn production_table_kind(file_name: &str) -> Option<&'static str> {
+    let name = std::path::Path::new(file_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(file_name);
+    match name {
+        "nodes.parquet" => Some("nodes"),
+        "edges.parquet" => Some("edges"),
+        "conflicts.parquet" => Some("conflicts"),
+        _ => None,
+    }
+}
+
+fn production_column_order(kind: &str, present: &[String]) -> Result<Vec<String>, String> {
+    let has = |name: &str| present.iter().any(|column| column == name);
+    match kind {
+        "nodes" => {
+            let mut rest: Vec<String> = present
+                .iter()
+                .filter(|name| *name != "id" && *name != "kind")
+                .cloned()
+                .collect();
+            rest.sort();
+            let mut names = Vec::new();
+            if has("id") {
+                names.push("id".to_owned());
+            }
+            if has("kind") {
+                names.push("kind".to_owned());
+            }
+            names.extend(rest);
+            Ok(names)
+        }
+        "edges" => {
+            let mut names = Vec::new();
+            for name in ["from", "to", "relation", "asserting_source"] {
+                if has(name) {
+                    names.push(name.to_owned());
+                }
+            }
+            let mut rest: Vec<String> = present
+                .iter()
+                .filter(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "from" | "to" | "relation" | "asserting_source"
+                    )
+                })
+                .cloned()
+                .collect();
+            rest.sort();
+            names.extend(rest);
+            Ok(names)
+        }
+        "conflicts" => {
+            let mut names = Vec::new();
+            for name in [
+                "conflict_id",
+                "subject",
+                "status",
+                "claim_value",
+                "claim_source_url",
+                "claim_evidence_kind",
+                "resolution_rule",
+                "resolved_value",
+                "resolved_source_url",
+            ] {
+                if has(name) {
+                    names.push(name.to_owned());
+                }
+            }
+            let mut rest: Vec<String> = present
+                .iter()
+                .filter(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "conflict_id"
+                            | "subject"
+                            | "status"
+                            | "claim_value"
+                            | "claim_source_url"
+                            | "claim_evidence_kind"
+                            | "resolution_rule"
+                            | "resolved_value"
+                            | "resolved_source_url"
+                    )
+                })
+                .cloned()
+                .collect();
+            rest.sort();
+            names.extend(rest);
+            Ok(names)
+        }
+        other => Err(format!("error: unknown Parquet table kind '{other}'")),
+    }
+}
+
+fn row_cell<'a>(row: &'a TableRow, name: &str) -> Option<&'a str> {
+    row.iter()
+        .find(|(column, _)| column == name)
+        .and_then(|(_, value)| value.as_deref())
+}
+
+fn sort_rows_for_production(kind: &str, rows: &mut [TableRow]) {
+    match kind {
+        "nodes" => rows.sort_by(|left, right| {
+            row_cell(left, "id")
+                .cmp(&row_cell(right, "id"))
+                .then_with(|| row_cell(left, "kind").cmp(&row_cell(right, "kind")))
+        }),
+        "edges" => rows.sort_by(|left, right| {
+            row_cell(left, "from")
+                .cmp(&row_cell(right, "from"))
+                .then_with(|| row_cell(left, "to").cmp(&row_cell(right, "to")))
+                .then_with(|| row_cell(left, "relation").cmp(&row_cell(right, "relation")))
+                .then_with(|| {
+                    row_cell(left, "asserting_source").cmp(&row_cell(right, "asserting_source"))
+                })
+        }),
+        "conflicts" => rows.sort_by(|left, right| {
+            [
+                "conflict_id",
+                "subject",
+                "status",
+                "claim_value",
+                "claim_source_url",
+                "claim_evidence_kind",
+                "resolution_rule",
+                "resolved_value",
+                "resolved_source_url",
+            ]
+            .into_iter()
+            .map(|name| row_cell(left, name).cmp(&row_cell(right, name)))
+            .find(|order| *order != std::cmp::Ordering::Equal)
+            .unwrap_or(std::cmp::Ordering::Equal)
+        }),
+        _ => {}
+    }
+}
+
 // Read one Parquet file back into rows of nullable strings, in file column
 // order: the mirror of write_table.
-pub(crate) fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
+pub fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
     let file = fs::File::open(path)
         .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
     read_table_file(file, path)
+}
+
+// Column names in file schema order, including tables that have no rows.
+pub fn read_table_column_names(path: &str) -> Result<Vec<String>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
+    let reader = SerializedFileReader::new(file)
+        .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
+    let schema = reader.metadata().file_metadata().schema_descr();
+    Ok((0..schema.num_columns())
+        .map(|index| schema.column(index).name().to_owned())
+        .collect())
 }
 
 static TEMP_PARQUET_SEQ: AtomicU64 = AtomicU64::new(0);

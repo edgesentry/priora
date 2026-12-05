@@ -14,7 +14,8 @@ use crate::live::{
     fetch_hook_installed, install_fetch_hook, pins_manifest, TempDirGuard, PINNED_REPOSITORY_IDS,
 };
 use crate::parquet::{
-    conflicts_table, edges_table, nodes_table, read_table, row_text, write_table,
+    conflicts_table, edges_table, nodes_table, read_table, read_table_column_names, row_text,
+    table_with_production_columns_named, write_table,
 };
 use crate::rebuild::{names_so101, rebuild_document};
 use crate::schema::check_texts;
@@ -4962,4 +4963,75 @@ fn license_raw_is_bounded_to_maximum_length_on_collection_and_validation() {
             .any(|v| v.contains("license_raw") && v.contains("maximum length")),
         "expected license_raw max-length violation, got {violations:?}"
     );
+}
+
+#[test]
+fn recorded_fixture_parquet_matches_production_writer_bytes() {
+    // Every committed recorded Parquet table must be byte-identical to
+    // reading it and writing it back through the production writer, so a
+    // later re-record cannot diverge on column order or encoding.
+    let fixtures = format!("{}/fixtures", env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    visit_parquet_files(std::path::Path::new(&fixtures), &mut paths);
+    paths.sort();
+    assert!(
+        !paths.is_empty(),
+        "the fixtures tree must contain recorded Parquet tables"
+    );
+    let scratch = format!(
+        "{}/priora-production-parquet-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _guard = TempDirGuard(scratch.clone());
+    fs::create_dir_all(&scratch).expect("create rewrite scratch");
+    let mut mismatches = Vec::new();
+    for path in &paths {
+        let relative = path
+            .strip_prefix(&fixtures)
+            .expect("fixture path")
+            .display()
+            .to_string();
+        let path_str = path.to_str().expect("utf-8 path");
+        let rows = read_table(path_str)
+            .unwrap_or_else(|error| panic!("cannot read fixtures/{relative}: {error}"));
+        let present = read_table_column_names(path_str)
+            .unwrap_or_else(|error| panic!("cannot read columns of fixtures/{relative}: {error}"));
+        let table = table_with_production_columns_named(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .expect("file name"),
+            &present,
+            &rows,
+        )
+        .unwrap_or_else(|error| panic!("fixtures/{relative}: {error}"));
+        let rewritten = format!("{scratch}/{}", relative.replace('/', "__"));
+        if let Some(parent) = std::path::Path::new(&rewritten).parent() {
+            fs::create_dir_all(parent).expect("rewrite parent");
+        }
+        write_table(&rewritten, &table)
+            .unwrap_or_else(|error| panic!("cannot rewrite fixtures/{relative}: {error}"));
+        let committed = fs::read(path).expect("committed bytes");
+        let produced = fs::read(&rewritten).expect("produced bytes");
+        if committed != produced {
+            mismatches.push(format!("fixtures/{relative}"));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "these recorded tables are not byte-identical to a production-writer rewrite: {}",
+        mismatches.join(", ")
+    );
+}
+
+fn visit_parquet_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(dir).expect("read fixtures") {
+        let entry = entry.expect("entry");
+        let path = entry.path();
+        if path.is_dir() {
+            visit_parquet_files(&path, out);
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("parquet") {
+            out.push(path);
+        }
+    }
 }
