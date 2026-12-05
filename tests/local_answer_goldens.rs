@@ -16,11 +16,50 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     entries
 }
 
+fn walk_fixture_dirs_with_nodes(root: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        if dir.join("nodes.parquet").is_file() {
+            out.push(dir.to_path_buf());
+        }
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries {
+                let path = entry.expect("entry").path();
+                if path.is_dir() {
+                    walk(&path, out);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&root.join("fixtures"), &mut out);
+    out.sort();
+    out
+}
+
+fn table_sets(root: &Path) -> Vec<PathBuf> {
+    walk_fixture_dirs_with_nodes(root)
+}
+
 fn run(args: &[&str]) -> (Option<i32>, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_priora"))
-        .args(args)
-        .output()
-        .expect("run priora");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_priora"));
+    for key in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "PRIORA_SNAPSHOT_BASE_URL",
+        "PRIORA_CACHE_DIR",
+    ] {
+        command.env_remove(key);
+    }
+    let output = command.args(args).output().expect("run priora");
+    assert!(
+        output.stderr.is_empty(),
+        "unexpected stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
     (output.status.code(), stdout)
 }
@@ -46,13 +85,7 @@ fn local_answers(dir: &Path, intents: &[PathBuf]) -> String {
 fn local_ask_search_and_query_match_goldens_on_every_committed_table_set() {
     let root = Path::new(MANIFEST);
     let intents = sorted_entries(&root.join("intents"));
-    let mut dirs = vec![root.join("fixtures/live-search")];
-    dirs.extend(
-        sorted_entries(&root.join("fixtures/bundles"))
-            .into_iter()
-            .filter(|p| p.is_dir()),
-    );
-    for dir in dirs {
+    for dir in table_sets(root) {
         let name = dir
             .file_name()
             .and_then(|name| name.to_str())
@@ -65,5 +98,24 @@ fn local_ask_search_and_query_match_goldens_on_every_committed_table_set() {
             "{} changed; regenerate it only from the real ask-search and query commands",
             golden.display()
         );
+    }
+}
+
+#[test]
+fn every_fixture_directory_with_nodes_parquet_is_covered() {
+    let root = Path::new(MANIFEST);
+    let found = walk_fixture_dirs_with_nodes(root);
+    assert_eq!(
+        table_sets(root),
+        found,
+        "table_sets and the fixtures walk must cover the same directories"
+    );
+    for dir in &found {
+        let name = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("name");
+        let golden = root.join(format!("tests/golden/local_answers/{name}.txt"));
+        assert!(golden.is_file(), "missing golden for {}", dir.display());
     }
 }
