@@ -43,20 +43,12 @@
       "label": "kmg0620/so101_bomb_pick_place_v1 dataset"
     },
     {
+      "id": "legalaspro/so101-ros-physical-ai",
+      "label": "legalaspro/so101-ros-physical-ai simulation asset (URDF)"
+    },
+    {
       "id": "lerobot/svla_so101_pickplace",
-      "label": "lerobot/svla_so101_pickplace dataset",
-      "conflict_id": "dataset-robot-type",
-      "subject": "robot type of lerobot/svla_so101_pickplace",
-      "claims": [
-        {
-          "value": "SO-101 (repository name implies SO-101)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace"
-        },
-        {
-          "value": "so100_follower (meta/info.json declares robot_type so100_follower)",
-          "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json"
-        }
-      ]
+      "label": "lerobot/svla_so101_pickplace dataset"
     }
   ]
 }

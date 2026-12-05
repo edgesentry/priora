@@ -468,9 +468,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "ontographia-adapters"
-version = "0.1.11"
+version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71d4fbc348cf5bc51ed219be30b31bd2518ab560843c5da166476cb641e58999"
+checksum = "80252327b0b29df6ea3157a6475e6b3fed2960c5ac8eadc43d3d6f7124f554d8"
 dependencies = [
  "indexmap",
  "ontographia-core",
@@ -485,9 +485,9 @@ dependencies = [
 
 [[package]]
 name = "ontographia-core"
-version = "0.1.11"
+version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9c01b4af0eb783d7ba7666305e98c97bac45ee90516e8243b751591023ee5a58"
+checksum = "f90064866cf6ae6e38ea953c0f5711812cbcdeda71b715d35f11d95fe102d4b8"
 dependencies = [
  "indexmap",
  "schemars",

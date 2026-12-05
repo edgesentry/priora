@@ -120,7 +120,10 @@ type Conflicts = BTreeMap<Key, Vec<(String, String)>>;
 fn conflict_items(groups: &[ConflictGroup]) -> Conflicts {
     let mut items = Conflicts::new();
     for group in groups {
-        let mut claims = group.claims.clone();
+        if group.status != "unresolved" {
+            continue;
+        }
+        let mut claims = group.claim_pairs();
         claims.sort();
         items.insert((group.id.clone(), group.subject.clone()), claims);
     }
@@ -457,7 +460,7 @@ mod tests {
             let copied = new
                 .2
                 .iter()
-                .filter(|row| column(row, "conflict_id") == Some("dataset-robot-type"))
+                .filter(|row| column(row, "conflict_id") == Some("menagerie-upstream-commit"))
                 .cloned()
                 .map(|mut row| {
                     set(&mut row, "conflict_id", "copied-conflict");
@@ -477,10 +480,10 @@ mod tests {
     fn conflict_only_in_old_rows_is_no_longer_recorded() {
         let out = changed(|new| {
             new.2
-                .retain(|row| column(row, "conflict_id") != Some("dataset-robot-type"));
+                .retain(|row| column(row, "conflict_id") != Some("menagerie-upstream-commit"));
         });
         assert!(
-            out.contains("No longer recorded conflicts:\n  [dataset-robot-type]"),
+            out.contains("No longer recorded conflicts:\n  [menagerie-upstream-commit]"),
             "{out}"
         );
     }
@@ -489,10 +492,13 @@ mod tests {
     fn unchanged_conflicts_are_persistent() {
         let out = changed(|_| {});
         assert!(
-            out.contains("Persistent unresolved conflicts:\n  [dataset-robot-type]"),
+            out.contains("Persistent unresolved conflicts:\n  [menagerie-upstream-commit]"),
             "{out}"
         );
-        assert!(out.contains("  [menagerie-upstream-commit]"), "{out}");
+        assert!(
+            !out.contains("[dataset-robot-type]"),
+            "resolved conflict must not appear under unresolved conflicts:\n{out}"
+        );
         assert!(out.contains("New unresolved conflicts: none\n"), "{out}");
         assert!(
             out.contains("No longer recorded conflicts: none\n"),
@@ -508,18 +514,21 @@ mod tests {
             let claim = new
                 .2
                 .iter_mut()
-                .find(|row| column(row, "conflict_id") == Some("dataset-robot-type"))
+                .find(|row| column(row, "conflict_id") == Some("menagerie-upstream-commit"))
                 .expect("recorded conflict claim");
             original = column(claim, "claim_value")
                 .expect("recorded claim value")
                 .to_owned();
-            set(claim, "claim_value", "synthetic robot type");
+            set(claim, "claim_value", "synthetic upstream commit");
         });
         assert!(
-            out.contains("Persistent unresolved conflicts:\n  [dataset-robot-type]"),
+            out.contains("Persistent unresolved conflicts:\n  [menagerie-upstream-commit]"),
             "{out}"
         );
-        assert!(out.contains("    claim: synthetic robot type\n"), "{out}");
+        assert!(
+            out.contains("    claim: synthetic upstream commit\n"),
+            "{out}"
+        );
         assert!(
             out.contains("    claims changed since the old bundle; old claims:\n"),
             "{out}"
@@ -542,7 +551,7 @@ mod tests {
             let index = new
                 .2
                 .iter()
-                .position(|row| column(row, "conflict_id") == Some("dataset-robot-type"))
+                .position(|row| column(row, "conflict_id") == Some("menagerie-upstream-commit"))
                 .expect("recorded conflict claim");
             new.2.remove(index);
         });

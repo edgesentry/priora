@@ -22,5 +22,4 @@ Unresolved public conflicts on affected assets:
       the pin commit equals this claim; the conflict stays unresolved
     claim: aec17bbc256d1a7342d53aaa4950595d4c30b40d (MJCF derivation step 1)
       source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
-Other unresolved public conflicts (not attached to an affected asset):
-  [dataset-robot-type] robot type of lerobot/svla_so101_pickplace
+Other unresolved public conflicts (not attached to an affected asset): none

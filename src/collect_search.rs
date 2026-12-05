@@ -138,8 +138,17 @@ mod tests {
                     "http://example.com/claim",
                 )
             }),
-            ("status must be exactly 'unresolved'", |rows| {
-                set(&mut rows[2][0], "status", "resolved")
+            ("does not match evidence-kind resolution rule", |rows| {
+                for row in &mut rows[2] {
+                    if row
+                        .iter()
+                        .find(|(k, _)| k == "conflict_id")
+                        .and_then(|(_, v)| v.as_deref())
+                        == Some("menagerie-upstream-commit")
+                    {
+                        set(row, "status", "resolved");
+                    }
+                }
             }),
             ("forbidden video/weights metadata", |rows| {
                 rows[0][0].push((

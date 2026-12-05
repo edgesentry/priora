@@ -13,6 +13,7 @@ use parquet::record::reader::RowIter;
 use parquet::record::Field;
 use parquet::schema::parser::parse_message_type;
 
+use crate::conflict::ClaimEvidenceKind;
 use crate::json::{text, Json};
 
 // ---- parquet: priora's three tables ----
@@ -203,30 +204,53 @@ pub(crate) fn edges_table(doc: &Json) -> Result<Table, String> {
 }
 
 // The snapshot's conflicts as a table with one row per claim, sorted by
-// conflict_id, subject, claim_value, claim_source_url.
+// conflict_id, subject, status, claim_value, claim_source_url, claim_evidence_kind,
+// resolution_rule, resolved_value, resolved_source_url.
 pub(crate) fn conflicts_table(doc: &Json) -> Result<Table, String> {
     let conflicts = doc
         .get("conflicts")
         .and_then(Json::as_arr)
         .ok_or("error: the snapshot is missing a 'conflicts' array")?;
-    let mut rows: Vec<[String; 5]> = Vec::new();
+    let mut rows: Vec<[Option<String>; 9]> = Vec::new();
     for (index, conflict) in conflicts.iter().enumerate() {
         let name = format!("conflict {}", index + 1);
         let conflict_id = text(conflict, "id", &name)?.to_owned();
         let subject = text(conflict, "subject", &name)?.to_owned();
         let status = text(conflict, "status", &name)?.to_owned();
+        let resolution_rule = conflict
+            .get("resolution_rule")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
+        let resolved_value = conflict
+            .get("resolved_value")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
+        let resolved_source_url = conflict
+            .get("resolved_source_url")
+            .and_then(Json::as_str)
+            .map(str::to_owned);
         let claims = conflict
             .get("claims")
             .and_then(Json::as_arr)
             .ok_or_else(|| format!("error: {name} is missing a 'claims' array"))?;
         for (claim_index, claim) in claims.iter().enumerate() {
             let claim_name = format!("claim {} of {name}", claim_index + 1);
+            let evidence_kind = text(claim, "evidence_kind", &claim_name)?;
+            if ClaimEvidenceKind::parse(evidence_kind).is_none() {
+                return Err(format!(
+                    "error: {claim_name} has unknown evidence_kind '{evidence_kind}'"
+                ));
+            }
             rows.push([
-                conflict_id.clone(),
-                subject.clone(),
-                status.clone(),
-                text(claim, "value", &claim_name)?.to_owned(),
-                text(claim, "source_url", &claim_name)?.to_owned(),
+                Some(conflict_id.clone()),
+                Some(subject.clone()),
+                Some(status.clone()),
+                Some(text(claim, "value", &claim_name)?.to_owned()),
+                Some(text(claim, "source_url", &claim_name)?.to_owned()),
+                Some(evidence_kind.to_owned()),
+                resolution_rule.clone(),
+                resolved_value.clone(),
+                resolved_source_url.clone(),
             ]);
         }
     }
@@ -237,13 +261,17 @@ pub(crate) fn conflicts_table(doc: &Json) -> Result<Table, String> {
         "status",
         "claim_value",
         "claim_source_url",
+        "claim_evidence_kind",
+        "resolution_rule",
+        "resolved_value",
+        "resolved_source_url",
     ]
     .into_iter()
     .enumerate()
     .map(|(position, name)| {
         (
             name.to_owned(),
-            rows.iter().map(|row| Some(row[position].clone())).collect(),
+            rows.iter().map(|row| row[position].clone()).collect(),
         )
     })
     .collect();

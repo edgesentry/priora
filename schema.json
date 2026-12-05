@@ -120,7 +120,11 @@
         "subject": "string",
         "status": "string",
         "claim_value": "string",
-        "claim_source_url": "iri"
+        "claim_source_url": "iri",
+        "claim_evidence_kind": "string",
+        "resolution_rule": "string",
+        "resolved_value": "string",
+        "resolved_source_url": "iri"
       },
       "unique_properties": []
     }

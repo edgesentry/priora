@@ -21,7 +21,7 @@ classes:
   - name: OpenedHardwareValidationSource
     description: Opened public evaluation-candidate page recorded without a source-asserted linkable real-hardware validation
   - name: Conflict
-    description: Recorded disagreement between two public claims, left unresolved
+    description: Recorded disagreement between public claims; stays unresolved unless a declared structured field resolves a name-inferred claim
 
 relationships:
   - name: derived_from
@@ -333,5 +333,17 @@ properties:
     owner_class: Conflict
     datatype: string
   - name: claim_source_url
+    owner_class: Conflict
+    datatype: iri
+  - name: claim_evidence_kind
+    owner_class: Conflict
+    datatype: string
+  - name: resolution_rule
+    owner_class: Conflict
+    datatype: string
+  - name: resolved_value
+    owner_class: Conflict
+    datatype: string
+  - name: resolved_source_url
     owner_class: Conflict
     datatype: iri

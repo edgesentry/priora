@@ -1,6 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 
+use crate::conflict::{
+    evaluate_conflict, schema_evidence_kinds_json, schema_resolution_rules_json, ClaimEvidenceKind,
+    ConflictClaim,
+};
 use crate::embedded::load_committed_ontology;
 use crate::json::{Json, Parser};
 use ontographia_core::com::Datatype;
@@ -197,7 +201,81 @@ fn conformance_violations(doc: &Json, schema: &LineageSchema) -> Vec<String> {
         }
     }
 
+    if let Some(items) = doc.get("conflicts").and_then(Json::as_arr) {
+        for (index, conflict) in items.iter().enumerate() {
+            check_conflict(conflict, index, &mut violations);
+        }
+    }
+
     violations
+}
+
+fn check_conflict(conflict: &Json, index: usize, violations: &mut Vec<String>) {
+    let name = match conflict.get("id").and_then(Json::as_str) {
+        Some(id) => format!("conflict '{id}'"),
+        None => format!("conflict #{}", index + 1),
+    };
+    let status = conflict.get("status").and_then(Json::as_str);
+    if !matches!(status, Some("unresolved" | "resolved")) {
+        violations.push(format!(
+            "{name}: 'status' must be 'unresolved' or 'resolved'"
+        ));
+    }
+    let Some(claims_arr) = conflict.get("claims").and_then(Json::as_arr) else {
+        violations.push(format!("{name}: missing 'claims' array"));
+        return;
+    };
+    let mut claims = Vec::new();
+    for (claim_index, claim) in claims_arr.iter().enumerate() {
+        let claim_name = format!("{name} claim {}", claim_index + 1);
+        let value = claim.get("value").and_then(Json::as_str);
+        let source_url = claim.get("source_url").and_then(Json::as_str);
+        let evidence_kind = claim.get("evidence_kind").and_then(Json::as_str);
+        if value.is_none() {
+            violations.push(format!("{claim_name}: missing 'value'"));
+        }
+        if source_url.is_none() {
+            violations.push(format!("{claim_name}: missing 'source_url'"));
+        }
+        let parsed_kind = match evidence_kind {
+            Some(raw) => match ClaimEvidenceKind::parse(raw) {
+                Some(kind) => Some(kind),
+                None => {
+                    violations.push(format!("{claim_name}: unknown evidence_kind '{raw}'"));
+                    None
+                }
+            },
+            None => {
+                violations.push(format!("{claim_name}: missing 'evidence_kind'"));
+                None
+            }
+        };
+        if let (Some(value), Some(source_url), Some(evidence_kind)) =
+            (value, source_url, parsed_kind)
+        {
+            claims.push(ConflictClaim {
+                value: value.to_owned(),
+                source_url: source_url.to_owned(),
+                evidence_kind,
+            });
+        }
+    }
+    if claims.len() == claims_arr.len() && !claims.is_empty() {
+        let expected = evaluate_conflict(&claims);
+        let actual_rule = conflict.get("resolution_rule").and_then(Json::as_str);
+        let actual_value = conflict.get("resolved_value").and_then(Json::as_str);
+        let actual_source = conflict.get("resolved_source_url").and_then(Json::as_str);
+        if status != Some(expected.status)
+            || actual_rule != expected.resolution_rule
+            || actual_value != expected.resolved_value.as_deref()
+            || actual_source != expected.resolved_source_url.as_deref()
+        {
+            violations.push(format!(
+                "{name}: status/resolution does not match evidence-kind resolution rule (expected status '{}')",
+                expected.status
+            ));
+        }
+    }
 }
 
 fn check_node(
@@ -422,14 +500,22 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
             ),
         );
     }
-    doc.as_object_mut()
-        .expect("schema root must be an object")
-        .insert(
+    if let Some(root) = doc.as_object_mut() {
+        root.insert(
+            "claim_evidence_kinds".to_owned(),
+            schema_evidence_kinds_json(),
+        );
+        root.insert(
+            "conflict_resolution_rules".to_owned(),
+            schema_resolution_rules_json(),
+        );
+        root.insert(
             "property_notes".to_owned(),
             serde_json::json!({
                 "license": "normalised to SPDX identifier (e.g. Apache-2.0); raw upstream value is kept in license_raw; unknown or missing licences are null"
             }),
         );
+    }
     Ok(doc)
 }
 

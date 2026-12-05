@@ -694,12 +694,14 @@ fn query_returns_conflict_claim_value_and_source_url() {
     "to": { "class": "Dataset", "alias": "dataset" }
   }],
   "filter": [
-    { "alias": "conflict", "property": "status", "op": "eq", "value": "unresolved" },
+    { "alias": "conflict", "property": "status", "op": "eq", "value": "resolved" },
     { "alias": "conflict", "property": "id", "op": "eq", "value": "dataset-robot-type" }
   ],
   "return": [
     { "alias": "conflict", "property": "claim_value", "as_name": "claim_value" },
     { "alias": "conflict", "property": "claim_source_url", "as_name": "claim_source_url" },
+    { "alias": "conflict", "property": "claim_evidence_kind", "as_name": "claim_evidence_kind" },
+    { "alias": "conflict", "property": "resolution_rule", "as_name": "resolution_rule" },
     { "alias": "dataset", "property": "id", "as_name": "dataset_id" }
   ]
 }"#;

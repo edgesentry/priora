@@ -579,16 +579,11 @@ fn ask_search_on_the_narrow_recording_adds_only_the_unlinked_section() {
         "the conflicts section must stay exactly what ask prints"
     );
 
-    // The one unlinked row the narrow recording carries, copied from its
-    // recorded stdout: dataset node "1", whose robot-type conflict stays
-    // unresolved.
+    // The one unlinked row the narrow recording carries: the svla dataset,
+    // whose repository name implies SO-101 while meta/info.json declares
+    // so100_follower (resolved in favour of the declared field, no `uses` edge).
     let unlinked = "Unlinked but named SO-101:\n  \
-                    lerobot/svla_so101_pickplace  lerobot/svla_so101_pickplace dataset\n    \
-                    conflict: [dataset-robot-type] robot type of lerobot/svla_so101_pickplace\n    \
-                    claim: SO-101 (repository name implies SO-101)\n      \
-                    source_url: https://huggingface.co/datasets/lerobot/svla_so101_pickplace\n    \
-                    claim: so100_follower (meta/info.json declares robot_type so100_follower)\n      \
-                    source_url: https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json\n";
+                    lerobot/svla_so101_pickplace  lerobot/svla_so101_pickplace dataset\n";
     assert_eq!(
         search_head,
         format!("{ask_head}{unlinked}"),

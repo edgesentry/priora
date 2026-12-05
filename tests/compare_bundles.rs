@@ -126,10 +126,10 @@ fn self_comparison_has_no_changes_and_keeps_conflicts() {
         );
     }
     assert!(
-        out.contains("Persistent unresolved conflicts:\n  [dataset-robot-type]"),
+        out.contains("Persistent unresolved conflicts:\n  [menagerie-upstream-commit]"),
         "{out}"
     );
-    assert!(out.contains("  [menagerie-upstream-commit]"), "{out}");
+    assert!(!out.contains("[dataset-robot-type]"), "{out}");
 }
 
 #[test]
