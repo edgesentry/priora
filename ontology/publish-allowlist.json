@@ -11,6 +11,8 @@
         "claim_source_url": { "max_len": 512 },
         "claim_value": {},
         "codebase_version": {},
+        "describes_asserting_source": { "max_len": 512 },
+        "describes_evidence_kind": {},
         "environment_version": {},
         "format": {},
         "hardware_version": {},
