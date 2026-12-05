@@ -386,7 +386,191 @@ fn workflow_template_is_documented_for_manual_push() {
         );
     }
     assert!(
+        !text.contains("so101-scheduled"),
+        "the collect-search snapshot id must not be a fixed literal"
+    );
+    assert!(
+        text.contains("github.run_id") && text.contains("github.run_attempt"),
+        "the snapshot id must be derived from the workflow run id and attempt"
+    );
+    assert!(
+        text.contains("date -u +%Y%m%d"),
+        "the snapshot id must include a UTC date from the workflow run"
+    );
+    assert!(
         text.ends_with('\n'),
         "workflow template must end with a trailing newline"
     );
+}
+
+fn template_text() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/collect-search-schedule.yml");
+    fs::read_to_string(&path).expect("workflow template")
+}
+
+fn emit_static_bundle_script(template: &str) -> String {
+    let marker = "- name: Emit static bundle\n";
+    let start = template.find(marker).expect("Emit static bundle step");
+    let rest = &template[start + marker.len()..];
+    let end = rest.find("\n    - ").unwrap_or(rest.len());
+    let step = &rest[..end];
+    if let Some((_, block)) = step.split_once("run: |\n") {
+        block
+            .lines()
+            .map(|line| line.strip_prefix("        ").unwrap_or(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else if let Some((_, line)) = step.split_once("run: ") {
+        line.trim().to_owned()
+    } else {
+        panic!("Emit static bundle step has no run script");
+    }
+}
+
+fn snapshot_id_from_template(date: &str, run_id: &str, attempt: &str) -> String {
+    let script = emit_static_bundle_script(&template_text());
+    let temp = TempDir::new(&format!("id-{run_id}-{attempt}"));
+    let bin = temp.0.join("bin");
+    fs::create_dir(&bin).expect("stub bin");
+    let date_stub = bin.join("date");
+    fs::write(
+        &date_stub,
+        "#!/bin/sh\nif [ \"$1\" = \"-u\" ] && [ \"$2\" = \"+%Y%m%d\" ]; then\n  printf '%s\\n' \"$STUB_DATE\"\n  exit 0\nfi\necho \"unexpected date arguments: $*\" >&2\nexit 1\n",
+    )
+    .expect("date stub");
+    let priora_stub = bin.join("priora");
+    let recorded = temp.0.join("snapshot-id");
+    fs::write(
+        &priora_stub,
+        format!(
+            "#!/bin/sh\nprintf '%s' \"$4\" > \"{}\"\n",
+            recorded.display()
+        ),
+    )
+    .expect("priora stub");
+    for path in [&date_stub, &priora_stub] {
+        let mut permissions = fs::metadata(path).expect("stub metadata").permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            permissions.set_mode(0o755);
+            fs::set_permissions(path, permissions).expect("executable stub");
+        }
+    }
+    let mut path = bin.to_string_lossy().into_owned();
+    path.push(':');
+    path.push_str(&std::env::var("PATH").unwrap_or_default());
+    let status = Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .env("PATH", path)
+        .env("STUB_DATE", date)
+        .env("RUN_ID", run_id)
+        .env("RUN_ATTEMPT", attempt)
+        .status()
+        .expect("run collect step");
+    assert!(status.success(), "collect step script failed: {status}");
+    fs::read_to_string(&recorded).expect("recorded snapshot id")
+}
+
+fn bundle_with_id(root: &Path, snapshot_id: &str) -> PathBuf {
+    let source = fixture("bundles/so101-search");
+    let destination = root.join(snapshot_id);
+    fs::create_dir(&destination).expect("bundle directory");
+    for entry in fs::read_dir(&source).expect("fixture bundle") {
+        let entry = entry.expect("fixture entry");
+        fs::copy(entry.path(), destination.join(entry.file_name())).expect("copy fixture file");
+    }
+    let manifest_path = destination.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest_path).expect("manifest"))
+            .expect("manifest JSON");
+    manifest["snapshot_id"] = serde_json::Value::String(snapshot_id.to_owned());
+    let mut bytes = serde_json::to_vec_pretty(&manifest).expect("serialize manifest");
+    bytes.push(b'\n');
+    fs::write(&manifest_path, bytes).expect("write manifest");
+    destination
+}
+
+fn plan_keys(tree: &Path) -> (Vec<String>, String) {
+    let output = priora(&["publish-upload-plan", tree.to_str().expect("UTF-8 tree")]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+    let document: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("upload plan JSON");
+    let objects = document["objects"].as_array().expect("plan objects");
+    let keys = objects
+        .iter()
+        .map(|object| object["key"].as_str().expect("key").to_owned())
+        .collect::<Vec<_>>();
+    let last = keys.last().expect("latest key").clone();
+    (keys, last)
+}
+
+fn publish_plan_keys(root: &Path, tag: &str, snapshot_id: &str) -> (Vec<String>, String) {
+    let work = root.join(tag);
+    fs::create_dir(&work).expect("publish work directory");
+    let bundle = bundle_with_id(&work, snapshot_id);
+    let tree = work.join("tree");
+    let output = priora(&[
+        "publish-layout",
+        bundle.to_str().expect("UTF-8 bundle"),
+        tree.to_str().expect("UTF-8 tree"),
+    ]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    plan_keys(&tree)
+}
+
+#[test]
+fn scheduled_runs_get_unique_snapshot_keys_and_the_same_run_is_idempotent() {
+    let first_id = snapshot_id_from_template("20260101", "11", "1");
+    let second_id = snapshot_id_from_template("20260101", "12", "1");
+    let retried_id = snapshot_id_from_template("20260101", "11", "2");
+    let same_id = snapshot_id_from_template("20260101", "11", "1");
+    assert_eq!(same_id, first_id);
+    assert_ne!(first_id, second_id);
+    assert_ne!(first_id, retried_id);
+    assert!(
+        first_id.starts_with("so101-20260101-") && !first_id.starts_with('.'),
+        "unexpected snapshot id {first_id}"
+    );
+
+    let temp = TempDir::new("unique-keys");
+    let (first_keys, first_latest) = publish_plan_keys(&temp.0, "first", &first_id);
+    let (second_keys, second_latest) = publish_plan_keys(&temp.0, "second", &second_id);
+    let (same_keys, same_latest) = publish_plan_keys(&temp.0, "same", &same_id);
+
+    assert_eq!(first_latest, "v1/latest/manifest.json");
+    assert_eq!(second_latest, "v1/latest/manifest.json");
+    assert_eq!(same_latest, "v1/latest/manifest.json");
+    assert_eq!(first_keys.last(), Some(&first_latest));
+    assert_eq!(second_keys.last(), Some(&second_latest));
+
+    let first_snapshots = first_keys[..first_keys.len() - 1].to_vec();
+    let second_snapshots = second_keys[..second_keys.len() - 1].to_vec();
+    assert!(!first_snapshots.is_empty());
+    assert!(first_snapshots
+        .iter()
+        .all(|key| key.starts_with(&format!("v1/snapshots/{first_id}/"))));
+    assert!(second_snapshots
+        .iter()
+        .all(|key| key.starts_with(&format!("v1/snapshots/{second_id}/"))));
+    for key in &first_snapshots {
+        assert!(
+            !second_snapshots.contains(key),
+            "different runs must not share immutable object key {key}"
+        );
+    }
+    let same_snapshots = same_keys[..same_keys.len() - 1].to_vec();
+    assert_eq!(same_snapshots, first_snapshots);
 }

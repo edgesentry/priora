@@ -58,7 +58,16 @@ jobs:
         echo "${INSTALL}" >> "${GITHUB_PATH}"
         "${INSTALL}/priora" --version
     - name: Emit static bundle
-      run: priora collect-search live /tmp/so101-bundle so101-scheduled
+      env:
+        RUN_ID: ${{ github.run_id }}
+        RUN_ATTEMPT: ${{ github.run_attempt }}
+      run: |
+        set -euo pipefail
+        : "${RUN_ID:?workflow run id is required}"
+        : "${RUN_ATTEMPT:?workflow run attempt is required}"
+        # Unique per run, valid as a snapshot id: so101-YYYYMMDD-<run>-<attempt>
+        SNAPSHOT_ID="so101-$(date -u +%Y%m%d)-${RUN_ID}-${RUN_ATTEMPT}"
+        priora collect-search live /tmp/so101-bundle "${SNAPSHOT_ID}"
     - name: Publish snapshot tree
       run: priora publish-layout /tmp/so101-bundle /tmp/so101-published
     - name: Print dry-run upload plan
