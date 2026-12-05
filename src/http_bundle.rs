@@ -80,7 +80,7 @@ fn extract_host<'a>(authority: &'a str, url: &str) -> Result<&'a str, String> {
     Ok(host)
 }
 
-fn validate_static_bundle_url(url: &str) -> Result<String, String> {
+pub(crate) fn validate_static_bundle_url(url: &str) -> Result<String, String> {
     if url
         .bytes()
         .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
@@ -134,7 +134,7 @@ fn validate_static_bundle_url(url: &str) -> Result<String, String> {
     Ok(format!("{lower_scheme}://{authority}{trimmed_path}"))
 }
 
-fn fetch_static_bytes(url: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn fetch_static_bytes(url: &str) -> Result<Vec<u8>, String> {
     let output = Command::new("curl")
         .arg("-sS")
         .arg("--proto")

@@ -4967,9 +4967,10 @@ fn license_raw_is_bounded_to_maximum_length_on_collection_and_validation() {
 
 #[test]
 fn recorded_fixture_parquet_matches_production_writer_bytes() {
-    // Every committed recorded Parquet table must be byte-identical to
-    // reading it and writing it back through the production writer, so a
-    // later re-record cannot diverge on column order or encoding.
+    // Every committed recorded Parquet table except the explicit Snappy read
+    // fixture must be byte-identical to reading it and writing it back through
+    // the production writer, so a later re-record cannot diverge on column
+    // order or encoding.
     let fixtures = format!("{}/fixtures", env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
     visit_parquet_files(std::path::Path::new(&fixtures), &mut paths);
@@ -4987,11 +4988,11 @@ fn recorded_fixture_parquet_matches_production_writer_bytes() {
     fs::create_dir_all(&scratch).expect("create rewrite scratch");
     let mut mismatches = Vec::new();
     for path in &paths {
-        let relative = path
-            .strip_prefix(&fixtures)
-            .expect("fixture path")
-            .display()
-            .to_string();
+        let relative_path = path.strip_prefix(&fixtures).expect("fixture path");
+        if is_explicit_snappy_read_fixture(relative_path) {
+            continue;
+        }
+        let relative = relative_path.display().to_string();
         let path_str = path.to_str().expect("utf-8 path");
         let rows = read_table(path_str)
             .unwrap_or_else(|error| panic!("cannot read fixtures/{relative}: {error}"));
@@ -5022,6 +5023,50 @@ fn recorded_fixture_parquet_matches_production_writer_bytes() {
         "these recorded tables are not byte-identical to a production-writer rewrite: {}",
         mismatches.join(", ")
     );
+}
+
+// Identity of the committed Snappy read fixture, compared by path
+// components so a backslash-separated relative path still matches.
+fn is_explicit_snappy_read_fixture(relative: &std::path::Path) -> bool {
+    const EXPECTED: &[&str] = &["bundles", "so101-search-snappy", "conflicts.parquet"];
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return false;
+        };
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        // On hosts where '\' is not a separator, a Windows-style display
+        // string is a single Normal component; split it so the match is
+        // independent of the host separator.
+        parts.extend(name.split('\\').filter(|part| !part.is_empty()));
+    }
+    parts == EXPECTED
+}
+
+#[test]
+fn explicit_snappy_read_fixture_matches_slash_and_backslash_relative_paths() {
+    assert!(is_explicit_snappy_read_fixture(std::path::Path::new(
+        "bundles/so101-search-snappy/conflicts.parquet"
+    )));
+    assert!(
+        is_explicit_snappy_read_fixture(std::path::Path::new(
+            r"bundles\so101-search-snappy\conflicts.parquet"
+        )),
+        "a backslash-separated relative path must match"
+    );
+    let mut pushed = std::path::PathBuf::new();
+    pushed.push("bundles");
+    pushed.push("so101-search-snappy");
+    pushed.push("conflicts.parquet");
+    assert!(is_explicit_snappy_read_fixture(&pushed));
+    assert!(!is_explicit_snappy_read_fixture(std::path::Path::new(
+        "bundles/so101-search/conflicts.parquet"
+    )));
+    assert!(!is_explicit_snappy_read_fixture(std::path::Path::new(
+        "bundles/so101-search-snappy/nodes.parquet"
+    )));
 }
 
 fn visit_parquet_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {

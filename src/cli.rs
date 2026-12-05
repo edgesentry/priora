@@ -10,6 +10,7 @@ use crate::intent_compile::FILTER_OPERATORS_HELP;
 use crate::live::live_fetch_and_answer;
 use crate::preflight::preflight_bundle;
 use crate::publish_layout::publish_layout;
+use crate::published::{published_snapshot_dir, PublishedOptions};
 use crate::query::{explain_parquet_dir, query_parquet_dir};
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
@@ -104,14 +105,23 @@ priora query — compile a caller Intent and print JSON rows
 
 Usage: priora query <PARQUET_DIR> <INTENT.json>
        priora query --explain <PARQUET_DIR> <INTENT.json>
+       priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
 
-Workflow: open a bundle directory (including a `live-search` output directory), run \
-`priora schema`, write Intent JSON, then run this command. Return keys use each return \
-field's `as_name` (including relationship properties such as asserting_source when bound as \
-`source`). Every row includes reserved key `unresolved_conflict_ids`, an array of unresolved \
-conflict ids; that name cannot be used as a return `as_name`. `traverse` is optional and may list \
-several hops; `order_by` is optional and its `alias` must name a projected `as_name` or a bound \
-pattern alias. \
+With two positionals, query a local bundle directory (including a `live-search` output \
+directory) without network access. With one positional, fetch and verify the latest published \
+data-format-major-1 snapshot, cache it, and query it; an online failure falls back to a verified \
+cache. --offline makes no network request and requires a usable cache. --base-url overrides \
+PRIORA_SNAPSHOT_BASE_URL; the compiled-in default https://priora-snapshots.invalid is a \
+placeholder and must be overridden. --cache-dir overrides PRIORA_CACHE_DIR, then \
+$XDG_CACHE_HOME/priora, then $HOME/.cache/priora. --explain compiles without reading tables or \
+fetching. The published options cannot be used with the two-positional local form.
+
+Workflow: open a bundle directory, run `priora schema`, write Intent JSON, then run this command. \
+Return keys use each return field's `as_name` (including relationship properties such as \
+asserting_source when bound as `source`). Every row includes reserved key `unresolved_conflict_ids`, \
+an array of unresolved conflict ids; that name cannot be used as a return `as_name`. `traverse` is \
+optional and may list several hops; `order_by` is optional and its `alias` must name a projected \
+`as_name` or a bound pattern alias. \
 An Intent without `traverse` is valid and returns matching nodes whether or not they have edges. \
 Traverse `direction` may be `out` (from `from_class` to `to_class`), `in` (from `to_class` to \
 `from_class`), or `both` (validated against the current class).
@@ -173,6 +183,7 @@ Usage: priora [OPTIONS]
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
+       priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -226,9 +237,9 @@ Commands:
   schema                                Print the committed ontology's node kinds, edge kinds, and
                                         properties as JSON (deterministic; matches schema.json)
   query <PARQUET_DIR> <INTENT.json>     Compile a caller-supplied Intent JSON against the committed
-                                        ontology, execute it in-process on Relate over the directory's
-                                        Parquet tables, and print JSON rows (each carrying
-                                        return as_name keys from the Intent)
+                                        ontology, execute it in-process on Relate over local Parquet
+                                        tables, or use one INTENT.json to query the cached latest
+                                        published snapshot (see `priora query --help`)
 
 Options:
   -h, --help     Print usage and exit
@@ -287,6 +298,77 @@ fn help_for(args: &[String]) -> String {
         }
     }
     usage_text()
+}
+
+fn run_query(args: &[String]) -> Result<String, String> {
+    let mut explain = false;
+    let mut offline = false;
+    let mut base_url = None;
+    let mut cache_dir = None;
+    let mut published_option = false;
+    let mut positionals = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--explain" => explain = true,
+            "--offline" => {
+                offline = true;
+                published_option = true;
+            }
+            "--base-url" | "--cache-dir" => {
+                let option = args[index].as_str();
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    format!("error: '{option}' needs a value\n\n{}", query_help_text())
+                })?;
+                published_option = true;
+                if option == "--base-url" {
+                    base_url = Some(value.as_str());
+                } else {
+                    cache_dir = Some(value.as_str());
+                }
+            }
+            option if option.starts_with('-') => {
+                return Err(format!(
+                    "error: unexpected query option '{option}'\n\n{}",
+                    query_help_text()
+                ));
+            }
+            _ => positionals.push(args[index].as_str()),
+        }
+        index += 1;
+    }
+
+    match positionals.as_slice() {
+        [intent] => {
+            if explain {
+                return explain_parquet_dir("", intent);
+            }
+            let dir = published_snapshot_dir(PublishedOptions {
+                offline,
+                base_url,
+                cache_dir,
+            })?;
+            query_parquet_dir(&dir.to_string_lossy(), intent)
+        }
+        [dir, intent] => {
+            if published_option {
+                return Err(
+                    "error: --offline, --base-url and --cache-dir require exactly one INTENT.json; the two-positional query is local-only\n"
+                        .to_owned(),
+                );
+            }
+            if explain {
+                explain_parquet_dir(dir, intent)
+            } else {
+                query_parquet_dir(dir, intent)
+            }
+        }
+        _ => Err(format!(
+            "error: 'query' needs a Parquet directory and an intent JSON file for a local query, or exactly one intent JSON file for a published query\n\n{}",
+            query_help_text()
+        )),
+    }
 }
 
 fn compare_format(value: &str) -> Result<CompareFormat, String> {
@@ -484,26 +566,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             print_committed_lineage_schema()
         }
-        Some("query") => {
-            let explain = args.iter().any(|arg| arg == "--explain");
-            let positionals: Vec<&String> = args
-                .iter()
-                .skip(1)
-                .filter(|arg| arg.as_str() != "--explain")
-                .collect();
-            if positionals.len() != 2 {
-                return Err(format!(
-                    "error: 'query' needs a Parquet directory and an intent JSON file \
-                     (use priora query --explain to print compiled Cypher without executing)\n\n{}",
-                    query_help_text()
-                ));
-            }
-            if explain {
-                explain_parquet_dir(positionals[0], positionals[1])
-            } else {
-                query_parquet_dir(positionals[0], positionals[1])
-            }
-        }
+        Some("query") => run_query(args),
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
 }
