@@ -20,6 +20,8 @@
         "license": "string",
         "license_raw": "string",
         "format": "string",
+        "describes_evidence_kind": "string",
+        "describes_asserting_source": "iri",
         "overview_commit": "string",
         "overview_commit_asserting_source": "iri",
         "upstream_commit": "string",

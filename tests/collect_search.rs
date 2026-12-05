@@ -177,7 +177,7 @@ fn recorded_collect_search_reproduces_committed_bundle() {
     assert_eq!(
         success(collect(&parquet, &out, "so101-search")),
         format!(
-            "Collected so101-search: nodes 13, edges 5, conflicts 2 -> {}\n",
+            "Collected so101-search: nodes 13, edges 6, conflicts 2 -> {}\n",
             out.display()
         )
     );

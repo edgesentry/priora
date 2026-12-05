@@ -26,7 +26,7 @@ const RECORDED_ROWS: [(&str, &str, &str); 3] = [
     (
         "describes",
         "robotstudio_so101",
-        "https://github.com/google-deepmind/mujoco_menagerie/tree/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101",
+        "https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md",
     ),
     (
         "uses",
