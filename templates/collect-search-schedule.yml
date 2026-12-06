@@ -27,6 +27,12 @@ jobs:
   collect:
     runs-on: ubuntu-latest
     steps:
+    - name: Require scheduled token
+      env:
+        PRIORA_GITHUB_TOKEN: ${{ secrets.PRIORA_COLLECT_GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        : "${PRIORA_GITHUB_TOKEN:?the PRIORA_COLLECT_GITHUB_TOKEN secret is required; scheduled collection does not run unauthenticated}"
     - name: Install released priora
       env:
         REQUESTED_VERSION: ${{ vars.PRIORA_VERSION }}
@@ -64,7 +70,6 @@ jobs:
         PRIORA_GITHUB_TOKEN: ${{ secrets.PRIORA_COLLECT_GITHUB_TOKEN }}
       run: |
         set -euo pipefail
-        : "${PRIORA_GITHUB_TOKEN:?the PRIORA_COLLECT_GITHUB_TOKEN secret is required; scheduled collection does not run unauthenticated}"
         : "${RUN_ID:?workflow run id is required}"
         : "${RUN_ATTEMPT:?workflow run attempt is required}"
         # Unique per run, valid as a snapshot id: so101-YYYYMMDD-<run>-<attempt>

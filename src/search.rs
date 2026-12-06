@@ -257,6 +257,12 @@ pub(crate) fn github_repository_entries(listing: &str, url: &str) -> Result<Vec<
         .ok_or_else(|| format!("error: '{url}' returned no repository items array"))?;
     let mut repos = Vec::new();
     for (index, item) in items.iter().enumerate() {
+        // A repository the listing marks private is never part of this
+        // public-only collection: dropped before its name is read or can be
+        // echoed in an error.
+        if matches!(item.get("private"), Some(Json::Bool(true))) {
+            continue;
+        }
         let name = format!("repository search entry {}", index + 1);
         let full_name = text(item, "full_name", &name)?;
         safe_repository_id(full_name, url)?;

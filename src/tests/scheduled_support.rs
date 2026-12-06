@@ -18,6 +18,7 @@ pub(super) const UNSUPPORTED_REPO: &str = "recorded/so101-notes";
 pub(super) const SHARED_REPO: &str = "recorded/so101-shared-repo";
 pub(super) const PINNED_DUPLICATE: &str = "lerobot/svla_so101_pickplace";
 
+pub(super) const DATASET_SHA_FOR_TESTS: &str = DATASET_SHA;
 const DATASET_SHA: &str = "6666666666666666666666666666666666666666";
 const MODEL_SHA: &str = "7777777777777777777777777777777777777777";
 const REPO_SHA: &str = "8888888888888888888888888888888888888888";

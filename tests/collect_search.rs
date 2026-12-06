@@ -642,36 +642,76 @@ fn snapshot_id_from_template(date: &str, run_id: &str, attempt: &str) -> String 
 }
 
 #[test]
-fn emit_step_token_guard_runs_before_priora() {
-    let temp = TempDir::new("emit-token-guard");
+fn token_guard_is_the_first_step_and_stops_the_job_before_any_install_or_binary() {
+    let template = template_text();
+    let first = template
+        .split("    steps:\n    - name: ")
+        .nth(1)
+        .and_then(|rest| rest.lines().next())
+        .expect("first step name");
+    assert_eq!(
+        first, "Require scheduled token",
+        "the token guard must be the first step"
+    );
+    assert!(
+        template.find("- name: Require scheduled token")
+            < template.find("- name: Install released priora"),
+        "the guard must precede the install step"
+    );
+
+    let temp = TempDir::new("token-guard-first");
     let bin = temp.0.join("bin");
     fs::create_dir(&bin).expect("stub bin");
-    let marker = temp.0.join("priora-called");
-    write_stub(
-        &bin.join("priora"),
-        &format!("#!/bin/sh\nprintf called > \"{}\"\n", marker.display()),
-    );
+    let marker = temp.0.join("network-or-binary-called");
+    for name in ["curl", "priora", "tar", "install"] {
+        write_stub(
+            &bin.join(name),
+            &format!("#!/bin/sh\nprintf called > \"{}\"\n", marker.display()),
+        );
+    }
     let path = format!(
         "{}:{}",
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let output = Command::new("bash")
-        .arg("-c")
-        .arg(step_script(&template_text(), "Emit static bundle"))
-        .env("PATH", path)
-        .env_remove("PRIORA_GITHUB_TOKEN")
-        .output()
-        .expect("run token-guarded emit step");
-    assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let script = step_script(&template, "Require scheduled token");
+    let run = |token: Option<&str>| {
+        let mut command = Command::new("bash");
+        command
+            .arg("-c")
+            .arg(&script)
+            .env("PATH", &path)
+            .env_remove("PRIORA_GITHUB_TOKEN");
+        if let Some(token) = token {
+            command.env("PRIORA_GITHUB_TOKEN", token);
+        }
+        command.output().expect("run token guard step")
+    };
+
+    for token in [None, Some("")] {
+        let output = run(token);
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("PRIORA_COLLECT_GITHUB_TOKEN")
+                && stderr.contains("scheduled collection does not run unauthenticated"),
+            "unexpected guard stderr: {stderr}"
+        );
+        assert!(
+            !marker.exists(),
+            "token guard ran curl, priora, or an installer"
+        );
+    }
+    let output = run(Some("guard-sentinel"));
+    assert_eq!(output.status.code(), Some(0));
     assert!(
-        stderr.contains("PRIORA_COLLECT_GITHUB_TOKEN")
-            && stderr.contains("scheduled collection does not run unauthenticated"),
-        "unexpected guard stderr: {stderr}"
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert!(!marker.exists(), "token guard invoked stub priora");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("guard-sentinel"));
+    assert!(!marker.exists());
 }
 
 fn bundle_with_id(root: &Path, snapshot_id: &str) -> PathBuf {

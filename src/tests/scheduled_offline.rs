@@ -16,8 +16,8 @@ use crate::scheduled::{
     SCHEDULED_WALL_CLOCK_BUDGET,
 };
 use crate::scheduled_fetch::{
-    install_scheduled_context, install_scheduled_response_hook, scheduled_curl_config,
-    ScheduledContextGuard, ScheduledResponseHookGuard,
+    install_scheduled_context, install_scheduled_response_hook, scheduled_curl_args,
+    scheduled_curl_config, ScheduledContextGuard, ScheduledResponseHookGuard,
 };
 use crate::search::{
     load_committed_search, load_search_definition, GITHUB_REPOSITORIES_CEILING,
@@ -475,5 +475,215 @@ fn recorded_scheduled_slice_matches_committed_fixture_and_admission_rules() {
                 "{table} differs from the committed scheduled fixture"
             );
         }
+    }
+}
+
+fn hook_log() -> RequestLog {
+    Rc::new(RefCell::new(Vec::new()))
+}
+
+fn redirect_to(location: &str) -> crate::scheduled_fetch::ScheduledResponse {
+    let mut moved = response(302, "moved");
+    moved.headers = vec![("location".to_owned(), location.to_owned())];
+    moved
+}
+
+#[test]
+fn curl_never_reads_default_config_or_follows_redirects_itself() {
+    let args = scheduled_curl_args(FIRST_URL, Path::new("/headers.txt"), Path::new("/body.bin"))
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        args.first().map(String::as_str),
+        Some("-q"),
+        "-q must be the first argument so no default curl config is read: {args:?}"
+    );
+    for forbidden in ["-L", "-sSL", "--location", "--location-trusted"] {
+        assert!(
+            !args.iter().any(|arg| arg == forbidden),
+            "{forbidden}: {args:?}"
+        );
+    }
+    assert!(
+        args.windows(2).any(|pair| pair == ["--max-redirs", "0"]),
+        "{args:?}"
+    );
+    assert_eq!(args.last().map(String::as_str), Some(FIRST_URL));
+    assert!(!args.iter().any(|arg| arg.contains("Bearer")), "{args:?}");
+}
+
+#[test]
+fn same_host_redirect_hops_are_counted_against_the_request_budget() {
+    let log = hook_log();
+    let hook_log = Rc::clone(&log);
+    let _response = install_scheduled_response_hook(move |url, sends_token| {
+        hook_log.borrow_mut().push((url.to_owned(), sends_token));
+        Ok(match url {
+            FIRST_URL => redirect_to("/repos/TheRobotStudio/SO-ARM100/commits/moved"),
+            _ => response(200, "followed"),
+        })
+    });
+    let time = fake_time();
+    let guard = install_scheduled_context(fake_context("redirect-token", 2, &time));
+    assert_eq!(fetch_text(FIRST_URL).expect("same-host hop"), "followed");
+    let seen = log.borrow().clone();
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert!(seen
+        .iter()
+        .all(|(url, token)| url.starts_with("https://api.github.com/") && *token));
+    drop(guard);
+
+    log.borrow_mut().clear();
+    let _context = install_scheduled_context(fake_context("redirect-token", 1, &time));
+    let error = fetch_text(FIRST_URL).expect_err("the hop is over the budget");
+    assert!(error.contains("1-request HTTP budget"), "{error}");
+    assert_eq!(
+        log.borrow().len(),
+        1,
+        "a hop past the budget must not be requested"
+    );
+}
+
+#[test]
+fn redirects_never_leave_the_host_downgrade_or_loop() {
+    for location in [
+        "https://evil.example/steal",
+        "https://api.github.com.evil.example/steal",
+        "http://api.github.com/downgraded",
+    ] {
+        let log = hook_log();
+        let hook_log = Rc::clone(&log);
+        let target = location.to_owned();
+        let _response = install_scheduled_response_hook(move |url, sends_token| {
+            hook_log.borrow_mut().push((url.to_owned(), sends_token));
+            Ok(redirect_to(&target))
+        });
+        let time = fake_time();
+        let _context = install_scheduled_context(fake_context("redirect-token", 50, &time));
+        let error = fetch_text(FIRST_URL).expect_err("off-host redirect");
+        assert!(error.contains("redirect"), "{location}: {error}");
+        assert!(!error.contains("redirect-token"), "{error}");
+        assert_eq!(log.borrow().len(), 1, "{location}: {:?}", log.borrow());
+    }
+
+    let log = hook_log();
+    let hook_log = Rc::clone(&log);
+    let _response = install_scheduled_response_hook(move |url, sends_token| {
+        hook_log.borrow_mut().push((url.to_owned(), sends_token));
+        Ok(redirect_to("/loop"))
+    });
+    let time = fake_time();
+    let _context = install_scheduled_context(fake_context("redirect-token", 50, &time));
+    let error = fetch_text(FIRST_URL).expect_err("redirect loop");
+    assert!(error.contains("redirect"), "{error}");
+    assert!(log.borrow().len() <= 4, "{:?}", log.borrow());
+}
+
+#[test]
+fn a_403_with_retry_after_is_a_secondary_rate_limit_and_fails_closed() {
+    let attempts = Rc::new(RefCell::new(0usize));
+    let hook_attempts = Rc::clone(&attempts);
+    let _response = install_scheduled_response_hook(move |_, _| {
+        *hook_attempts.borrow_mut() += 1;
+        if *hook_attempts.borrow() == 1 {
+            let mut limited = response(403, "secondary limit");
+            limited.headers = vec![("retry-after".to_owned(), "5".to_owned())];
+            Ok(limited)
+        } else {
+            Ok(response(200, "recovered"))
+        }
+    });
+    let time = fake_time();
+    let context = install_scheduled_context(fake_context("rate-token", 10, &time));
+    assert_eq!(fetch_text(FIRST_URL).expect("retried"), "recovered");
+    assert_eq!(time.borrow().sleeps, [5]);
+    drop(context);
+    drop(_response);
+
+    // A plain 403 without any rate-limit header is still an ordinary error.
+    let plain = Rc::new(RefCell::new(0usize));
+    let plain_attempts = Rc::clone(&plain);
+    let _plain = install_scheduled_response_hook(move |_, _| {
+        *plain_attempts.borrow_mut() += 1;
+        Ok(response(403, "forbidden"))
+    });
+    let _context = install_scheduled_context(fake_context("rate-token", 10, &time));
+    assert!(fetch_text(FIRST_URL)
+        .expect_err("forbidden")
+        .contains("403"));
+    assert_eq!(*plain.borrow(), 1);
+}
+
+#[test]
+fn an_optional_fetch_cannot_swallow_a_secondary_rate_limit() {
+    let mut responses = recorded_scheduled_responses();
+    let mut limited = response(403, "secondary limit");
+    limited.headers = vec![("retry-after".to_owned(), "1000".to_owned())];
+    responses.insert(
+        format!(
+            "https://huggingface.co/datasets/{SHARED_DATASET}/resolve/{}/README.md",
+            DATASET_SHA_FOR_TESTS
+        ),
+        limited,
+    );
+    let run = run_offline(
+        "secondary-limit",
+        responses,
+        "rate-token",
+        SCHEDULED_HTTP_REQUESTS,
+    );
+    let error = run
+        .result
+        .as_ref()
+        .expect_err("the optional README fetch hit a rate limit");
+    assert!(error.contains("15-minute"), "{error}");
+    assert!(run.time.borrow().sleeps.is_empty());
+    assert!(!Path::new(&run.out).exists());
+}
+
+#[test]
+fn private_repository_results_are_dropped_without_naming_them() {
+    let mut responses = recorded_scheduled_responses();
+    let urdf = ScheduledQuery {
+        query: "so101 urdf in:name,description,readme".to_owned(),
+        limit: 8,
+    };
+    responses.insert(
+        crate::search::github_repositories_query_url(&urdf.query, urdf.limit),
+        response(
+            200,
+            format!(
+                r#"{{"items":[{{"full_name":"{SEARCH_ASSET}","private":false}},{{"full_name":"secret-org/private-so101","private":true}},{{"full_name":"../private/escape","private":true}}]}}"#
+            ),
+        ),
+    );
+    let run = run_offline(
+        "private-repo",
+        responses,
+        "private-token",
+        SCHEDULED_HTTP_REQUESTS,
+    );
+    run.result
+        .as_ref()
+        .expect("private entries are dropped, not fatal");
+    for (url, _) in run.log.borrow().iter() {
+        assert!(
+            !url.contains("secret-org") && !url.contains("escape"),
+            "{url}"
+        );
+    }
+    for file in [
+        "nodes.parquet",
+        "edges.parquet",
+        "conflicts.parquet",
+        "skipped.parquet",
+    ] {
+        let bytes = fs::read(Path::new(&run.out).join(file)).expect("output file");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(
+            !text.contains("secret-org") && !text.contains("escape"),
+            "{file}"
+        );
     }
 }

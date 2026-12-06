@@ -193,6 +193,41 @@ fn parse_headers(text: &str) -> Vec<(String, String)> {
     headers
 }
 
+// The fixed curl argument vector, kept pure so a test can pin every flag.
+pub(crate) fn scheduled_curl_args(
+    url: &str,
+    headers_path: &std::path::Path,
+    body_path: &std::path::Path,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    // `-q` must stay first: curl then ignores the user's default config file.
+    // Redirects are never followed by curl; the caller follows and counts each
+    // same-host hop itself.
+    for flag in [
+        "-q",
+        "-sS",
+        "--max-redirs",
+        "0",
+        "--max-time",
+        "30",
+        "--max-filesize",
+        "5000000",
+        "-A",
+        "priora",
+        "-D",
+    ] {
+        args.push(flag.into());
+    }
+    args.push(headers_path.into());
+    args.push("-o".into());
+    args.push(body_path.into());
+    for flag in ["-w", "%{http_code}", "-K", "-"] {
+        args.push(flag.into());
+    }
+    args.push(url.into());
+    args
+}
+
 fn curl_fetch(url: &str, token: &str) -> Result<ScheduledResponse, String> {
     let serial = NEXT_CURL_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = std::env::temp_dir().join(format!(
@@ -208,22 +243,7 @@ fn curl_fetch(url: &str, token: &str) -> Result<ScheduledResponse, String> {
     let body_path = temp.join("body.bin");
 
     let mut child = Command::new("curl")
-        .arg("-sSL")
-        .arg("--max-time")
-        .arg("30")
-        .arg("--max-filesize")
-        .arg("5000000")
-        .arg("-A")
-        .arg("priora")
-        .arg("-D")
-        .arg(&headers_path)
-        .arg("-o")
-        .arg(&body_path)
-        .arg("-w")
-        .arg("%{http_code}")
-        .arg("-K")
-        .arg("-")
-        .arg(url)
+        .args(scheduled_curl_args(url, &headers_path, &body_path))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -321,7 +341,9 @@ fn header<'a>(response: &'a ScheduledResponse, name: &str) -> Option<&'a str> {
 
 fn rate_limited(response: &ScheduledResponse) -> bool {
     response.status == 429
-        || (response.status == 403 && header(response, "x-ratelimit-remaining") == Some("0"))
+        || (response.status == 403
+            && (header(response, "x-ratelimit-remaining") == Some("0")
+                || header(response, "retry-after").is_some()))
 }
 
 fn remember_fatal(error: &str) {
@@ -386,8 +408,34 @@ fn sleep_before_retry(url: &str, response: &ScheduledResponse) -> Result<(), Str
     Ok(())
 }
 
-fn fetch_scheduled(url: &str) -> Result<String, String> {
-    for attempt in 1..=MAX_ATTEMPTS {
+const MAX_REDIRECT_HOPS: usize = 3;
+
+// The next URL of a redirect: same host only, https only, never to another
+// host, so the token cannot travel and per-host accounting stays valid.
+fn redirect_target(url: &str, response: &ScheduledResponse) -> Result<String, String> {
+    let host = url_host(url).unwrap_or_default();
+    let location = header(response, "location").unwrap_or_default();
+    let target = if location.starts_with('/') && !location.starts_with("//") {
+        format!("https://{host}{location}")
+    } else if url_host(location) == Some(host) && !host.is_empty() {
+        location.to_owned()
+    } else {
+        return Err(format!(
+            "error: cannot fetch '{url}': refusing a redirect that leaves the host or uses a non-https location"
+        ));
+    };
+    Ok(target)
+}
+
+// One logical fetch. Every HTTP attempt, redirect hops included, is counted
+// against the request budget; curl itself never follows a redirect.
+fn fetch_scheduled(first_url: &str) -> Result<String, String> {
+    let mut current = first_url.to_owned();
+    let mut hops = 0;
+    let mut attempt = 0;
+    loop {
+        let url = current.as_str();
+        attempt += 1;
         let token = begin_attempt()?;
         let response = transport(url, &token).map_err(|error| redact_token(error, &token))?;
         remember_headers(&response.headers);
@@ -400,6 +448,16 @@ fn fetch_scheduled(url: &str) -> Result<String, String> {
         }
         if (200..300).contains(&response.status) {
             return Ok(response.body);
+        }
+        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+            hops += 1;
+            if hops > MAX_REDIRECT_HOPS {
+                return Err(format!(
+                    "error: cannot fetch '{first_url}': more than {MAX_REDIRECT_HOPS} redirects"
+                ));
+            }
+            current = redirect_target(url, &response)?;
+            continue;
         }
         if rate_limited(&response) {
             if attempt == MAX_ATTEMPTS {
@@ -417,7 +475,6 @@ fn fetch_scheduled(url: &str) -> Result<String, String> {
             response.status
         ));
     }
-    unreachable!("the attempt loop returns success or an error")
 }
 
 pub(crate) fn scheduled_fetch_text(url: &str) -> Option<Result<String, String>> {
