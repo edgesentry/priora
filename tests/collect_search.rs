@@ -573,6 +573,64 @@ fn workflow_template_is_documented_for_manual_push() {
     );
 }
 
+fn template_action_ref_is_pinned(value: &str) -> bool {
+    let action = value.split_whitespace().next().unwrap_or("");
+    let Some((_, sha)) = action.rsplit_once('@') else {
+        return false;
+    };
+    sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[test]
+fn template_actions_are_pinned_to_a_full_length_commit_sha() {
+    assert!(
+        !template_action_ref_is_pinned("actions/upload-artifact@v4"),
+        "a moving major tag must fail the pin check"
+    );
+    assert!(!template_action_ref_is_pinned(
+        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa0"
+    ));
+    assert!(!template_action_ref_is_pinned(
+        "actions/upload-artifact@EA165F8D65B6E75B540449E92B4886F43607FA02"
+    ));
+    assert!(template_action_ref_is_pinned(
+        "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2"
+    ));
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates");
+    let mut checked = 0usize;
+    for entry in fs::read_dir(&dir).expect("templates directory") {
+        let path = entry.expect("template entry").path();
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+        if ext != "yml" && ext != "yaml" {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        for (idx, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            let without_list = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+            let Some(rest) = without_list.strip_prefix("uses:") else {
+                continue;
+            };
+            let value = rest.trim();
+            assert!(
+                template_action_ref_is_pinned(value),
+                "{}:{}: uses is not pinned to a 40-hex commit SHA: {value}",
+                path.display(),
+                idx + 1
+            );
+            checked += 1;
+        }
+    }
+    assert!(
+        checked > 0,
+        "templates must contain at least one uses entry to pin"
+    );
+}
+
 fn template_text() -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/collect-search-schedule.yml");
     fs::read_to_string(&path).expect("workflow template")
