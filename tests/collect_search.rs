@@ -605,7 +605,8 @@ fn template_actions_are_pinned_to_a_full_length_commit_sha() {
         if ext != "yml" && ext != "yaml" {
             continue;
         }
-        let text = fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
         for (idx, line) in text.lines().enumerate() {
             let trimmed = line.trim_start();
             if trimmed.starts_with('#') {
