@@ -25,3 +25,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "priora"
 path = "src/main.rs"
+
+[dev-dependencies]
+saphyr = { version = "0.2.2", default-features = false }
