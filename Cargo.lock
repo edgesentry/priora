@@ -603,6 +603,7 @@ dependencies = [
  "ontographia-core",
  "parquet",
  "relate",
+ "saphyr",
  "serde_json",
 ]
 
