@@ -1,0 +1,32 @@
+{
+  "huggingface": {
+    "datasets": [
+      {
+        "query": "so101",
+        "limit": 40
+      },
+      {
+        "query": "so100",
+        "limit": 15
+      }
+    ],
+    "models": [
+      {
+        "query": "so101",
+        "limit": 15
+      }
+    ]
+  },
+  "github": {
+    "repositories": [
+      {
+        "query": "so101 urdf in:name,description,readme",
+        "limit": 8
+      },
+      {
+        "query": "so101 mjcf in:name,description,readme",
+        "limit": 8
+      }
+    ]
+  }
+}

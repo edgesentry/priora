@@ -53,15 +53,18 @@ thread_local! {
 }
 
 // Fetch one URL to text: the installed hook when a test has installed
-// one — canned bodies only, no network — else the default transport,
-// unauthenticated curl with a fixed argument vector (no shell, no token
-// read or sent), 30 seconds and 5 MB caps. Production `live` and
-// `live-search` always curl, with the same flags as before.
+// one — canned bodies only, no network — then an installed scheduled-only
+// context, else the default unauthenticated curl with a fixed argument vector
+// (no shell, no token read or sent), 30 seconds and 5 MB caps. Production
+// `live` and `live-search` always use that default, with the same flags as before.
 pub(crate) fn fetch_text(url: &str) -> Result<String, String> {
     if let Some(result) = HOOKED_FETCH.with(|hook| {
         let hook = hook.borrow();
         hook.as_ref().map(|fetch| fetch(url))
     }) {
+        return result;
+    }
+    if let Some(result) = crate::scheduled_fetch::scheduled_fetch_text(url) {
         return result;
     }
     let output = Command::new("curl")

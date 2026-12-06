@@ -238,7 +238,7 @@ Usage: priora [OPTIONS]
        priora publish-layout <BUNDLE_DIR> <OUT_DIR>
        priora publish-upload-plan <TREE_DIR>
        priora compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
-       priora collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
+       priora collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID>
        priora preflight <BUNDLE_DIR> <OVERLAY.json>
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
@@ -293,9 +293,9 @@ Commands:
   compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
                                         Compare two static bundles (local directories or
                                         static HTTP URLs) in-process with no query server
-  collect-search <PARQUET_DIR|live> <BUNDLE_DIR> <SNAPSHOT_ID>
-                                        Emit a versioned static bundle from recorded search tables
-                                        or from the committed public search (network)
+  collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID>
+                                        Emit a versioned static bundle from recorded tables or live search;
+                                        scheduled runs searches/so101-scheduled.json with PRIORA_GITHUB_TOKEN and a 264-request, 15-minute budget
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, evaluation links, and conflicts

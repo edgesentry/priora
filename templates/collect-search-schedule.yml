@@ -2,9 +2,9 @@
 # in your fork or downstream deployment repo (paths: paste under `.github/workflows/`).
 # Automated agents must not edit files under `.github/workflows/`.
 #
-# Scheduled refresh of the committed SO-101 public search bundle. The job runs
-# `priora collect-search live` within the unauthenticated limits recorded in
-# the repository (#43, #46), then uploads the bundle directory as an artifact.
+# Scheduled refresh of searches/so101-scheduled.json (#43, #46), bounded to 264
+# HTTP requests and 15 minutes and requiring the configured token secret, then
+# uploads the bundle directory as an artifact.
 # Publication always emits a dry-run plan. Only an explicit manual upload request
 # with owner-supplied object-store secrets applies that plan.
 name: collect-search-schedule
@@ -27,6 +27,12 @@ jobs:
   collect:
     runs-on: ubuntu-latest
     steps:
+    - name: Require scheduled token
+      env:
+        PRIORA_GITHUB_TOKEN: ${{ secrets.PRIORA_COLLECT_GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        : "${PRIORA_GITHUB_TOKEN:?the PRIORA_COLLECT_GITHUB_TOKEN secret is required; scheduled collection does not run unauthenticated}"
     - name: Install released priora
       env:
         REQUESTED_VERSION: ${{ vars.PRIORA_VERSION }}
@@ -61,13 +67,14 @@ jobs:
       env:
         RUN_ID: ${{ github.run_id }}
         RUN_ATTEMPT: ${{ github.run_attempt }}
+        PRIORA_GITHUB_TOKEN: ${{ secrets.PRIORA_COLLECT_GITHUB_TOKEN }}
       run: |
         set -euo pipefail
         : "${RUN_ID:?workflow run id is required}"
         : "${RUN_ATTEMPT:?workflow run attempt is required}"
         # Unique per run, valid as a snapshot id: so101-YYYYMMDD-<run>-<attempt>
         SNAPSHOT_ID="so101-$(date -u +%Y%m%d)-${RUN_ID}-${RUN_ATTEMPT}"
-        priora collect-search live /tmp/so101-bundle "${SNAPSHOT_ID}"
+        priora collect-search scheduled /tmp/so101-bundle "${SNAPSHOT_ID}"
     - name: Publish snapshot tree
       run: priora publish-layout /tmp/so101-bundle /tmp/so101-published
     - name: Print dry-run upload plan

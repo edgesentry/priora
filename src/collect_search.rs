@@ -2,6 +2,8 @@ use crate::bundle::{bundle, validate_bundle_rows};
 use crate::embedded::guard_output_not_committed_fixtures;
 use crate::live::TempDirGuard;
 use crate::parquet::{read_table, TableRow};
+use crate::scheduled::scheduled_search_write_parquet;
+use crate::scheduled_fetch::{install_scheduled_context, ScheduledContext};
 use crate::search::live_search_write_parquet;
 use std::fs;
 
@@ -9,15 +11,10 @@ const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"
 
 type BundleRows<'a> = (&'a [TableRow], &'a [TableRow], &'a [TableRow]);
 
-// Scheduled metadata refresh for Epic D: run the committed #46 finite public
-// search (the same caps and queries as `live-search`, bounded by the
-// unauthenticated limits recorded in #43 and #46 — GitHub REST 60 requests per
-// hour per IP; anonymous Hugging Face Hub limits dated September 2025 and
-// marked subject to change: 500 API, 3,000 resolver, and 100 page requests per
-// IP per 5-minute window — or read-only public CI tokens), then emit a versioned
-// static bundle (manifest plus the three Parquet tables) with public metadata
-// only, no videos, no model weights, asserted edges only, and conflicts left
-// unresolved. Push any GitHub Actions schedule workflow from
+// Scheduled metadata refresh uses its own Medium definition, scoped token,
+// request/wall-clock budgets, and skip sidecar, then emits the same versioned
+// static bundle shape. Client live-search remains unauthenticated and capped.
+// Push any GitHub Actions schedule workflow from
 // `templates/collect-search-schedule.yml` by hand; automated runs do not edit
 // workflow files.
 
@@ -70,15 +67,45 @@ pub(crate) fn collect_search_live(bundle_dir: &str, snapshot_id: &str) -> Result
     collect_search_from_parquet(&tables, bundle_dir, snapshot_id)
 }
 
+fn collect_search_scheduled(
+    token: String,
+    bundle_dir: &str,
+    snapshot_id: &str,
+) -> Result<String, String> {
+    guard_not_fixtures(bundle_dir)?;
+    let temp = format!(
+        "{}/priora-collect-search-scheduled-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&temp);
+    let _guard = TempDirGuard(temp.clone());
+    let tables = format!("{temp}/tables");
+    {
+        let _context = install_scheduled_context(ScheduledContext::production(token));
+        scheduled_search_write_parquet(&tables)?;
+    }
+    collect_search_from_parquet(&tables, bundle_dir, snapshot_id)
+}
+
 pub(crate) fn collect_search(args: &[String]) -> Result<String, String> {
     if args.len() != 4 {
         return Err(format!(
-            "error: 'collect-search' needs exactly three arguments: a Parquet directory or the keyword 'live', a bundle directory, and a snapshot id\n\n{}",
+            "error: 'collect-search' needs exactly three arguments: a Parquet directory, 'live', or 'scheduled', a bundle directory, and a snapshot id\n\n{}",
             crate::cli::USAGE
         ));
     }
     if args[1] == "live" {
         return collect_search_live(&args[2], &args[3]);
+    }
+    if args[1] == "scheduled" {
+        let token = std::env::var(crate::scheduled::SCHEDULED_TOKEN_ENV)
+            .ok()
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| {
+                "error: collect-search scheduled requires PRIORA_GITHUB_TOKEN; it does not fall back to unauthenticated GitHub REST\n".to_owned()
+            })?;
+        return collect_search_scheduled(token, &args[2], &args[3]);
     }
     collect_search_from_parquet(&args[1], &args[2], &args[3])
 }

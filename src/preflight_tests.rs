@@ -208,6 +208,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("rebuild.rs", include_str!("rebuild.rs")),
     ("render.rs", include_str!("render.rs")),
     ("schema.rs", include_str!("schema.rs")),
+    ("scheduled.rs", include_str!("scheduled.rs")),
     ("search.rs", include_str!("search.rs")),
     ("sha256.rs", include_str!("sha256.rs")),
     ("skipped.rs", include_str!("skipped.rs")),
@@ -793,6 +794,7 @@ fn offline_production_modules_cover_all_non_live_src_files() {
         .collect();
     let excluded = [
         "live.rs",
+        "scheduled_fetch.rs",
         "http_bundle.rs",
         "published.rs",
         "helper_tests.rs",
