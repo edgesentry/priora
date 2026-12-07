@@ -174,13 +174,13 @@ fn slice_violations(name: &str, text: &str) -> Vec<String> {
 }
 
 #[test]
-fn roadmap_has_exactly_three_violation_free_epics() {
+fn roadmap_has_exactly_five_violation_free_epics() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/roadmap.md");
     let epics = load_epics(&path).expect("roadmap epics should load");
     let names: Vec<&str> = epics.iter().map(|(name, _)| name.as_str()).collect();
 
-    assert_eq!(epics.len(), 3, "roadmap should contain exactly three epics");
-    assert_eq!(names, ["Epic D", "Epic E", "Epic F"]);
+    assert_eq!(epics.len(), 5, "roadmap should contain exactly five epics");
+    assert_eq!(names, ["Epic N", "Epic O", "Epic P", "Epic Q", "Epic M"]);
 
     let failures: Vec<String> = epics
         .iter()
