@@ -268,6 +268,35 @@ fn contains_command(text: &str, command: &str) -> bool {
     false
 }
 
+fn epic_r_violations(name: &str, text: &str) -> Vec<String> {
+    const STAGE_FORMATS: &[&str] = &["sim-only", "sim qualifier + real final", "real only"];
+    if name != "Epic R" {
+        return Vec::new();
+    }
+    let mut violations = Vec::new();
+    let Some(scenario) = field_after(text, USER_SCENARIO_LABEL) else {
+        return violations;
+    };
+    let scenario_lower = scenario.to_ascii_lowercase();
+    for stage_format in STAGE_FORMATS {
+        if !scenario_lower.contains(stage_format) {
+            violations.push(format!(
+                "e: Epic R {USER_SCENARIO_LABEL} must name the stage format `{stage_format}`"
+            ));
+        }
+    }
+    let done_when = field_after(text, DONE_WHEN_LABEL).unwrap_or_default();
+    let done_lower = done_when.to_ascii_lowercase();
+    let names_the_split =
+        done_lower.contains("sim vs real") || done_lower.contains("sim versus real");
+    if !names_the_split || !done_lower.contains("tag") {
+        violations.push(format!(
+            "e: Epic R {DONE_WHEN_LABEL} must mention the sim vs real tagging check"
+        ));
+    }
+    violations
+}
+
 fn slice_violations(name: &str, text: &str) -> Vec<String> {
     const COLLECTION: &[&str] = &["collect", "fetch", "ingest", "ontology", "schedule"];
     const STATIC: &[&str] = &[
@@ -347,6 +376,7 @@ fn epic_violations(name: &str, text: &str) -> Vec<String> {
     let mut violations = slice_violations(name, text);
     violations.extend(user_scenario_violations(name, text));
     violations.extend(epic_q_violations(name, text));
+    violations.extend(epic_r_violations(name, text));
     violations
 }
 
@@ -360,9 +390,11 @@ fn roadmap_violations(epics: &[(String, String)]) -> Vec<String> {
     violations
 }
 
-fn five_epic_roadmap(bodies: [&str; 5]) -> String {
-    let names = ["Epic N", "Epic O", "Epic P", "Epic Q", "Epic M"];
-    let versions = ["v0.1.8", "v0.1.9", "v0.1.10", "v0.1.11", "v0.1.12"];
+fn six_epic_roadmap(bodies: [&str; 6]) -> String {
+    let names = ["Epic N", "Epic O", "Epic P", "Epic Q", "Epic M", "Epic R"];
+    let versions = [
+        "v0.1.8", "v0.1.9", "v0.1.10", "v0.1.11", "v0.1.12", "v0.1.13",
+    ];
     let mut out = String::from("# Roadmap\n\n## Next Vertical-Slice Epics\n\n");
     for (index, ((name, version), body)) in names.iter().zip(versions).zip(bodies).enumerate() {
         out.push_str(&format!(
@@ -375,14 +407,22 @@ fn five_epic_roadmap(bodies: [&str; 5]) -> String {
 
 const VALID_BODY: &str = "User scenario: An installed user fetches a published snapshot and runs `priora query` and `priora preflight` to get a deterministic report they can compare. Done when: the path is golden-tested.";
 
+const R_BODY_WITH_FORMATS_AND_TAGGING: &str = "User scenario: An installed user runs `priora rank-competition` and names the competition's stage format: sim-only, sim qualifier + real final, or real only. Done when: the sim vs real tagging is golden-tested.";
+const R_BODY_WITHOUT_FORMATS: &str = "User scenario: An installed user runs `priora rank-competition` and names a stage format. Done when: the sim vs real tagging is golden-tested.";
+const R_BODY_WITH_ONE_FORMAT: &str = "User scenario: An installed user runs `priora rank-competition` and names a stage format of sim-only or real only. Done when: the sim vs real tagging is golden-tested.";
+const R_BODY_WITHOUT_TAGGING: &str = "User scenario: An installed user runs `priora rank-competition` and names the competition's stage format: sim-only, sim qualifier + real final, or real only. Done when: a golden report is byte-identical.";
+
 #[test]
-fn roadmap_has_exactly_five_violation_free_epics() {
+fn roadmap_has_exactly_six_violation_free_epics() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/roadmap.md");
     let epics = load_epics(&path).expect("roadmap epics should load");
     let names: Vec<&str> = epics.iter().map(|(name, _)| name.as_str()).collect();
 
-    assert_eq!(epics.len(), 5, "roadmap should contain exactly five epics");
-    assert_eq!(names, ["Epic N", "Epic O", "Epic P", "Epic Q", "Epic M"]);
+    assert_eq!(epics.len(), 6, "roadmap should contain exactly six epics");
+    assert_eq!(
+        names,
+        ["Epic N", "Epic O", "Epic P", "Epic Q", "Epic M", "Epic R"]
+    );
 
     let failures = roadmap_violations(&epics);
     assert!(
@@ -410,12 +450,13 @@ fn prefix_roadmap_fails_the_strengthened_guard() {
 
 #[test]
 fn missing_or_shared_release_versions_are_rejected() {
-    let missing = five_epic_roadmap([
+    let missing = six_epic_roadmap([
         VALID_BODY,
         VALID_BODY,
         VALID_BODY,
         VALID_BODY,
         "User scenario: An installed user runs `priora query`. Done when: tested.",
+        VALID_BODY,
     ]);
     let missing = missing.replace(" (v0.1.12)", "");
     let epics = load_epics_from_str(&missing).expect("fixture should parse");
@@ -427,7 +468,7 @@ fn missing_or_shared_release_versions_are_rejected() {
         "a missing release version should fail, got {failures:?}"
     );
 
-    let shared = five_epic_roadmap([VALID_BODY, VALID_BODY, VALID_BODY, VALID_BODY, VALID_BODY]);
+    let shared = six_epic_roadmap([VALID_BODY; 6]);
     let shared = shared.replace("v0.1.12", "v0.1.8");
     let epics = load_epics_from_str(&shared).expect("fixture should parse");
     let failures = release_violations(&epics);
@@ -494,6 +535,55 @@ fn rejected_drafts_are_flagged_by_the_expected_rules() {
             "{name} should trigger rule {expected_rule}, got {violations:?}"
         );
     }
+}
+
+#[test]
+fn epic_r_without_every_stage_format_is_rejected() {
+    let complete = epic_r_violations("Epic R", R_BODY_WITH_FORMATS_AND_TAGGING);
+    assert!(
+        complete.is_empty(),
+        "a scenario naming all three formats should pass, got {complete:?}"
+    );
+
+    let missing_all = epic_r_violations("Epic R", R_BODY_WITHOUT_FORMATS);
+    for stage_format in ["sim-only", "sim qualifier + real final", "real only"] {
+        assert!(
+            missing_all
+                .iter()
+                .any(|violation| violation.contains(stage_format)),
+            "a scenario without `{stage_format}` should fail, got {missing_all:?}"
+        );
+    }
+
+    let partial = epic_r_violations("Epic R", R_BODY_WITH_ONE_FORMAT);
+    assert!(
+        partial
+            .iter()
+            .any(|violation| violation.contains("sim qualifier + real final")),
+        "a scenario naming only two formats should fail on the missing one, got {partial:?}"
+    );
+    assert_eq!(partial.len(), 1);
+    assert!(
+        epic_r_violations("Epic M", R_BODY_WITHOUT_FORMATS).is_empty(),
+        "the stage-format rule must apply only to Epic R"
+    );
+}
+
+#[test]
+fn epic_r_done_when_without_the_sim_vs_real_tagging_is_rejected() {
+    let violations = epic_r_violations("Epic R", R_BODY_WITHOUT_TAGGING);
+    assert!(
+        violations
+            .iter()
+            .any(|violation| violation.contains("sim vs real")),
+        "a done-when without the tagging check should fail, got {violations:?}"
+    );
+    assert!(
+        violations
+            .iter()
+            .all(|violation| !violation.contains("sim-only")),
+        "the formats are present, so only the tagging rule should fail, got {violations:?}"
+    );
 }
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);

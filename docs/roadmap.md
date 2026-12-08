@@ -49,6 +49,10 @@ Done when: a test fails if an SO-101 literal appears in validation or rebuild co
 User scenario: An installed user fetches the published snapshot (and optionally the previous one), may pass a seed list of ids or source URLs, and runs a documented `priora` command that prints a deterministic report of two ranked JSON lists, `notable` and `look_at`, with committed weights and `asserting_source` on every reason. The command can compare against the previous snapshot for growth.
 Done when: the five drafted children (M1–M5) are filed and completed; the ranking runs after Epic Q so the catalog has more than a handful of nodes.
 
+6. **Epic R — Rank competition reference projects by sim and real relevance (v0.1.13)**:
+User scenario: An installed user entering a physical AI competition (for example a robot-learning challenge with SO-101-class arms) writes a small statement file with their task, robot, and constraints, and states the competition's stage format: sim-only, sim qualifier + real final, or real only. They fetch the published snapshot and run `priora rank-competition` (provisional name). The command computes client-side and prints a deterministic report of ranked public reference projects with provenance and a reason why each is relevant. The report is split into a sim section and a real section, and the stage format decides which sections are shown: sim-only shows the sim section, real only shows the real section, and sim qualifier + real final shows both, with the sim-to-real projects marked in each. Every row carries a relevance tag from the fixed set sim, real, both, unconfirmed, with the source URL that justifies the tag.
+Done when: for each of the three stage formats a committed fixture and golden output exist, and a CI test fails before the change; the sim vs real tagging is deterministic: every returned row carries a relevance tag from the fixed set and its justifying source URL; a project with no public source asserting a sim or real character is tagged unconfirmed, never guessed; a second run is byte-identical; the tests make no public-internet call. Papers and real-hardware evidence are returned only when a collected public source asserts them, otherwise they are listed as not found or unconfirmed: the committed ontology has no Paper class, the scheduled search definition names no paper source (an arXiv abstract page appears only as an opened evaluation source), and the committed hardware bundle records no linked real-hardware validation.
+
 ## Parked Until a User Scenario Names a Trigger
 
 Each item below stays out of Epics until a scenario needs it. No Issue is filed for it now.
@@ -62,4 +66,5 @@ Each item below stays out of Epics until a scenario needs it. No Issue is filed 
 ## Open questions
 
 - **Manufacturing standards mapping (STEP, OpenUSD, FMEA, QIF, PLM connectors)**: deferred to a later discussion. This roadmap does not schedule it and does not close it.
+- **Competition use case delivery form (priora core, extension, or companion app)**: undecided. Recommendation: build it in priora core first — the deterministic path it needs (fetched published snapshot, committed ontology, client-side report with byte-identical offline goldens) already lives in the one crate, and no extension mechanism or companion app exists today. Revisit only if a second consumer of the library appears.
 
