@@ -9,6 +9,7 @@ const EPICS_HEADING: &str = "## Next Vertical-Slice Epics";
 const USER_SCENARIO_LABEL: &str = "User scenario:";
 const DONE_WHEN_LABEL: &str = "Done when:";
 const PREFIX_ROADMAP: &str = include_str!("fixtures/roadmap-before-guard-strengthening.md");
+const PRE_EPIC_R_REWRITE_ROADMAP: &str = include_str!("fixtures/roadmap-before-epic-r-rewrite.md");
 
 const D1: &str = "Thin vertical child of Epic D, starting after `#46`. A documented CLI command exports a self-contained static bundle directory (versioned manifest plus `nodes.parquet`, `edges.parquet`, and `conflicts.parquet`). A documented CLI query command loads that static bundle and runs committed Ontographia Intent JSON in-process on Relate. Which public datasets, simulation assets, and derived models are linked to SO-101, and which fetched sources remain unlinked due to unresolved conflicts? Multi-snapshot comparison and scheduled GitHub Actions workflows stay in the second child of Epic D.";
 const D2: &str = "Thin vertical child of Epic D, building on the static bundle CLI query slice. A documented scheduled-refresh entrypoint emits a new versioned static bundle. A documented CLI command compares two static bundles client-side and reports added links, revision changes, and persistent unresolved conflicts.";
@@ -269,30 +270,34 @@ fn contains_command(text: &str, command: &str) -> bool {
 }
 
 fn epic_r_violations(name: &str, text: &str) -> Vec<String> {
-    const STAGE_FORMATS: &[&str] = &["sim-only", "sim qualifier + real final", "real only"];
     if name != "Epic R" {
         return Vec::new();
     }
     let mut violations = Vec::new();
-    let Some(scenario) = field_after(text, USER_SCENARIO_LABEL) else {
-        return violations;
-    };
-    let scenario_lower = scenario.to_ascii_lowercase();
-    for stage_format in STAGE_FORMATS {
-        if !scenario_lower.contains(stage_format) {
+    let done_when = field_after(text, DONE_WHEN_LABEL).unwrap_or_default();
+    let done_lower = done_when.to_ascii_lowercase();
+    for (needle, what) in [
+        ("deterministic rule", "a committed deterministic rule"),
+        ("unconfirmed", "the unconfirmed tag for undecidable pages"),
+        ("never guessed", "that an undecidable page is never guessed"),
+        ("source url", "a source URL on every tag"),
+    ] {
+        if !done_lower.contains(needle) {
             violations.push(format!(
-                "e: Epic R {USER_SCENARIO_LABEL} must name the stage format `{stage_format}`"
+                "e: Epic R {DONE_WHEN_LABEL} must state {what} (missing `{needle}`)"
             ));
         }
     }
-    let done_when = field_after(text, DONE_WHEN_LABEL).unwrap_or_default();
-    let done_lower = done_when.to_ascii_lowercase();
-    let names_the_split =
-        done_lower.contains("sim vs real") || done_lower.contains("sim versus real");
-    if !names_the_split || !done_lower.contains("tag") {
-        violations.push(format!(
-            "e: Epic R {DONE_WHEN_LABEL} must mention the sim vs real tagging check"
-        ));
+    let text_lower = text.to_ascii_lowercase();
+    for (needle, what) in [
+        ("app layer", "the separate app layer"),
+        ("out of scope", "that the app layer is out of scope"),
+    ] {
+        if !text_lower.contains(needle) {
+            violations.push(format!(
+                "e: Epic R must state the boundary with {what} (missing `{needle}`)"
+            ));
+        }
     }
     violations
 }
@@ -407,10 +412,13 @@ fn six_epic_roadmap(bodies: [&str; 6]) -> String {
 
 const VALID_BODY: &str = "User scenario: An installed user fetches a published snapshot and runs `priora query` and `priora preflight` to get a deterministic report they can compare. Done when: the path is golden-tested.";
 
-const R_BODY_WITH_FORMATS_AND_TAGGING: &str = "User scenario: An installed user runs `priora rank-competition` and names the competition's stage format: sim-only, sim qualifier + real final, or real only. Done when: the sim vs real tagging is golden-tested.";
-const R_BODY_WITHOUT_FORMATS: &str = "User scenario: An installed user runs `priora rank-competition` and names a stage format. Done when: the sim vs real tagging is golden-tested.";
-const R_BODY_WITH_ONE_FORMAT: &str = "User scenario: An installed user runs `priora rank-competition` and names a stage format of sim-only or real only. Done when: the sim vs real tagging is golden-tested.";
-const R_BODY_WITHOUT_TAGGING: &str = "User scenario: An installed user runs `priora rank-competition` and names the competition's stage format: sim-only, sim qualifier + real final, or real only. Done when: a golden report is byte-identical.";
+const R_BODY_COMPLETE: &str = "User scenario: An installed user runs `priora query` and gets rows with an environment tag and its source URL. Done when: a committed deterministic rule table tags each page, anything undecidable is unconfirmed and never guessed, and every tag carries its source URL. Boundary: the ranked report belongs to a separate app layer that is out of scope for priora releases.";
+const R_BODY_WITHOUT_RULE: &str = "User scenario: An installed user runs `priora query` and gets rows with an environment tag and its source URL. Done when: tags are golden-tested, anything undecidable is unconfirmed and never guessed, and every tag carries its source URL. Boundary: the ranked report belongs to a separate app layer that is out of scope for priora releases.";
+const R_BODY_WITHOUT_UNCONFIRMED: &str = "User scenario: An installed user runs `priora query` and gets rows with an environment tag and its source URL. Done when: a committed deterministic rule table tags each page, anything undecidable is never guessed, and every tag carries its source URL. Boundary: the ranked report belongs to a separate app layer that is out of scope for priora releases.";
+const R_BODY_WITHOUT_NEVER_GUESSED: &str = "User scenario: An installed user runs `priora query` and gets rows with an environment tag and its source URL. Done when: a committed deterministic rule table tags each page, anything undecidable is unconfirmed, and every tag carries its source URL. Boundary: the ranked report belongs to a separate app layer that is out of scope for priora releases.";
+const R_BODY_WITHOUT_SOURCE_URL: &str = "User scenario: An installed user runs `priora query` and gets rows with an environment tag. Done when: a committed deterministic rule table tags each page and anything undecidable is unconfirmed and never guessed. Boundary: the ranked report belongs to a separate app layer that is out of scope for priora releases.";
+const R_BODY_WITHOUT_BOUNDARY: &str = "User scenario: An installed user runs `priora query` and gets rows with an environment tag and its source URL. Done when: a committed deterministic rule table tags each page, anything undecidable is unconfirmed and never guessed, and every tag carries its source URL.";
+const R_BODY_WITH_APP_LAYER_IN_SCOPE: &str = "User scenario: An installed user runs `priora query` and gets rows with an environment tag and its source URL. Done when: a committed deterministic rule table tags each page, anything undecidable is unconfirmed and never guessed, and every tag carries its source URL. Boundary: the ranked report belongs to a separate app layer.";
 
 #[test]
 fn roadmap_has_exactly_six_violation_free_epics() {
@@ -538,52 +546,70 @@ fn rejected_drafts_are_flagged_by_the_expected_rules() {
 }
 
 #[test]
-fn epic_r_without_every_stage_format_is_rejected() {
-    let complete = epic_r_violations("Epic R", R_BODY_WITH_FORMATS_AND_TAGGING);
+fn epic_r_done_when_missing_a_classification_requirement_is_rejected() {
+    let complete = epic_r_violations("Epic R", R_BODY_COMPLETE);
     assert!(
         complete.is_empty(),
-        "a scenario naming all three formats should pass, got {complete:?}"
+        "a complete Epic R should pass, got {complete:?}"
     );
 
-    let missing_all = epic_r_violations("Epic R", R_BODY_WITHOUT_FORMATS);
-    for stage_format in ["sim-only", "sim qualifier + real final", "real only"] {
+    for (body, missing) in [
+        (R_BODY_WITHOUT_RULE, "deterministic rule"),
+        (R_BODY_WITHOUT_UNCONFIRMED, "unconfirmed"),
+        (R_BODY_WITHOUT_NEVER_GUESSED, "never guessed"),
+        (R_BODY_WITHOUT_SOURCE_URL, "source url"),
+    ] {
+        let violations = epic_r_violations("Epic R", body);
+        assert_eq!(
+            violations.len(),
+            1,
+            "only `{missing}` should be reported, got {violations:?}"
+        );
         assert!(
-            missing_all
+            violations[0].contains(&format!("`{missing}`")),
+            "a done-when without `{missing}` should fail on it, got {violations:?}"
+        );
+        assert!(
+            epic_r_violations("Epic M", body).is_empty(),
+            "the classification rule must apply only to Epic R"
+        );
+    }
+}
+
+#[test]
+fn epic_r_without_the_app_layer_boundary_is_rejected() {
+    let missing = epic_r_violations("Epic R", R_BODY_WITHOUT_BOUNDARY);
+    for needle in ["app layer", "out of scope"] {
+        assert!(
+            missing
                 .iter()
-                .any(|violation| violation.contains(stage_format)),
-            "a scenario without `{stage_format}` should fail, got {missing_all:?}"
+                .any(|violation| violation.contains(&format!("`{needle}`"))),
+            "an Epic R without `{needle}` should fail, got {missing:?}"
         );
     }
 
-    let partial = epic_r_violations("Epic R", R_BODY_WITH_ONE_FORMAT);
+    let in_scope = epic_r_violations("Epic R", R_BODY_WITH_APP_LAYER_IN_SCOPE);
+    assert_eq!(in_scope.len(), 1, "got {in_scope:?}");
     assert!(
-        partial
-            .iter()
-            .any(|violation| violation.contains("sim qualifier + real final")),
-        "a scenario naming only two formats should fail on the missing one, got {partial:?}"
-    );
-    assert_eq!(partial.len(), 1);
-    assert!(
-        epic_r_violations("Epic M", R_BODY_WITHOUT_FORMATS).is_empty(),
-        "the stage-format rule must apply only to Epic R"
+        in_scope[0].contains("`out of scope`"),
+        "naming the app layer without excluding it should fail, got {in_scope:?}"
     );
 }
 
 #[test]
-fn epic_r_done_when_without_the_sim_vs_real_tagging_is_rejected() {
-    let violations = epic_r_violations("Epic R", R_BODY_WITHOUT_TAGGING);
-    assert!(
-        violations
-            .iter()
-            .any(|violation| violation.contains("sim vs real")),
-        "a done-when without the tagging check should fail, got {violations:?}"
-    );
-    assert!(
-        violations
-            .iter()
-            .all(|violation| !violation.contains("sim-only")),
-        "the formats are present, so only the tagging rule should fail, got {violations:?}"
-    );
+fn roadmap_before_the_epic_r_rewrite_fails_the_epic_r_guard() {
+    let epics = load_epics_from_str(PRE_EPIC_R_REWRITE_ROADMAP).expect("old roadmap should parse");
+    let epic_r = epics
+        .iter()
+        .find(|(name, _)| name == "Epic R")
+        .expect("old roadmap should contain Epic R");
+    let failures = epic_r_violations(&epic_r.0, &epic_r.1);
+    for needle in ["`deterministic rule`", "`app layer`", "`out of scope`"] {
+        assert!(
+            failures.iter().any(|failure| failure.contains(needle)),
+            "the old Epic R should fail on {needle}, got {failures:?}"
+        );
+    }
 }
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
