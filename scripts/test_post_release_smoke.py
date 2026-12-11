@@ -40,9 +40,18 @@ from pathlib import Path
 MODE = os.environ.get("FAKE_PRIORA_MODE", "ok")
 FIXTURES = Path(os.environ["FAKE_PRIORA_FIXTURES"])
 STATE_DIR = Path(os.environ["FAKE_PRIORA_STATE"])
+REQUIRE_ABS_EXISTS = os.environ.get("FAKE_PRIORA_REQUIRE_ABS_EXISTS") == "1"
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+def require_abs_exists(raw_path: str) -> None:
+    if not REQUIRE_ABS_EXISTS:
+        return
+    p = Path(raw_path)
+    if not p.is_absolute() or not p.exists():
+        sys.stderr.write(f"error: expected resolved existing path, got {raw_path!r} in cwd={os.getcwd()}\\n")
+        sys.exit(2)
 
 args = sys.argv[1:]
 if args == ["--version"]:
@@ -83,6 +92,7 @@ if args[0] == "ask-search":
         sys.stdout.buffer.write(answer_bytes)
         sys.exit(0)
     target = Path(args[1])
+    require_abs_exists(args[1])
     if target.name == "so101-search-snappy":
         if MODE == "broken_snappy":
             sys.stderr.write("Parquet error: Disabled feature at compile time: snap\\n")
@@ -115,6 +125,8 @@ if args[0] == "query":
         sys.stdout.write(answer)
         sys.exit(0)
     target = Path(args[1])
+    require_abs_exists(args[1])
+    require_abs_exists(args[2])
     if target.name == "so101-search-snappy":
         text = (FIXTURES / "tests/golden/local_answers/so101-search-snappy.txt").read_text(encoding="utf-8")
         marker = "== query datasets_using_robot.json exit 0\\n"
@@ -150,6 +162,7 @@ if args[0] == "bundle":
     sys.exit(0)
 
 if args[0] == "publish-layout":
+    require_abs_exists(args[1])
     src, out = Path(args[1]), Path(args[2])
     snap_id = "so101-search" if src.name == "so101-search" else "scheduled-smoke"
     snap_dir = out / "v1" / "snapshots" / snap_id
@@ -378,6 +391,51 @@ end
             ),
             0,
         )
+
+    def test_relative_paths_are_resolved_before_subprocess(self) -> None:
+        old_cwd = Path.cwd()
+        old_req = os.environ.get("FAKE_PRIORA_REQUIRE_ABS_EXISTS")
+        self.addCleanup(os.chdir, old_cwd)
+        if old_req is None:
+            self.addCleanup(os.environ.pop, "FAKE_PRIORA_REQUIRE_ABS_EXISTS", None)
+        else:
+            self.addCleanup(os.environ.__setitem__, "FAKE_PRIORA_REQUIRE_ABS_EXISTS", old_req)
+
+        os.environ["FAKE_PRIORA_REQUIRE_ABS_EXISTS"] = "1"
+        resolved_tmp = self.tmp.resolve()
+        os.chdir(resolved_tmp)
+
+        rel_fixtures = os.path.relpath(REPO_ROOT, resolved_tmp)
+        self.assertFalse(Path(rel_fixtures).is_absolute())
+
+        rc_archive = SMOKE.main(
+            [
+                "--tag",
+                "v0.1.7",
+                "--archive",
+                self.archive.name,
+                "--sha256",
+                self.sidecar.name,
+                "--fixtures-dir",
+                rel_fixtures,
+            ]
+        )
+        self.assertEqual(rc_archive, 0)
+
+        rel_bin = Path("fake-priora")
+        rel_bin.write_text(FAKE_PRIORA_TEMPLATE, encoding="utf-8")
+        rel_bin.chmod(0o755)
+        rc_bin = SMOKE.main(
+            [
+                "--tag",
+                "v0.1.7",
+                "--bin",
+                str(rel_bin),
+                "--fixtures-dir",
+                rel_fixtures,
+            ]
+        )
+        self.assertEqual(rc_bin, 0)
 
     def test_workflow_structure_pins_and_line_caps(self) -> None:
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
