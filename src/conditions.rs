@@ -13,7 +13,11 @@ use crate::parquet::TableRow;
 // raw source text plus a typed numeric column for fps, and this module
 // compares the two sides. Every judgement is deterministic and
 // conservative: a name matches only on exact string equality or exact
-// equality through the overlay's explicit alias map, a near miss is printed
+// equality through the overlay's explicit alias map, a list premise is
+// matched only when the local names and the published names are the same
+// set (no extra published name, no duplicate local name standing for one
+// published name, no partial local list, and an empty local list only
+// against an empty published list), a near miss is printed
 // as a candidate line under an unconfirmed row, and a premise no recorded
 // info.json asserts is unconfirmed with a reason, never matched. No robot
 // or dataset id is hard-coded here: every id and value comes from the
@@ -294,18 +298,34 @@ enum NameMatch<'a> {
     None,
 }
 
+// The first published name equal to the target that no local name claimed
+// yet, so two local names can never stand for one published name.
+fn claim_index(target: &str, published: &[String], claimed: &[bool]) -> Option<usize> {
+    published
+        .iter()
+        .zip(claimed.iter())
+        .position(|(name, &is_claimed)| name == target && !is_claimed)
+}
+
+// One local name claims one published name: the exact spelling first, then
+// the alias map, never a name another local name already claimed.
 fn match_name<'a>(
     local: &str,
-    published: &[String],
+    published: &'a [String],
     aliases: &'a BTreeMap<String, String>,
+    claimed: &mut [bool],
 ) -> NameMatch<'a> {
-    if published.iter().any(|name| name == local) {
+    if let Some(index) = claim_index(local, published, claimed) {
+        claimed[index] = true;
         return NameMatch::Exact;
     }
-    match aliases.get(local) {
-        Some(mapped) if published.iter().any(|name| name == mapped) => NameMatch::Alias(mapped),
-        _ => NameMatch::None,
+    if let Some(mapped) = aliases.get(local) {
+        if let Some(index) = claim_index(mapped, published, claimed) {
+            claimed[index] = true;
+            return NameMatch::Alias(mapped);
+        }
     }
+    NameMatch::None
 }
 
 fn is_ingested_dataset(row: &TableRow) -> bool {
@@ -432,9 +452,17 @@ fn names_row(
                 )),
             ),
             Some(published) => {
+                // A list premise is matched only on set equality: after the
+                // exact/alias mapping, every local name claims one published
+                // name, no published name is claimed twice, and nothing
+                // published is left over. An extra published name, a partial
+                // local list, two local names standing for one published
+                // name, or an empty local list against a non-empty published
+                // list is not a match.
+                let mut claimed = vec![false; published.len()];
                 let mut unmatched: Vec<&String> = Vec::new();
                 for name in local {
-                    match match_name(name, &published, &conditions.aliases) {
+                    match match_name(name, &published, &conditions.aliases, &mut claimed) {
                         NameMatch::Exact => {}
                         NameMatch::Alias(mapped) => {
                             notes.push(format!("      alias: {name} -> {mapped}\n"));
@@ -442,13 +470,20 @@ fn names_row(
                         NameMatch::None => unmatched.push(name),
                     }
                 }
-                if unmatched.is_empty() {
+                let uncovered: Vec<&String> = published
+                    .iter()
+                    .zip(claimed.iter())
+                    .filter(|(_, &is_claimed)| !is_claimed)
+                    .map(|(name, _)| name)
+                    .collect();
+                if unmatched.is_empty() && uncovered.is_empty() {
                     ("matched", Some(stored.to_owned()), None)
                 } else {
                     // Candidate lines appear only under an unconfirmed row:
-                    // every unmatched name must have a near miss, and a row
-                    // with any plainly different name is a mismatch.
-                    let mut candidates = Vec::new();
+                    // every unmatched name, local or published, must have a
+                    // near miss, and a row with any plainly different name
+                    // is a mismatch.
+                    let mut candidates: Vec<String> = Vec::new();
                     let mut all_near_miss = true;
                     for name in &unmatched {
                         let mut for_name = Vec::new();
@@ -462,6 +497,26 @@ fn names_row(
                             all_near_miss = false;
                         }
                         candidates.extend(for_name);
+                    }
+                    // A published name no local name covered is just as
+                    // unmatched: it keeps the row unconfirmed only when some
+                    // local name is its near miss, and its line prints once.
+                    for published_name in &uncovered {
+                        let mut for_name = Vec::new();
+                        for name in local {
+                            if normalized(published_name) == normalized(name) {
+                                for_name
+                                    .push(format!("      candidate: {name} ~ {published_name}\n"));
+                            }
+                        }
+                        if for_name.is_empty() {
+                            all_near_miss = false;
+                        }
+                        for line in for_name {
+                            if !candidates.contains(&line) {
+                                candidates.push(line);
+                            }
+                        }
                     }
                     if all_near_miss {
                         notes.extend(candidates);

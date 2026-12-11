@@ -573,7 +573,8 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
                     "state_names": "an array of strings; the ingested value lists the info.json observation.state feature names"
                 },
                 "aliases": "an optional object mapping a local name to the published name it means; a name matches only on exact string equality or exact equality after applying this map, never substring, prefix, case-folding, or fuzzy matching",
-                "candidate_rule": "a published name equal to a local name after keeping only ASCII letters and digits and lowercasing them (case and punctuation differences) is a near miss, printed as a candidate line under an unconfirmed row, never matched; a row with any plainly different local name is mismatched and carries no candidates",
+                "list_matching": "a list premise (camera_keys, action_names, state_names) is matched only when, after exact/alias matching, the local names and the published names are the same set: every local name claims one published name, no published name is claimed twice, no published name is left uncovered, and an empty local list matches only an empty published list; otherwise the row is unconfirmed with near-miss candidates or mismatched",
+                "candidate_rule": "a published name equal to a local name after keeping only ASCII letters and digits and lowercasing them (case and punctuation differences) is a near miss, printed as a candidate line under an unconfirmed row, never matched; a row with any plainly different local or published name is mismatched and carries no candidates",
                 "unasserted_premises": {
                     "order": ["units", "camera_extrinsics", "joint_ranges", "frames"],
                     "value": "a string or a number each",

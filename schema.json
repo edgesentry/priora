@@ -40,7 +40,7 @@
         "info_json_url": "iri",
         "codebase_version": "string",
         "fps": "string",
-        "fps_typed": "string",
+        "fps_typed": "float64",
         "camera_keys": "string",
         "action_names": "string",
         "action_shape": "string",

@@ -439,18 +439,32 @@ fn a_near_miss_is_a_candidate_under_an_unconfirmed_row_never_a_match() {
         "\"aliases\": {}",
     ))
     .expect("conditions");
-    let row = row_with(
-        Some("30"),
-        Some("30"),
-        Some(r#"["Front","observation.images.wrist"]"#),
-    );
+    let row = row_with(Some("30"), Some("30"), Some(r#"["Front"]"#));
     let out = section_for(&[row], &conditions, OVERLAY_ID);
     assert!(
         out.contains(
-            "    camera_keys: unconfirmed\n      local: [\"front\"]\n      published: [\"Front\",\"observation.images.wrist\"]\n      reason: no local name matches exactly or through an alias; near-miss names are candidates, never matches\n      candidate: front ~ Front\n"
+            "    camera_keys: unconfirmed\n      local: [\"front\"]\n      published: [\"Front\"]\n      reason: no local name matches exactly or through an alias; near-miss names are candidates, never matches\n      candidate: front ~ Front\n"
         ),
         "{out}"
     );
+    assert!(!out.contains("    camera_keys: matched"), "{out}");
+    assert!(!out.contains("    camera_keys: mismatched"), "{out}");
+}
+
+#[test]
+fn an_extra_published_near_miss_keeps_the_row_unconfirmed_with_candidates() {
+    // The local name matched, yet the published list carries one more name
+    // that only differs in case: not the same set, so never matched, and
+    // the near miss is printed as the row's candidate.
+    let conditions = conditions_of(CONDITIONS_OVERLAY).expect("conditions");
+    let row = row_with(
+        Some("30"),
+        Some("30"),
+        Some(r#"["observation.images.front","Front"]"#),
+    );
+    let out = section_for(&[row], &conditions, OVERLAY_ID);
+    assert!(out.contains("    camera_keys: unconfirmed\n"), "{out}");
+    assert!(out.contains("      candidate: front ~ Front\n"), "{out}");
     assert!(!out.contains("    camera_keys: matched"), "{out}");
     assert!(!out.contains("    camera_keys: mismatched"), "{out}");
 }
@@ -463,11 +477,7 @@ fn normalization_folds_case_and_punctuation_but_not_edits() {
     ))
     .expect("conditions");
     // Punctuation differences are near misses; a one-letter edit is not.
-    let row = row_with(
-        Some("30"),
-        Some("30"),
-        Some(r#"["f.ront","observation.images.wrist"]"#),
-    );
+    let row = row_with(Some("30"), Some("30"), Some(r#"["f.ront"]"#));
     let out = section_for(&[row], &conditions, OVERLAY_ID);
     assert!(out.contains("      candidate: front ~ f.ront\n"), "{out}");
     let row = row_with(
@@ -495,6 +505,97 @@ fn a_plainly_different_name_is_a_mismatch_without_candidates() {
     let out = section_for(&[row], &conditions, OVERLAY_ID);
     assert!(out.contains("    camera_keys: mismatched\n"), "{out}");
     assert!(!out.contains("      candidate:"), "{out}");
+}
+
+#[test]
+fn an_extra_published_item_is_not_matched() {
+    // Every local name matched, yet the published list carries one more
+    // plainly different name: the lists are not the same set.
+    let conditions = conditions_of(CONDITIONS_OVERLAY).expect("conditions");
+    let row = row_with(
+        Some("30"),
+        Some("30"),
+        Some(
+            r#"["observation.images.front","observation.images.wrist","observation.images.depth"]"#,
+        ),
+    );
+    let out = section_for(&[row], &conditions, OVERLAY_ID);
+    assert!(out.contains("    camera_keys: mismatched\n"), "{out}");
+    assert!(!out.contains("    camera_keys: matched"), "{out}");
+    assert!(!out.contains("      candidate:"), "{out}");
+}
+
+#[test]
+fn a_partial_local_list_is_not_matched() {
+    // The one stated name matched exactly through the alias map; the
+    // published list still carries a second camera.
+    let conditions = conditions_of(CONDITIONS_OVERLAY).expect("conditions");
+    let row = row_with(
+        Some("30"),
+        Some("30"),
+        Some(r#"["observation.images.front","observation.images.wrist"]"#),
+    );
+    let out = section_for(&[row], &conditions, OVERLAY_ID);
+    assert!(out.contains("    camera_keys: mismatched\n"), "{out}");
+    assert!(!out.contains("    camera_keys: matched"), "{out}");
+    assert!(
+        out.contains("      alias: front -> observation.images.front\n"),
+        "the one stated name still matched through its alias:\n{out}"
+    );
+}
+
+#[test]
+fn a_duplicate_local_name_standing_for_one_published_name_is_not_matched() {
+    // front and front-cam both alias to the same published camera: the
+    // second claim finds nothing free, so the lists are not the same set.
+    let conditions = conditions_of(&CONDITIONS_OVERLAY
+        .replace("\"camera_keys\": [\"front\"]", "\"camera_keys\": [\"front\", \"front-cam\"]")
+        .replace(
+            "\"aliases\": {\"front\": \"observation.images.front\"}",
+            "\"aliases\": {\"front\": \"observation.images.front\", \"front-cam\": \"observation.images.front\"}",
+        ))
+    .expect("conditions");
+    let row = row_with(
+        Some("30"),
+        Some("30"),
+        Some(r#"["observation.images.front"]"#),
+    );
+    let out = section_for(&[row], &conditions, OVERLAY_ID);
+    assert!(out.contains("    camera_keys: mismatched\n"), "{out}");
+    assert!(!out.contains("    camera_keys: matched"), "{out}");
+    assert!(
+        out.contains("      alias: front -> observation.images.front\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn an_empty_local_list_is_not_matched_unless_the_published_list_is_empty() {
+    let empty_local = {
+        let raw = CONDITIONS_OVERLAY.replace("\"camera_keys\": [\"front\"]", "\"camera_keys\": []");
+        conditions_of(&raw).expect("conditions")
+    };
+    let published = row_with(
+        Some("30"),
+        Some("30"),
+        Some(r#"["observation.images.front"]"#),
+    );
+    let out = section_for(std::slice::from_ref(&published), &empty_local, OVERLAY_ID);
+    assert!(
+        out.contains("    camera_keys: mismatched\n      local: []\n"),
+        "an empty local list is not a match for a published list:\n{out}"
+    );
+    assert!(!out.contains("    camera_keys: matched"), "{out}");
+    let empty_published = row_with(Some("30"), Some("30"), Some("[]"));
+    let out = section_for(
+        std::slice::from_ref(&empty_published),
+        &empty_local,
+        OVERLAY_ID,
+    );
+    assert!(
+        out.contains("    camera_keys: matched\n      local: []\n      published: []\n"),
+        "an empty local list against an empty published list is a match:\n{out}"
+    );
 }
 
 #[test]

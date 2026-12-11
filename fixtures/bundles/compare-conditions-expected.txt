@@ -1,0 +1,17 @@
+Compare so101-search -> so101-conditions for SO-101 (Ontographia intents on Relate)
+Added linked assets: none
+Revision-changed linked assets: none
+Removed linked assets:
+  describes legalaspro/so101-ros-physical-ai  legalaspro/so101-ros-physical-ai simulation asset (URDF)
+    asserting_source: https://github.com/legalaspro/so101-ros-physical-ai/blob/58318c905a2c61289fa907de85cb8473322fbe68/README.md
+  describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/3abca2e302625cec9429c49806121ea2855cef81/robotstudio_so101/README.md
+Added models: none
+Revision-changed models: none
+Removed models:
+  DozenDucc/smolvla3  DozenDucc/smolvla3 model
+    derived_from: youliangtan/so101-table-cleanup
+    asserting_source: https://huggingface.co/DozenDucc/smolvla3/blob/cf30e8f10940fcc0dd63c40b0fa15db21f878b91/README.md
+New unresolved conflicts: none
+Persistent unresolved conflicts: none
+No longer recorded conflicts: none

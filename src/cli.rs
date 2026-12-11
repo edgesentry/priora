@@ -79,6 +79,10 @@ asserts nothing for the premise) and the overlay id local:<overlay_id>.
 Matching rules, also described by `priora schema`:
   - A name matches only on exact string equality, or exact equality after applying the \
 explicit alias map. Never substring, prefix, case-folding, or fuzzy matching.
+  - A list premise (camera_keys, action_names, state_names) is matched only when the \
+local names and the published names are the same set after that mapping: no extra \
+published name, no two local names matched to one published name, no partial local \
+list, and an empty local list matches only an empty published list.
   - Near-miss rule: a published name equal to a local name after keeping only ASCII letters \
 and digits and lowercasing them (case and punctuation differences) is a near miss, printed as \
 a candidate line under an unconfirmed row, never matched.

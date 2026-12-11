@@ -286,6 +286,7 @@ fn read_parquet_rows(path: &Path) -> Vec<TableRow> {
                     let value = match field {
                         Field::Str(text) => Some(text.clone()),
                         Field::Null => None,
+                        Field::Double(value) if name == "fps_typed" => Some(format!("{value}")),
                         other => panic!("unexpected field {other:?}"),
                     };
                     (name.clone(), value)
