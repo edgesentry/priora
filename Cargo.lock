@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "priora"
-version = "0.1.7"
+version = "0.1.8"
 dependencies = [
  "ontographia-adapters",
  "ontographia-core",
