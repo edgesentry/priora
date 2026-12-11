@@ -1,5 +1,5 @@
-//! The offline source scan reads each module up to its first test marker. Production code placed
-//! after that marker would never be scanned, so no module may define top-level items after it.
+//! The offline source scan skips `#[cfg(test)]`-gated items individually, while module layout
+//! still keeps `#[cfg(test)] mod ...` at the end so production items are not placed after it.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ fn items_after_test_marker(source: &str) -> Vec<String> {
 }
 
 #[test]
-fn no_module_defines_production_items_after_its_first_test_marker() {
+fn no_module_defines_production_items_after_its_test_module() {
     let mut files = Vec::new();
     rust_files(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
@@ -58,7 +58,7 @@ fn no_module_defines_production_items_after_its_first_test_marker() {
     }
     assert!(
         violations.is_empty(),
-        "items after the first test marker escape the offline scan:\n{}",
+        "items after a test module violate the expected module layout:\n{}",
         violations.join("\n")
     );
 }
@@ -77,11 +77,11 @@ fn the_guard_does_not_exempt_files_whose_first_marker_is_a_helper_item() {
 }
 
 #[test]
-fn search_index_production_code_precedes_the_first_test_marker() {
+fn search_index_production_code_precedes_the_test_module() {
     let source =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/publish_layout.rs"))
             .expect("read publish_layout.rs");
-    let marker = source.find(MARKER).expect("test marker");
+    let marker = source.find(MARKER).expect("test module marker");
     for needle in [
         "pub mod search_index",
         "fn build_index",
@@ -90,6 +90,6 @@ fn search_index_production_code_precedes_the_first_test_marker() {
         let at = source
             .find(needle)
             .unwrap_or_else(|| panic!("{needle} is missing"));
-        assert!(at < marker, "{needle} is after the first test marker");
+        assert!(at < marker, "{needle} is after the test module");
     }
 }
