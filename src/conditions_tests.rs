@@ -325,7 +325,7 @@ fn row_with(fps_typed: Option<&str>, fps: Option<&str>, camera_keys: Option<&str
 const OVERLAY_ID: &str = "conditions-example";
 
 fn section_for(nodes: &[TableRow], conditions: &Conditions, overlay_id: &str) -> String {
-    render_section(nodes, conditions, overlay_id)
+    render_section(nodes, conditions, overlay_id, None)
 }
 
 #[test]
@@ -853,4 +853,141 @@ fn the_recorded_conditions_bundle_rebuild_passes_the_committed_schema() {
         "the recorded conditions bundle must validate like every committed bundle"
     );
     let _ = std::fs::remove_dir_all(&out);
+}
+
+// ---- summary line, dataset scope, and order-independent alias matching ----
+
+#[test]
+fn each_dataset_prints_a_compact_summary_of_its_premise_verdicts() {
+    let conditions = conditions_of(
+        r#"{
+          "conditions": {
+            "fps": 30,
+            "camera_keys": ["front"],
+            "action_names": ["shoulder_pan.pos"],
+            "aliases": {"front": "observation.images.front"},
+            "units": "meters"
+          }
+        }"#,
+    )
+    .expect("conditions");
+    // fps=matched, camera_keys=matched, action_names=unconfirmed (missing), units=unconfirmed -> 2/0/2
+    let zero_mismatch = row_with(
+        Some("30"),
+        Some("30"),
+        Some(r#"["observation.images.front"]"#),
+    );
+    let out = section_for(&[zero_mismatch], &conditions, OVERLAY_ID);
+    assert!(
+        out.contains("  org/recorded-dataset\n    summary: matched=2 mismatched=0 unconfirmed=2\n"),
+        "{out}"
+    );
+    // fps=mismatched, camera_keys=mismatched, action_names=unconfirmed, units=unconfirmed -> 0/2/2
+    let two_mismatches = row_with(Some("25"), Some("25"), Some(r#"["other"]"#));
+    let out = section_for(&[two_mismatches], &conditions, OVERLAY_ID);
+    assert!(
+        out.contains("  org/recorded-dataset\n    summary: matched=0 mismatched=2 unconfirmed=2\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn scope_marks_unlinked_datasets_and_leaves_linked_datasets_unmarked() {
+    let conditions = conditions_of(r#"{"conditions": {"fps": 30}}"#).expect("conditions");
+    let linked_row = row_with(Some("30"), Some("30"), None);
+    let mut unlinked_row = row_with(Some("30"), Some("30"), None);
+    for (name, value) in unlinked_row.iter_mut() {
+        if name == "id" {
+            *value = Some("org/unlinked-dataset".to_owned());
+        }
+    }
+    let linked = BTreeSet::from(["org/recorded-dataset".to_owned()]);
+    let out = render_section(
+        &[linked_row, unlinked_row],
+        &conditions,
+        OVERLAY_ID,
+        Some(DatasetScope {
+            robot_id: "TEST-BOT",
+            linked_dataset_ids: &linked,
+        }),
+    );
+    assert!(
+        out.contains(
+            "  scope: checks every dataset in this bundle with recorded info.json conditions properties (not only assets linked to TEST-BOT)\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("  org/recorded-dataset\n    summary: matched=1 mismatched=0 unconfirmed=0\n"),
+        "linked dataset must not carry an unlinked marker:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "  org/unlinked-dataset\n    scope: not linked to TEST-BOT in this bundle\n    summary: matched=1 mismatched=0 unconfirmed=0\n"
+        ),
+        "unlinked dataset must carry an unlinked marker:\n{out}"
+    );
+}
+
+#[test]
+fn list_matching_with_aliases_is_order_independent() {
+    // Case 1: one local name matches exactly while another aliases to the
+    // same published name, and the exact name also has a fallback alias.
+    // [X, A] and [A, X] must both match and emit identical alias notes.
+    let make_conditions = |keys: &str| {
+        conditions_of(&format!(
+            r#"{{
+              "conditions": {{
+                "camera_keys": {keys},
+                "aliases": {{"X": "A", "A": "B"}}
+              }}
+            }}"#
+        ))
+        .expect("conditions")
+    };
+    let row = row_with(None, None, Some(r#"["A","B"]"#));
+    let out_xa = section_for(
+        std::slice::from_ref(&row),
+        &make_conditions(r#"["X", "A"]"#),
+        OVERLAY_ID,
+    );
+    let out_ax = section_for(
+        std::slice::from_ref(&row),
+        &make_conditions(r#"["A", "X"]"#),
+        OVERLAY_ID,
+    );
+    assert!(out_xa.contains("    camera_keys: matched\n"), "{out_xa}");
+    assert!(out_ax.contains("    camera_keys: matched\n"), "{out_ax}");
+    assert!(
+        out_xa.contains("      alias: A -> B\n      alias: X -> A\n"),
+        "{out_xa}"
+    );
+    assert!(
+        out_ax.contains("      alias: A -> B\n      alias: X -> A\n"),
+        "{out_ax}"
+    );
+
+    // Case 2: both names can match exactly; aliases exist in both directions
+    // but exact matches must win regardless of local list order.
+    let make_exact = |keys: &str| {
+        conditions_of(&format!(
+            r#"{{
+              "conditions": {{
+                "camera_keys": {keys},
+                "aliases": {{"A": "B", "B": "A"}}
+              }}
+            }}"#
+        ))
+        .expect("conditions")
+    };
+    let out_ab = section_for(
+        std::slice::from_ref(&row),
+        &make_exact(r#"["A", "B"]"#),
+        OVERLAY_ID,
+    );
+    let out_ba = section_for(&[row], &make_exact(r#"["B", "A"]"#), OVERLAY_ID);
+    assert!(out_ab.contains("    camera_keys: matched\n"), "{out_ab}");
+    assert!(out_ba.contains("    camera_keys: matched\n"), "{out_ba}");
+    assert!(!out_ab.contains("      alias:"), "{out_ab}");
+    assert!(!out_ba.contains("      alias:"), "{out_ba}");
 }
