@@ -241,19 +241,328 @@ const FORBIDDEN_MANIFEST_DEPS: &[&str] = &[
     "tokio",
 ];
 
-fn production_rust_before_tests(source: &str) -> &str {
-    #[allow(clippy::useless_concat)]
-    let marker = concat!("#[cfg(test)]");
-    source.find(marker).map_or(source, |end| &source[..end])
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
+    i += 2;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth += 1;
+            i += 2;
+        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            depth -= 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_quoted_string(bytes: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+        } else if bytes[i] == b'"' {
+            return i + 1;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
+    let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+    let r_pos = if bytes[i] == b'r' && !prev_is_ident {
+        i
+    } else if matches!(bytes[i], b'b' | b'c')
+        && !prev_is_ident
+        && i + 1 < bytes.len()
+        && bytes[i + 1] == b'r'
+    {
+        i + 1
+    } else {
+        return None;
+    };
+    let mut j = r_pos + 1;
+    let mut hashes = 0usize;
+    while j < bytes.len() && bytes[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'"' {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            let mut k = j + 1;
+            let mut matched = 0usize;
+            while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
+                matched += 1;
+                k += 1;
+            }
+            if matched == hashes {
+                return Some(k);
+            }
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
+fn skip_char_or_lifetime(source: &str, bytes: &[u8], i: usize) -> usize {
+    if i + 1 >= bytes.len() {
+        return i + 1;
+    }
+    if bytes[i + 1] == b'\\' {
+        let mut j = i + 2;
+        while j < bytes.len() && bytes[j] != b'\n' {
+            if bytes[j] == b'\\' {
+                j = (j + 2).min(bytes.len());
+            } else if bytes[j] == b'\'' {
+                return j + 1;
+            } else {
+                j += 1;
+            }
+        }
+        return i + 1;
+    }
+    if let Some(ch) = source[i + 1..].chars().next() {
+        let after = i + 1 + ch.len_utf8();
+        if after < bytes.len() && bytes[after] == b'\'' {
+            return after + 1;
+        }
+    }
+    i + 1
+}
+
+fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i = skip_line_comment(bytes, i);
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i = skip_block_comment(bytes, i);
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_non_code_token(source: &str, bytes: &[u8], i: usize) -> Option<usize> {
+    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        Some(skip_line_comment(bytes, i))
+    } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        Some(skip_block_comment(bytes, i))
+    } else if let Some(end) = skip_raw_string(bytes, i) {
+        Some(end)
+    } else if bytes[i] == b'"' {
+        Some(skip_quoted_string(bytes, i))
+    } else if bytes[i] == b'\'' {
+        Some(skip_char_or_lifetime(source, bytes, i))
+    } else {
+        None
+    }
+}
+
+fn read_ident(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    if i >= bytes.len() || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    Some((&bytes[i..j], j))
+}
+
+fn item_requires_semicolon(bytes: &[u8], mut i: usize) -> bool {
+    i = skip_ws_and_comments(bytes, i);
+    if let Some((ident, next)) = read_ident(bytes, i) {
+        if ident == b"pub" {
+            i = skip_ws_and_comments(bytes, next);
+            if i < bytes.len() && bytes[i] == b'(' {
+                let mut depth = 1usize;
+                i += 1;
+                while i < bytes.len() && depth > 0 {
+                    match bytes[i] {
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i = skip_ws_and_comments(bytes, i);
+            }
+        }
+    }
+    let Some((ident, next)) = read_ident(bytes, i) else {
+        return false;
+    };
+    if matches!(ident, b"let" | b"static" | b"type" | b"use") {
+        return true;
+    }
+    if ident == b"const" {
+        let after = skip_ws_and_comments(bytes, next);
+        if let Some((second, _)) = read_ident(bytes, after) {
+            return !matches!(second, b"fn" | b"unsafe" | b"extern");
+        }
+        return true;
+    }
+    false
+}
+
+fn match_cfg_test_attr(source: &str, bytes: &[u8], i: usize) -> Option<usize> {
+    if i + 1 >= bytes.len() || bytes[i] != b'#' || bytes[i + 1] != b'[' {
+        return None;
+    }
+    let mut j = i + 2;
+    let mut bracket_depth = 1usize;
+    let mut compact = String::new();
+    while j < bytes.len() && bracket_depth > 0 {
+        if let Some(next) = skip_non_code_token(source, bytes, j) {
+            compact.push_str(&source[j..next]);
+            j = next;
+        } else if bytes[j] == b'[' {
+            bracket_depth += 1;
+            compact.push('[');
+            j += 1;
+        } else if bytes[j] == b']' {
+            bracket_depth -= 1;
+            if bracket_depth > 0 {
+                compact.push(']');
+            }
+            j += 1;
+        } else {
+            let ch = source[j..].chars().next()?;
+            if !ch.is_ascii_whitespace() {
+                compact.push(ch);
+            }
+            j += ch.len_utf8();
+        }
+    }
+    if bracket_depth == 0 && (compact == "cfg(test)" || compact == "cfg(all(test))") {
+        Some(j)
+    } else {
+        None
+    }
+}
+
+fn skip_cfg_test_item(source: &str, bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        i = skip_ws_and_comments(bytes, i);
+        if i + 1 < bytes.len() && bytes[i] == b'#' && bytes[i + 1] == b'[' {
+            i += 2;
+            let mut bracket_depth = 1usize;
+            while i < bytes.len() && bracket_depth > 0 {
+                if let Some(next) = skip_non_code_token(source, bytes, i) {
+                    i = next;
+                } else if bytes[i] == b'[' {
+                    bracket_depth += 1;
+                    i += 1;
+                } else if bytes[i] == b']' {
+                    bracket_depth -= 1;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+
+    let needs_semicolon = item_requires_semicolon(bytes, i);
+    let mut brace_depth = 0usize;
+    let mut delim_depth = 0usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(source, bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' | b'[' => {
+                delim_depth += 1;
+                i += 1;
+            }
+            b')' | b']' => {
+                if brace_depth == 0 && delim_depth == 0 {
+                    break;
+                }
+                delim_depth -= 1;
+                i += 1;
+            }
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                if brace_depth == 0 && delim_depth == 0 {
+                    break;
+                }
+                brace_depth -= 1;
+                i += 1;
+                if brace_depth == 0 && delim_depth == 0 && !needs_semicolon {
+                    let next = skip_ws_and_comments(bytes, i);
+                    if next >= bytes.len() || !matches!(bytes[next], b',' | b';') {
+                        break;
+                    }
+                }
+            }
+            b';' | b',' if brace_depth == 0 && delim_depth == 0 => {
+                i += 1;
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn production_rust(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(source, bytes, i) {
+            out.push_str(&source[i..next]);
+            i = next;
+            continue;
+        }
+        if let Some(next) = match_cfg_test_attr(source, bytes, i) {
+            i = skip_cfg_test_item(source, bytes, next);
+            out.push('\n');
+            continue;
+        }
+        let ch = source[i..].chars().next().expect("valid UTF-8");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn find_network_api(production: &str) -> Option<&'static str> {
+    NETWORK_API_NEEDLES
+        .iter()
+        .copied()
+        .find(|needle| production.contains(needle))
 }
 
 fn assert_offline_module_has_no_network_api(source: &str, module: &str) {
-    let production = production_rust_before_tests(source);
-    for needle in NETWORK_API_NEEDLES {
-        assert!(
-            !production.contains(needle),
-            "offline module {module} must not use network API {needle:?}"
-        );
+    let production = production_rust(source);
+    if let Some(needle) = find_network_api(&production) {
+        panic!("offline module {module} must not use network API {needle:?}");
     }
 }
 
@@ -265,12 +574,192 @@ fn offline_production_modules_do_not_read_the_source_tree_via_manifest_dir() {
         if *module == "embedded.rs" {
             continue;
         }
-        let production = production_rust_before_tests(source);
+        let production = production_rust(source);
         assert!(
             !production.contains(MANIFEST_DIR_NEEDLE),
             "offline production module {module} must not build paths from CARGO_MANIFEST_DIR; embed assets instead"
         );
     }
+}
+
+#[test]
+fn offline_scan_refuses_forbidden_call_after_cfg_test_helper() {
+    let source = concat!(
+        "pub fn before() {}\n",
+        "#[cfg(test)]\n",
+        "pub(crate) const TEST_CEILING: usize = 1;\n",
+        "#[cfg(test)]\n",
+        "pub(crate) fn test_helper() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+        "pub fn after() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+    );
+    let err = find_network_api(&production_rust(source))
+        .expect("forbidden call after #[cfg(test)] helper must be caught");
+    assert_eq!(err, "Command::new");
+    let clean_after_helper = concat!(
+        "pub fn before() {}\n",
+        "#[cfg(test)]\n",
+        "pub(crate) fn test_helper() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+        "pub fn after() -> usize { 1 }\n",
+    );
+    assert_eq!(find_network_api(&production_rust(clean_after_helper)), None);
+}
+
+#[test]
+fn offline_scan_handles_comma_terminated_cfg_test_items() {
+    let struct_field = concat!(
+        "struct S {\n",
+        "    #[cfg(test)]\n",
+        "    test_only: u32,\n",
+        "    prod: u32,\n",
+        "}\n",
+        "pub fn after() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+    );
+    assert_eq!(
+        find_network_api(&production_rust(struct_field)),
+        Some("Command::new")
+    );
+
+    let enum_variant = concat!(
+        "enum E {\n",
+        "    #[cfg(test)]\n",
+        "    TestStruct { x: u32 },\n",
+        "    Prod,\n",
+        "}\n",
+        "pub fn after() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+    );
+    assert_eq!(
+        find_network_api(&production_rust(enum_variant)),
+        Some("Command::new")
+    );
+
+    let match_arm = concat!(
+        "pub fn f(x: u8) {\n",
+        "    match x {\n",
+        "        #[cfg(test)]\n",
+        "        0 => 1,\n",
+        "        _ => { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(
+        find_network_api(&production_rust(match_arm)),
+        Some("Command::new")
+    );
+
+    let clean_match_arm = concat!(
+        "pub fn f(x: u8) -> u8 {\n",
+        "    match x {\n",
+        "        #[cfg(test)]\n",
+        "        0 => { let _ = ",
+        "Command::new",
+        "(\"curl\"); 1 },\n",
+        "        _ => 2,\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(find_network_api(&production_rust(clean_match_arm)), None);
+}
+
+#[test]
+fn offline_scan_ignores_cfg_test_marker_inside_raw_c_string() {
+    let source = concat!(
+        "pub fn before() {\n",
+        "    let _ = cr#\"prefix \" #[cfg(test)]\"#;\n",
+        "}\n",
+        "pub fn after() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+    );
+    assert_eq!(
+        find_network_api(&production_rust(source)),
+        Some("Command::new")
+    );
+}
+
+#[test]
+fn offline_scan_skips_cfg_test_statement_with_intermediate_block() {
+    let source = concat!(
+        "pub fn f() {\n",
+        "    #[cfg(test)]\n",
+        "    let _ = { 1 } + { let _ = ",
+        "Command::new",
+        "(\"curl\"); 2 };\n",
+        "}\n",
+        "pub fn clean() -> usize { 1 }\n",
+    );
+    assert_eq!(find_network_api(&production_rust(source)), None);
+
+    let with_later_call = concat!(
+        "pub fn f() {\n",
+        "    #[cfg(test)]\n",
+        "    pub(crate) const X: usize = { 1 } + { 2 };\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+    );
+    assert_eq!(
+        find_network_api(&production_rust(with_later_call)),
+        Some("Command::new")
+    );
+}
+
+#[test]
+fn offline_scan_handles_cfg_test_whitespace_and_all_variants() {
+    let source = concat!(
+        "pub fn before() {}\n",
+        "#[cfg( test )]\n",
+        "fn test_helper() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+        "#[cfg(all(test))]\n",
+        "fn test_helper_all() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+        "pub fn after() -> usize { 1 }\n",
+    );
+    assert_eq!(find_network_api(&production_rust(source)), None);
+
+    let not_test = concat!(
+        "#[cfg(not(test))]\n",
+        "pub fn prod() {\n",
+        "    let _ = ",
+        "Command::new",
+        "(\"curl\");\n",
+        "}\n",
+    );
+    assert_eq!(
+        find_network_api(&production_rust(not_test)),
+        Some("Command::new")
+    );
 }
 
 #[test]
@@ -824,7 +1313,7 @@ fn offline_production_modules_cover_all_non_live_src_files() {
                 | "compare.rs"
                 | "conditions.rs"
         ) {
-            let prod = production_rust_before_tests(source);
+            let prod = production_rust(source);
             assert!(
                 !prod.contains("crate::live") && !prod.contains("fetch_text"),
                 "preflight path module {module} must not call live fetch"

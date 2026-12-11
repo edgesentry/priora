@@ -578,22 +578,473 @@ fn every_recorded_bundle_publishes_and_remains_loadable_without_modification() {
     assert_eq!(tree(&bundles), before);
 }
 
+fn skip_line_comment(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() && bytes[i] != b'\n' {
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], mut i: usize) -> usize {
+    i += 2;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            depth += 1;
+            i += 2;
+        } else if i + 1 < bytes.len() && bytes[i] == b'*' && bytes[i + 1] == b'/' {
+            depth -= 1;
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_quoted_string(bytes: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = (i + 2).min(bytes.len());
+        } else if bytes[i] == b'"' {
+            return i + 1;
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_raw_string(bytes: &[u8], i: usize) -> Option<usize> {
+    let prev_is_ident = i > 0 && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+    let r_pos = if bytes[i] == b'r' && !prev_is_ident {
+        i
+    } else if matches!(bytes[i], b'b' | b'c')
+        && !prev_is_ident
+        && i + 1 < bytes.len()
+        && bytes[i + 1] == b'r'
+    {
+        i + 1
+    } else {
+        return None;
+    };
+    let mut j = r_pos + 1;
+    let mut hashes = 0usize;
+    while j < bytes.len() && bytes[j] == b'#' {
+        hashes += 1;
+        j += 1;
+    }
+    if j >= bytes.len() || bytes[j] != b'"' {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            let mut k = j + 1;
+            let mut matched = 0usize;
+            while matched < hashes && k < bytes.len() && bytes[k] == b'#' {
+                matched += 1;
+                k += 1;
+            }
+            if matched == hashes {
+                return Some(k);
+            }
+        }
+        j += 1;
+    }
+    Some(bytes.len())
+}
+
+fn skip_char_or_lifetime(source: &str, bytes: &[u8], i: usize) -> usize {
+    if i + 1 >= bytes.len() {
+        return i + 1;
+    }
+    if bytes[i + 1] == b'\\' {
+        let mut j = i + 2;
+        while j < bytes.len() && bytes[j] != b'\n' {
+            if bytes[j] == b'\\' {
+                j = (j + 2).min(bytes.len());
+            } else if bytes[j] == b'\'' {
+                return j + 1;
+            } else {
+                j += 1;
+            }
+        }
+        return i + 1;
+    }
+    if let Some(ch) = source[i + 1..].chars().next() {
+        let after = i + 1 + ch.len_utf8();
+        if after < bytes.len() && bytes[after] == b'\'' {
+            return after + 1;
+        }
+    }
+    i + 1
+}
+
+fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i = skip_line_comment(bytes, i);
+        } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i = skip_block_comment(bytes, i);
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+fn skip_non_code_token(source: &str, bytes: &[u8], i: usize) -> Option<usize> {
+    if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+        Some(skip_line_comment(bytes, i))
+    } else if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+        Some(skip_block_comment(bytes, i))
+    } else if let Some(end) = skip_raw_string(bytes, i) {
+        Some(end)
+    } else if bytes[i] == b'"' {
+        Some(skip_quoted_string(bytes, i))
+    } else if bytes[i] == b'\'' {
+        Some(skip_char_or_lifetime(source, bytes, i))
+    } else {
+        None
+    }
+}
+
+fn read_ident(bytes: &[u8], i: usize) -> Option<(&[u8], usize)> {
+    if i >= bytes.len() || !(bytes[i].is_ascii_alphabetic() || bytes[i] == b'_') {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+        j += 1;
+    }
+    Some((&bytes[i..j], j))
+}
+
+fn item_requires_semicolon(bytes: &[u8], mut i: usize) -> bool {
+    i = skip_ws_and_comments(bytes, i);
+    if let Some((ident, next)) = read_ident(bytes, i) {
+        if ident == b"pub" {
+            i = skip_ws_and_comments(bytes, next);
+            if i < bytes.len() && bytes[i] == b'(' {
+                let mut depth = 1usize;
+                i += 1;
+                while i < bytes.len() && depth > 0 {
+                    match bytes[i] {
+                        b'(' => depth += 1,
+                        b')' => depth -= 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i = skip_ws_and_comments(bytes, i);
+            }
+        }
+    }
+    let Some((ident, next)) = read_ident(bytes, i) else {
+        return false;
+    };
+    if matches!(ident, b"let" | b"static" | b"type" | b"use") {
+        return true;
+    }
+    if ident == b"const" {
+        let after = skip_ws_and_comments(bytes, next);
+        if let Some((second, _)) = read_ident(bytes, after) {
+            return !matches!(second, b"fn" | b"unsafe" | b"extern");
+        }
+        return true;
+    }
+    false
+}
+
+fn match_cfg_test_attr(source: &str, bytes: &[u8], i: usize) -> Option<usize> {
+    if i + 1 >= bytes.len() || bytes[i] != b'#' || bytes[i + 1] != b'[' {
+        return None;
+    }
+    let mut j = i + 2;
+    let mut bracket_depth = 1usize;
+    let mut compact = String::new();
+    while j < bytes.len() && bracket_depth > 0 {
+        if let Some(next) = skip_non_code_token(source, bytes, j) {
+            compact.push_str(&source[j..next]);
+            j = next;
+        } else if bytes[j] == b'[' {
+            bracket_depth += 1;
+            compact.push('[');
+            j += 1;
+        } else if bytes[j] == b']' {
+            bracket_depth -= 1;
+            if bracket_depth > 0 {
+                compact.push(']');
+            }
+            j += 1;
+        } else {
+            let ch = source[j..].chars().next()?;
+            if !ch.is_ascii_whitespace() {
+                compact.push(ch);
+            }
+            j += ch.len_utf8();
+        }
+    }
+    if bracket_depth == 0 && (compact == "cfg(test)" || compact == "cfg(all(test))") {
+        Some(j)
+    } else {
+        None
+    }
+}
+
+fn skip_cfg_test_item(source: &str, bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        i = skip_ws_and_comments(bytes, i);
+        if i + 1 < bytes.len() && bytes[i] == b'#' && bytes[i + 1] == b'[' {
+            i += 2;
+            let mut bracket_depth = 1usize;
+            while i < bytes.len() && bracket_depth > 0 {
+                if let Some(next) = skip_non_code_token(source, bytes, i) {
+                    i = next;
+                } else if bytes[i] == b'[' {
+                    bracket_depth += 1;
+                    i += 1;
+                } else if bytes[i] == b']' {
+                    bracket_depth -= 1;
+                    i += 1;
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+
+    let needs_semicolon = item_requires_semicolon(bytes, i);
+    let mut brace_depth = 0usize;
+    let mut delim_depth = 0usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(source, bytes, i) {
+            i = next;
+            continue;
+        }
+        match bytes[i] {
+            b'(' | b'[' => {
+                delim_depth += 1;
+                i += 1;
+            }
+            b')' | b']' => {
+                if brace_depth == 0 && delim_depth == 0 {
+                    break;
+                }
+                delim_depth -= 1;
+                i += 1;
+            }
+            b'{' => {
+                brace_depth += 1;
+                i += 1;
+            }
+            b'}' => {
+                if brace_depth == 0 && delim_depth == 0 {
+                    break;
+                }
+                brace_depth -= 1;
+                i += 1;
+                if brace_depth == 0 && delim_depth == 0 && !needs_semicolon {
+                    let next = skip_ws_and_comments(bytes, i);
+                    if next >= bytes.len() || !matches!(bytes[next], b',' | b';') {
+                        break;
+                    }
+                }
+            }
+            b';' | b',' if brace_depth == 0 && delim_depth == 0 => {
+                i += 1;
+                break;
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+fn production_rust(source: &str) -> String {
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if let Some(next) = skip_non_code_token(source, bytes, i) {
+            out.push_str(&source[i..next]);
+            i = next;
+            continue;
+        }
+        if let Some(next) = match_cfg_test_attr(source, bytes, i) {
+            i = skip_cfg_test_item(source, bytes, next);
+            out.push('\n');
+            continue;
+        }
+        let ch = source[i..].chars().next().expect("valid UTF-8");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn find_forbidden_publish_token(source: &str) -> Option<&'static str> {
+    let production = production_rust(source)
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<String>();
+    ["std::net", "TcpStream", "Command::new", "http", "curl"]
+        .into_iter()
+        .find(|forbidden| production.contains(forbidden))
+}
+
 #[test]
 fn publish_implementation_has_no_network_or_subprocess_escape() {
     for name in ["publish_layout.rs", "sha256.rs"] {
         let source = fs::read_to_string(root().join("src").join(name)).expect("module source");
-        let production = source.split("#[cfg(test)]").next().expect("production");
-        let production = production
-            .lines()
-            .filter(|line| !line.trim_start().starts_with("//"))
-            .collect::<String>();
-        for forbidden in ["std::net", "TcpStream", "Command::new", "http", "curl"] {
-            assert!(
-                !production.contains(forbidden),
-                "{name} contains forbidden token {forbidden:?}"
-            );
+        if let Some(forbidden) = find_forbidden_publish_token(&source) {
+            panic!("{name} contains forbidden token {forbidden:?}");
         }
     }
+}
+
+#[test]
+fn publish_offline_scan_catches_forbidden_call_after_cfg_test_helper() {
+    let source = concat!(
+        "pub fn before() {}\n",
+        "#[cfg(test)]\n",
+        "fn test_helper() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+        "pub fn after() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+    );
+    assert_eq!(find_forbidden_publish_token(source), Some("Command::new"));
+    let clean_after_helper = concat!(
+        "pub fn before() {}\n",
+        "#[cfg(test)]\n",
+        "fn test_helper() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+        "pub fn after() -> usize { 1 }\n",
+    );
+    assert_eq!(find_forbidden_publish_token(clean_after_helper), None);
+}
+
+#[test]
+fn publish_offline_scan_handles_comma_terminated_cfg_test_items() {
+    let struct_field = concat!(
+        "struct S {\n",
+        "    #[cfg(test)]\n",
+        "    test_only: u32,\n",
+        "    prod: u32,\n",
+        "}\n",
+        "pub fn after() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+    );
+    assert_eq!(
+        find_forbidden_publish_token(struct_field),
+        Some("Command::new")
+    );
+
+    let enum_variant = concat!(
+        "enum E {\n",
+        "    #[cfg(test)]\n",
+        "    TestStruct { x: u32 },\n",
+        "    Prod,\n",
+        "}\n",
+        "pub fn after() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+    );
+    assert_eq!(
+        find_forbidden_publish_token(enum_variant),
+        Some("Command::new")
+    );
+
+    let match_arm = concat!(
+        "pub fn f(x: u8) {\n",
+        "    match x {\n",
+        "        #[cfg(test)]\n",
+        "        0 => 1,\n",
+        "        _ => { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(
+        find_forbidden_publish_token(match_arm),
+        Some("Command::new")
+    );
+
+    let clean_match_arm = concat!(
+        "pub fn f(x: u8) -> u8 {\n",
+        "    match x {\n",
+        "        #[cfg(test)]\n",
+        "        0 => { let _ = ",
+        "Command::new",
+        "(\"curl\"); 1 },\n",
+        "        _ => 2,\n",
+        "    }\n",
+        "}\n",
+    );
+    assert_eq!(find_forbidden_publish_token(clean_match_arm), None);
+}
+
+#[test]
+fn publish_offline_scan_ignores_cfg_test_marker_inside_raw_c_string() {
+    let source = concat!(
+        "pub fn before() {\n",
+        "    let _ = cr#\"prefix \" #[cfg(test)]\"#;\n",
+        "}\n",
+        "pub fn after() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+    );
+    assert_eq!(find_forbidden_publish_token(source), Some("Command::new"));
+}
+
+#[test]
+fn publish_offline_scan_skips_cfg_test_statement_with_intermediate_block() {
+    let source = concat!(
+        "pub fn f() {\n",
+        "    #[cfg(test)]\n",
+        "    let _ = { 1 } + { let _ = ",
+        "Command::new",
+        "(\"curl\"); 2 };\n",
+        "}\n",
+        "pub fn clean() -> usize { 1 }\n",
+    );
+    assert_eq!(find_forbidden_publish_token(source), None);
+}
+
+#[test]
+fn publish_offline_scan_handles_cfg_test_whitespace_and_all_variants() {
+    let source = concat!(
+        "pub fn before() {}\n",
+        "#[cfg( test )]\n",
+        "fn test_helper() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+        "#[cfg(all(test))]\n",
+        "fn test_helper_all() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+        "pub fn after() -> usize { 1 }\n",
+    );
+    assert_eq!(find_forbidden_publish_token(source), None);
+
+    let not_test = concat!(
+        "#[cfg(not(test))]\n",
+        "pub fn prod() { let _ = ",
+        "Command::new",
+        "(\"curl\"); }\n",
+    );
+    assert_eq!(find_forbidden_publish_token(not_test), Some("Command::new"));
 }
 
 #[test]
