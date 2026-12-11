@@ -771,7 +771,7 @@ fn skip_cfg_test_item(source: &str, bytes: &[u8], mut i: usize) -> usize {
 }
 
 fn production_rust(source: &str) -> String {
-    let marker = concat!("#[cfg(test)]");
+    let marker = "#[cfg(test)]";
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
     let mut i = 0usize;
