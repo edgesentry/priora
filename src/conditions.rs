@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ask_search::column;
 use crate::bundle::LOCAL_OVERLAY_PREFIX;
@@ -290,42 +290,109 @@ pub(crate) fn read_conditions(doc: &Json, path: &str) -> Result<Option<Condition
     Ok(Some(conditions))
 }
 
-// One name comparison outcome: matched exactly, matched through the alias
-// map, or unmatched.
-enum NameMatch<'a> {
-    Exact,
-    Alias(&'a str),
-    None,
-}
-
-// The first published name equal to the target that no local name claimed
-// yet, so two local names can never stand for one published name.
-fn claim_index(target: &str, published: &[String], claimed: &[bool]) -> Option<usize> {
-    published
-        .iter()
-        .zip(claimed.iter())
-        .position(|(name, &is_claimed)| name == target && !is_claimed)
-}
-
-// One local name claims one published name: the exact spelling first, then
-// the alias map, never a name another local name already claimed.
-fn match_name<'a>(
-    local: &str,
-    published: &'a [String],
-    aliases: &'a BTreeMap<String, String>,
-    claimed: &mut [bool],
-) -> NameMatch<'a> {
-    if let Some(index) = claim_index(local, published, claimed) {
-        claimed[index] = true;
-        return NameMatch::Exact;
+fn list_edge_cost(
+    local_name: &str,
+    published_name: &str,
+    aliases: &BTreeMap<String, String>,
+) -> Option<i64> {
+    if published_name == local_name {
+        Some(0)
+    } else if aliases.get(local_name).map(String::as_str) == Some(published_name) {
+        Some(1)
+    } else {
+        None
     }
-    if let Some(mapped) = aliases.get(local) {
-        if let Some(index) = claim_index(mapped, published, claimed) {
-            claimed[index] = true;
-            return NameMatch::Alias(mapped);
+}
+
+// Order-independent maximum-cardinality matching between local names (in sorted
+// order) and published names, preferring exact matches over alias matches.
+fn match_list_names(
+    sorted_local: &[&str],
+    published: &[String],
+    aliases: &BTreeMap<String, String>,
+) -> (Vec<Option<usize>>, Vec<bool>) {
+    let n = sorted_local.len();
+    let m = published.len();
+    let mut match_l: Vec<Option<usize>> = vec![None; n];
+    let mut match_r: Vec<Option<usize>> = vec![None; m];
+    if n == 0 || m == 0 {
+        return (match_l, vec![false; m]);
+    }
+    loop {
+        let mut dist_l = vec![i64::MAX; n];
+        let mut dist_r = vec![i64::MAX; m];
+        let mut prev_r_from_l: Vec<Option<usize>> = vec![None; m];
+        let mut prev_l_from_r: Vec<Option<usize>> = vec![None; n];
+        for (u, matched) in match_l.iter().enumerate() {
+            if matched.is_none() {
+                dist_l[u] = 0;
+            }
+        }
+        for _ in 0..(n + m) {
+            let mut updated = false;
+            for (u, &lname) in sorted_local.iter().enumerate() {
+                if dist_l[u] == i64::MAX {
+                    continue;
+                }
+                for (v, pname) in published.iter().enumerate() {
+                    if match_l[u] == Some(v) {
+                        continue;
+                    }
+                    let Some(cost) = list_edge_cost(lname, pname, aliases) else {
+                        continue;
+                    };
+                    let cand = dist_l[u] + cost;
+                    if cand < dist_r[v] {
+                        dist_r[v] = cand;
+                        prev_r_from_l[v] = Some(u);
+                        updated = true;
+                    }
+                }
+            }
+            for (v, matched) in match_r.iter().enumerate() {
+                if dist_r[v] == i64::MAX {
+                    continue;
+                }
+                let Some(u) = *matched else {
+                    continue;
+                };
+                let rev_cost = if published[v] == sorted_local[u] {
+                    0
+                } else {
+                    -1
+                };
+                let cand = dist_r[v] + rev_cost;
+                if cand < dist_l[u] {
+                    dist_l[u] = cand;
+                    prev_l_from_r[u] = Some(v);
+                    updated = true;
+                }
+            }
+            if !updated {
+                break;
+            }
+        }
+        let best_v = match_r
+            .iter()
+            .enumerate()
+            .filter(|(v, matched)| matched.is_none() && dist_r[*v] < i64::MAX)
+            .min_by_key(|(v, _)| (dist_r[*v], *v))
+            .map(|(v, _)| v);
+        let Some(mut v) = best_v else {
+            break;
+        };
+        while let Some(u) = prev_r_from_l[v] {
+            let next_v = prev_l_from_r[u];
+            match_l[u] = Some(v);
+            match_r[v] = Some(u);
+            match next_v {
+                Some(pv) => v = pv,
+                None => break,
+            }
         }
     }
-    NameMatch::None
+    let claimed = match_r.iter().map(Option::is_some).collect();
+    (match_l, claimed)
 }
 
 fn is_ingested_dataset(row: &TableRow) -> bool {
@@ -366,7 +433,12 @@ fn render_row(out: &mut String, premise: &str, row: &Row, overlay_id: &str) {
     ));
 }
 
-fn fps_row(row: &TableRow, local: &str, dataset_id: &str, overlay_id: &str) -> String {
+fn fps_row(
+    row: &TableRow,
+    local: &str,
+    dataset_id: &str,
+    overlay_id: &str,
+) -> (&'static str, String) {
     let typed = column(row, "fps_typed");
     let published = typed.and_then(typed_number);
     let local_typed = typed_number(local);
@@ -409,7 +481,7 @@ fn fps_row(row: &TableRow, local: &str, dataset_id: &str, overlay_id: &str) -> S
         },
         overlay_id,
     );
-    out
+    (status, out)
 }
 
 // The stored list value read back into names: the ingested property is a
@@ -432,7 +504,7 @@ fn names_row(
     conditions: &Conditions,
     dataset_id: &str,
     overlay_id: &str,
-) -> String {
+) -> (&'static str, String) {
     let stored = column(row, premise);
     let mut notes = Vec::new();
     let (status, published, reason) = match stored {
@@ -459,17 +531,31 @@ fn names_row(
                 // local list, two local names standing for one published
                 // name, or an empty local list against a non-empty published
                 // list is not a match.
-                let mut claimed = vec![false; published.len()];
-                let mut unmatched: Vec<&String> = Vec::new();
-                for name in local {
-                    match match_name(name, &published, &conditions.aliases, &mut claimed) {
-                        NameMatch::Exact => {}
-                        NameMatch::Alias(mapped) => {
-                            notes.push(format!("      alias: {name} -> {mapped}\n"));
+                let mut indexed: Vec<(usize, &str)> = local
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| (index, name.as_str()))
+                    .collect();
+                indexed.sort_by(|left, right| left.1.cmp(right.1).then(left.0.cmp(&right.0)));
+                let sorted_local: Vec<&str> = indexed.iter().map(|(_, name)| *name).collect();
+                let (match_l, claimed) =
+                    match_list_names(&sorted_local, &published, &conditions.aliases);
+                let mut matched_by_orig = vec![false; local.len()];
+                for (u, &(orig_idx, _)) in indexed.iter().enumerate() {
+                    if let Some(v) = match_l[u] {
+                        matched_by_orig[orig_idx] = true;
+                        let lname = sorted_local[u];
+                        if published[v] != lname {
+                            notes.push(format!("      alias: {lname} -> {}\n", published[v]));
                         }
-                        NameMatch::None => unmatched.push(name),
                     }
                 }
+                let unmatched: Vec<&String> = local
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, _)| !matched_by_orig[*idx])
+                    .map(|(_, name)| name)
+                    .collect();
                 let uncovered: Vec<&String> = published
                     .iter()
                     .zip(claimed.iter())
@@ -549,13 +635,18 @@ fn names_row(
         },
         overlay_id,
     );
-    out
+    (status, out)
 }
 
 // The user-stated premises no recorded info.json asserts: one row per
 // ingested dataset, carrying the info.json URL the premise was checked
 // against, unconfirmed with a reason, never matched.
-fn unasserted_row(name: &str, local: &str, row: &TableRow, overlay_id: &str) -> String {
+fn unasserted_row(
+    name: &str,
+    local: &str,
+    row: &TableRow,
+    overlay_id: &str,
+) -> (&'static str, String) {
     let mut out = String::new();
     render_row(
         &mut out,
@@ -570,7 +661,12 @@ fn unasserted_row(name: &str, local: &str, row: &TableRow, overlay_id: &str) -> 
         },
         overlay_id,
     );
-    out
+    ("unconfirmed", out)
+}
+
+pub(crate) struct DatasetScope<'a> {
+    pub(crate) robot_id: &'a str,
+    pub(crate) linked_dataset_ids: &'a BTreeSet<String>,
 }
 
 // The whole conditions section, printed after the existing preflight
@@ -582,6 +678,7 @@ pub(crate) fn render_section(
     nodes: &[TableRow],
     conditions: &Conditions,
     overlay_id: &str,
+    scope: Option<DatasetScope<'_>>,
 ) -> String {
     let mut out = format!(
         "Local scene conditions versus recorded datasets (overlay {LOCAL_OVERLAY_PREFIX}{overlay_id}):\n"
@@ -597,27 +694,54 @@ pub(crate) fn render_section(
         );
         return out;
     }
+    if let Some(scope) = &scope {
+        out.push_str(&format!(
+            "  scope: checks every dataset in this bundle with recorded info.json conditions properties (not only assets linked to {})\n",
+            scope.robot_id
+        ));
+    }
     for row in datasets {
         let dataset_id = column(row, "id").unwrap_or("<unknown>").to_owned();
-        out.push_str(&format!("  {dataset_id}\n"));
+        let mut matched = 0usize;
+        let mut mismatched = 0usize;
+        let mut unconfirmed = 0usize;
+        let mut rows_out = String::new();
+        let mut record = |status: &str, rendered: &str| {
+            match status {
+                "matched" => matched += 1,
+                "mismatched" => mismatched += 1,
+                _ => unconfirmed += 1,
+            }
+            rows_out.push_str(rendered);
+        };
         if let Some(fps) = &conditions.fps {
-            out.push_str(&fps_row(row, fps, &dataset_id, overlay_id));
+            let (status, rendered) = fps_row(row, fps, &dataset_id, overlay_id);
+            record(status, &rendered);
         }
         for premise in PREMISES {
             if let Some(local) = conditions.names(premise) {
-                out.push_str(&names_row(
-                    premise,
-                    row,
-                    local,
-                    conditions,
-                    &dataset_id,
-                    overlay_id,
-                ));
+                let (status, rendered) =
+                    names_row(premise, row, local, conditions, &dataset_id, overlay_id);
+                record(status, &rendered);
             }
         }
         for (name, local) in &conditions.unasserted {
-            out.push_str(&unasserted_row(name, local, row, overlay_id));
+            let (status, rendered) = unasserted_row(name, local, row, overlay_id);
+            record(status, &rendered);
         }
+        out.push_str(&format!("  {dataset_id}\n"));
+        if let Some(scope) = &scope {
+            if !scope.linked_dataset_ids.contains(&dataset_id) {
+                out.push_str(&format!(
+                    "    scope: not linked to {} in this bundle\n",
+                    scope.robot_id
+                ));
+            }
+        }
+        out.push_str(&format!(
+            "    summary: matched={matched} mismatched={mismatched} unconfirmed={unconfirmed}\n"
+        ));
+        out.push_str(&rows_out);
     }
     out
 }

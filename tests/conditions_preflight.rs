@@ -349,3 +349,75 @@ fn compare_between_the_search_and_conditions_bundles_matches_the_committed_golde
         forward
     );
 }
+
+#[test]
+fn preflight_conditions_prints_summary_and_scope_deterministically() {
+    let bundle = fixture(CONDITIONS_BUNDLE);
+    let overlay = fixture(CONDITIONS_OVERLAY);
+    let first = preflight(&bundle, &overlay);
+    let second = preflight(&bundle, &overlay);
+    assert_eq!(first, second, "repeat runs must be byte-identical");
+
+    assert!(
+        first.contains(
+            "  scope: checks every dataset in this bundle with recorded info.json conditions properties (not only assets linked to SO-101)\n"
+        ),
+        "{first}"
+    );
+    assert!(
+        first.contains(
+            "  1006labs/so101-table-clean-mujoco\n    summary: matched=3 mismatched=0 unconfirmed=2\n"
+        ),
+        "{first}"
+    );
+    assert!(
+        first.contains(
+            "  arash2060/so101-generalist-pretrain-v1\n    summary: matched=2 mismatched=1 unconfirmed=2\n"
+        ),
+        "{first}"
+    );
+    assert!(
+        first.contains(
+            "  lerobot/svla_so101_pickplace\n    scope: not linked to SO-101 in this bundle\n    summary: matched=2 mismatched=1 unconfirmed=2\n"
+        ),
+        "{first}"
+    );
+    assert!(
+        first.contains(
+            "  youliangtan/so101-table-cleanup\n    summary: matched=3 mismatched=0 unconfirmed=2\n"
+        ),
+        "{first}"
+    );
+    assert_eq!(
+        first
+            .matches("    scope: not linked to SO-101 in this bundle\n")
+            .count(),
+        1,
+        "only the unlinked dataset should carry the unlinked marker:\n{first}"
+    );
+}
+
+#[test]
+fn preflight_list_matching_with_reordered_names_produces_identical_verdicts() {
+    let temp = TempDir::new("reordered-cameras");
+    let overlay = mutated_overlay(
+        &temp,
+        "reordered",
+        &[(
+            "\"camera_keys\": [\"front\", \"wrist\"]",
+            "\"camera_keys\": [\"wrist\", \"front\"]",
+        )],
+    );
+    let out = preflight(&fixture(CONDITIONS_BUNDLE), &overlay);
+    assert_eq!(
+        out.matches("    camera_keys: matched\n").count(),
+        2,
+        "{out}"
+    );
+    assert_eq!(
+        out.matches("      alias: front -> observation.images.front\n      alias: wrist -> observation.images.wrist\n")
+            .count(),
+        2,
+        "alias notes must stay in deterministic order:\n{out}"
+    );
+}

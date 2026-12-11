@@ -9,7 +9,7 @@ use crate::bundle::load_bundle;
 use crate::compare::{
     preflight_link_row_entry, preflight_model_row_entry, readable_asset_id, section, Key,
 };
-use crate::conditions::{render_section, Conditions};
+use crate::conditions::{render_section, Conditions, DatasetScope};
 use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
@@ -581,10 +581,18 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
     // only when the overlay states conditions, always after the existing
     // output, so the committed pin-only goldens stay byte-identical.
     if let Some(conditions) = &overlay.conditions {
+        let linked_dataset_ids: BTreeSet<String> = public_links
+            .iter()
+            .map(|(_, id, _, _)| id.clone())
+            .collect();
         out.push_str(&render_section(
             bundle_nodes,
             conditions,
             &overlay.overlay_id,
+            Some(DatasetScope {
+                robot_id,
+                linked_dataset_ids: &linked_dataset_ids,
+            }),
         ));
     }
     Ok(out)

@@ -15,7 +15,9 @@ Public real-hardware validation links in the recorded bundle: none
 Unresolved public conflicts on affected assets: none
 Other unresolved public conflicts (not attached to an affected asset): none
 Local scene conditions versus recorded datasets (overlay local:so101-conditions-example):
+  scope: checks every dataset in this bundle with recorded info.json conditions properties (not only assets linked to SO-101)
   1006labs/so101-table-clean-mujoco
+    summary: matched=3 mismatched=0 unconfirmed=2
     fps: matched
       local: 30
       published: 30 (raw: 30)
@@ -51,6 +53,7 @@ Local scene conditions versus recorded datasets (overlay local:so101-conditions-
       asserting_source: https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco/blob/32491ac9aa4953fa031dce03bd3764ccad203518/meta/info.json
       overlay: local:so101-conditions-example
   arash2060/so101-generalist-pretrain-v1
+    summary: matched=2 mismatched=1 unconfirmed=2
     fps: matched
       local: 30
       published: 30 (raw: 30)
@@ -84,6 +87,8 @@ Local scene conditions versus recorded datasets (overlay local:so101-conditions-
       asserting_source: https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json
       overlay: local:so101-conditions-example
   lerobot/svla_so101_pickplace
+    scope: not linked to SO-101 in this bundle
+    summary: matched=2 mismatched=1 unconfirmed=2
     fps: matched
       local: 30
       published: 30 (raw: 30)
@@ -117,6 +122,7 @@ Local scene conditions versus recorded datasets (overlay local:so101-conditions-
       asserting_source: https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json
       overlay: local:so101-conditions-example
   youliangtan/so101-table-cleanup
+    summary: matched=3 mismatched=0 unconfirmed=2
     fps: matched
       local: 30
       published: 30 (raw: 30)
