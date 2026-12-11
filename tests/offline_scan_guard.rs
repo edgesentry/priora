@@ -17,31 +17,28 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Top-level items that follow the first test marker, other than the test module itself.
+/// Top-level items that follow a `#[cfg(test)] mod ...` test module.
 fn items_after_test_marker(source: &str) -> Vec<String> {
-    let Some(start) = source.find(MARKER) else {
-        return Vec::new();
-    };
-    // Only a marker that opens the test module is covered here; a marker on a single helper item
-    // earlier in a file is a separate matter.
-    if !source[start + MARKER.len()..]
-        .trim_start()
-        .starts_with("mod ")
-    {
-        return Vec::new();
+    let mut rest = source;
+    while let Some(start) = rest.find(MARKER) {
+        let after_marker = &rest[start + MARKER.len()..];
+        if after_marker.trim_start().starts_with("mod ") {
+            return rest[start..]
+                .lines()
+                .filter(|line| {
+                    let first = line.chars().next();
+                    first.is_some_and(|c| !c.is_whitespace())
+                        && !line.starts_with(MARKER)
+                        && !line.starts_with("mod ")
+                        && !line.starts_with('}')
+                        && !line.starts_with("//")
+                })
+                .map(str::to_owned)
+                .collect();
+        }
+        rest = after_marker;
     }
-    source[start..]
-        .lines()
-        .filter(|line| {
-            let first = line.chars().next();
-            first.is_some_and(|c| !c.is_whitespace())
-                && !line.starts_with(MARKER)
-                && !line.starts_with("mod ")
-                && !line.starts_with('}')
-                && !line.starts_with("//")
-        })
-        .map(str::to_owned)
-        .collect()
+    Vec::new()
 }
 
 #[test]
@@ -71,6 +68,12 @@ fn the_guard_flags_an_item_placed_after_the_test_module() {
     let source = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\npub mod late {\n}\n";
     assert_eq!(items_after_test_marker(source), ["pub mod late {"]);
     assert!(items_after_test_marker("fn a() {}\n#[cfg(test)]\nmod tests {\n}\n").is_empty());
+}
+
+#[test]
+fn the_guard_does_not_exempt_files_whose_first_marker_is_a_helper_item() {
+    let source = "fn a() {}\n#[cfg(test)]\nconst HELPER: usize = 1;\nfn b() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\npub mod late {\n}\n";
+    assert_eq!(items_after_test_marker(source), ["pub mod late {"]);
 }
 
 #[test]
