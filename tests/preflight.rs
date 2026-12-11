@@ -1418,30 +1418,16 @@ fn schema_output_describes_the_overlay_conditions() {
 
 #[test]
 fn compare_default_text_on_the_conditions_bundle_is_unchanged() {
-    // The default compare output keeps its shape on a bundle whose datasets
-    // carry ingested conditions properties, and no conditions text appears.
+    // The default compare output on a bundle whose datasets carry ingested
+    // conditions properties is byte-identical to one committed golden of the
+    // whole stdout, and no conditions text appears in it.
     let bundle = fixture(CONDITIONS_BUNDLE).display().to_string();
     let out = success(priora(&["compare", &bundle, &bundle]));
-    assert!(
-        out.starts_with("Compare so101-conditions -> so101-conditions for SO-101"),
-        "{out}"
-    );
-    assert!(out.contains("Added linked assets: none\n"), "{out}");
-    assert!(
-        out.contains("Revision-changed linked assets: none\n"),
-        "{out}"
-    );
-    assert!(out.contains("Removed linked assets: none\n"), "{out}");
-    assert!(out.contains("Added models: none\n"), "{out}");
-    assert!(out.contains("New unresolved conflicts: none\n"), "{out}");
-    assert!(
-        out.contains("Persistent unresolved conflicts: none\n"),
-        "{out}"
-    );
-    assert!(
-        out.contains("No longer recorded conflicts: none\n"),
-        "{out}"
-    );
+    let golden = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/bundles/compare-conditions-self-expected.txt"
+    ));
+    assert_eq!(out, golden);
     assert!(!out.contains(CONDITIONS_SECTION_HEADING), "{out}");
     assert!(!out.contains("fps_typed"), "{out}");
 }
