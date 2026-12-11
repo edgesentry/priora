@@ -603,7 +603,7 @@ dependencies = [
  "ontographia-core",
  "parquet",
  "relate",
- "saphyr",
+ "saphyr 0.4.1",
  "serde_json",
 ]
 
@@ -869,7 +869,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c64f2afb40f39893fabf3a46dfa0e1d27867bcad88a3ee3bcf1487a9200036d6"
 dependencies = [
  "relate-core",
- "saphyr-parser",
+ "saphyr-parser 0.2.2",
  "serde_json",
  "unicode-normalization",
 ]
@@ -902,8 +902,8 @@ dependencies = [
  "relate-core",
  "relate-names",
  "relate-parser",
- "saphyr",
- "saphyr-parser",
+ "saphyr 0.2.2",
+ "saphyr-parser 0.2.2",
  "serde",
  "serde_json",
  "thiserror",
@@ -1040,7 +1040,19 @@ checksum = "0662b098655e5e779a80041b640702e341cf3ede4560ecc103cf0ef098c8e33e"
 dependencies = [
  "hashlink",
  "ordered-float",
- "saphyr-parser",
+ "saphyr-parser 0.2.2",
+ "thiserror",
+]
+
+[[package]]
+name = "saphyr"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0f11167c67bce89a26f450f8621bcc6faff72d463a717db7c4f30d9c94a23b55"
+dependencies = [
+ "hashlink",
+ "ordered-float",
+ "saphyr-parser 0.4.1",
  "thiserror",
 ]
 
@@ -1049,6 +1061,16 @@ name = "saphyr-parser"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6c6220586c3dacac54bfddec87af86ddb31862d29666e7e35cf4baf70a25d387"
+dependencies = [
+ "arraydeque",
+ "thiserror",
+]
+
+[[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
 dependencies = [
  "arraydeque",
  "thiserror",
