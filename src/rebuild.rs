@@ -140,7 +140,12 @@ fn read_pin(pins_dir: &str, relative: &str) -> Result<String, String> {
 // so101_follower asserts a `uses` edge to the Robot, a robot_type of
 // so100_follower asserts nothing, and a so100_follower on a dataset whose
 // own name says so101 — in either spelling — is the recorded
-// disagreement, not an assertion.
+// disagreement, not an assertion. A manifest entry without a `card` reads
+// no license: the recorded properties stay what the pinned files alone
+// assert. The scene conditions the info.json states (fps with its raw
+// number text and typed numeric column, camera keys, action and state
+// names and shapes) are ingested onto the node, asserted by the
+// info.json the manifest records as that dataset's info_json_url.
 fn rebuild_dataset(
     pins_dir: &str,
     entry: &Json,
@@ -154,7 +159,6 @@ fn rebuild_dataset(
     let source_url = text(entry, "source_url", name)?;
     let retrieved_at = text(entry, "retrieved_at", name)?;
     let info_json_url = text(entry, "info_json_url", name)?;
-    let card = read_pin(pins_dir, text(entry, "card", name)?)?;
     let info_path = text(entry, "info_json", name)?;
     let info_raw = read_pin(pins_dir, info_path)?;
     let info = Parser::new(&info_raw).parse().map_err(|error| {
@@ -168,10 +172,24 @@ fn rebuild_dataset(
         ("source_url", string_value(source_url)),
         ("retrieved_at", string_value(retrieved_at)),
     ];
-    push_license_fields(&mut fields, card_license(&card));
+    // The card is optional: a recorded pin with no README card asserts no
+    // license, and none is invented for it.
+    match entry.get("card") {
+        None => {}
+        Some(Json::Str(card_path)) => {
+            let card = read_pin(pins_dir, card_path)?;
+            push_license_fields(&mut fields, card_license(&card));
+        }
+        Some(_) => {
+            return Err(format!("error: {name} has a 'card' that is not a string"));
+        }
+    }
     fields.push(("info_json_url", string_value(info_json_url)));
     if let Some(version) = info.get("codebase_version").and_then(Json::as_str) {
         fields.push(("codebase_version", string_value(version)));
+    }
+    for (property, value) in crate::conditions::ingest_fields(&info) {
+        fields.push((property, string_value(&value)));
     }
 
     if let Some(robot_type) = info.get("robot_type").and_then(Json::as_str) {

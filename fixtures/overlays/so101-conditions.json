@@ -1,0 +1,35 @@
+{
+  "format": "priora-local-overlay",
+  "format_version": "1",
+  "overlay_id": "so101-conditions-example",
+  "pin": {
+    "asset": "youliangtan/so101-table-cleanup",
+    "commit": "f9b5e3f004d4dceee8bc8efbaf55cd013e46b707",
+    "source_url": "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json"
+  },
+  "conditions": {
+    "fps": 30,
+    "camera_keys": ["front", "wrist"],
+    "action_names": [
+      "shoulder_pan.pos",
+      "shoulder_lift.pos",
+      "elbow_flex.pos",
+      "wrist_flex.pos",
+      "wrist_roll.pos",
+      "gripper.pos"
+    ],
+    "state_names": [
+      "shoulder_pan_pos",
+      "shoulder_lift_pos",
+      "elbow_flex_pos",
+      "wrist_flex_pos",
+      "wrist_roll_pos",
+      "gripper_pos"
+    ],
+    "aliases": {
+      "front": "observation.images.front",
+      "wrist": "observation.images.wrist"
+    },
+    "units": "meters"
+  }
+}

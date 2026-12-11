@@ -38,12 +38,60 @@ Usage: priora schema
 No arguments. Prints one JSON object with `labels` (node kinds and properties), \
 `relationship_types` (edge kinds, endpoints, and edge properties such as asserting_source), \
 `claim_evidence_kinds`, `conflict_resolution_rules`, `query_row_reserved_keys`, \
-`diff_summary` (the shared compare/preflight JSON fields), and `property_notes` (`license` is \
+`diff_summary` (the shared compare/preflight JSON fields), `overlay_conditions` (the optional \
+conditions object of a priora-local-overlay: premises, alias and candidate rules, and the \
+unasserted premises that are always unconfirmed), and `property_notes` (`license` is \
 normalised to SPDX; raw upstream values stay in `license_raw`).
 
 Use this before writing Intent JSON for `priora query`. \
 Filter operators for Intent filters: eq, neq, lt, lte, gt, gte, in, contains (string comparisons are case-sensitive; contains is a substring match). \
 Traverse directions: out (from_class to to_class), in (to_class to from_class), both.
+";
+
+pub(crate) const PREFLIGHT_HELP: &str = "\
+priora preflight — join a bundle with a local overlay and print the join report
+
+Usage: priora preflight <BUNDLE_DIR> <OVERLAY.json>
+
+Reads BUNDLE_DIR's three Parquet tables and the overlay JSON in-process, with no network \
+and nothing written. The overlay format is priora-local-overlay format_version 1, whose \
+required pin names an asset, a 40-hex commit, and an https source_url. Pin-only overlays keep \
+the exact behaviour and bytes they have today.
+
+The overlay may also state an optional conditions object of local scene premises:
+  fps             a JSON number.
+  camera_keys     an array of strings.
+  action_names    an array of strings.
+  state_names     an array of strings.
+  aliases         an object mapping a local name to the published name it means.
+  units, camera_extrinsics, joint_ranges, frames
+                   premises a user may state (a string or a number each) that no recorded \
+info.json asserts; priora always reports them as unconfirmed with a reason.
+
+When conditions are present, preflight appends one deterministic section after the existing \
+report: per dataset in the bundle that carries ingested info.json properties (sorted by id), \
+per stated premise in the fixed order fps, camera_keys, action_names, state_names, then \
+units, camera_extrinsics, joint_ranges, frames, one row of matched, mismatched, or \
+unconfirmed. Each row carries the asserting source (the dataset's recorded info_json_url, \
+the public source the premise was checked against, with a reason whenever that source \
+asserts nothing for the premise) and the overlay id local:<overlay_id>.
+
+Matching rules, also described by `priora schema`:
+  - A name matches only on exact string equality, or exact equality after applying the \
+explicit alias map. Never substring, prefix, case-folding, or fuzzy matching.
+  - A list premise (camera_keys, action_names, state_names) is matched only when the \
+local names and the published names are the same set after that mapping: no extra \
+published name, no two local names matched to one published name, no partial local \
+list, and an empty local list matches only an empty published list.
+  - Near-miss rule: a published name equal to a local name after keeping only ASCII letters \
+and digits and lowercasing them (case and punctuation differences) is a near miss, printed as \
+a candidate line under an unconfirmed row, never matched.
+  - fps compares through the ingested typed numeric column (fps_typed), so 30 and 30.0 are \
+equal and a different number is mismatched; the raw source text stays in fps.
+  - A premise no recorded info.json asserts is unconfirmed with a reason, never matched.
+
+Invalid overlay JSON, an unknown overlay or conditions field, or a wrong-typed conditions \
+value is an error that exits 2 with nothing printed on stdout.
 ";
 
 pub(crate) const COMPARE_HELP: &str = "\
@@ -298,7 +346,11 @@ Commands:
                                         scheduled runs searches/so101-scheduled.json with PRIORA_GITHUB_TOKEN and a 264-request, 15-minute budget
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
-                                        affected public assets, models, evaluation links, and conflicts
+                                        affected public assets, models, evaluation links, and
+                                        conflicts; when the overlay states scene conditions
+                                        (fps, camera keys, action and state names), append a
+                                        per-dataset matched / mismatched / unconfirmed report
+                                        (run `priora preflight --help` for the overlay format)
   schema                                Print the committed ontology's node kinds, edge kinds, and
                                         properties as JSON (deterministic; matches schema.json)
   query <PARQUET_DIR> <INTENT.json>     Compile a caller-supplied Intent JSON against the committed
@@ -357,6 +409,7 @@ fn help_for(args: &[String]) -> String {
         match args.first().map(String::as_str) {
             Some("schema") => return SCHEMA_HELP.to_owned(),
             Some("compare") => return COMPARE_HELP.to_owned(),
+            Some("preflight") => return PREFLIGHT_HELP.to_owned(),
             Some("publish-layout") => return PUBLISH_LAYOUT_HELP.to_owned(),
             Some("publish-upload-plan") => return PUBLISH_UPLOAD_PLAN_HELP.to_owned(),
             Some("query") => return query_help_text(),

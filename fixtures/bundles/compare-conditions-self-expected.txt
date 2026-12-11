@@ -1,0 +1,10 @@
+Compare so101-conditions -> so101-conditions for SO-101 (Ontographia intents on Relate)
+Added linked assets: none
+Revision-changed linked assets: none
+Removed linked assets: none
+Added models: none
+Revision-changed models: none
+Removed models: none
+New unresolved conflicts: none
+Persistent unresolved conflicts: none
+No longer recorded conflicts: none

@@ -286,6 +286,7 @@ fn read_parquet_rows(path: &Path) -> Vec<TableRow> {
                     let value = match field {
                         Field::Str(text) => Some(text.clone()),
                         Field::Null => None,
+                        Field::Double(value) if name == "fps_typed" => Some(format!("{value}")),
                         other => panic!("unexpected field {other:?}"),
                     };
                     (name.clone(), value)
@@ -1100,4 +1101,358 @@ fn emit_refuses_local_overlay_rows() {
         !out.exists(),
         "emit must not write an output snapshot containing local overlay rows"
     );
+}
+
+// ---- Epic N #163: local scene conditions versus recorded public datasets ----
+
+const CONDITIONS_BUNDLE: &str = "bundles/so101-conditions";
+const CONDITIONS_OVERLAY: &str = "overlays/so101-conditions.json";
+const CONDITIONS_GOLDEN: &str = "overlays/preflight-conditions-expected.txt";
+const CONDITIONS_SECTION_HEADING: &str = "Local scene conditions versus recorded datasets";
+
+fn conditions_expected() -> String {
+    fs::read_to_string(fixture(CONDITIONS_GOLDEN)).expect("conditions golden")
+}
+
+fn conditions_preflight() -> String {
+    let bundle = fixture(CONDITIONS_BUNDLE);
+    let overlay = fixture(CONDITIONS_OVERLAY);
+    success(priora(&[
+        "preflight",
+        &bundle.display().to_string(),
+        &overlay.display().to_string(),
+    ]))
+}
+
+#[test]
+fn conditions_overlay_cli_matches_committed_golden_output() {
+    let expected = conditions_expected();
+    assert_eq!(conditions_preflight(), expected);
+    // A second run is byte-identical: no clock, no randomness, no writes.
+    assert_eq!(conditions_preflight(), expected);
+}
+
+#[test]
+fn the_conditions_golden_covers_matched_mismatched_alias_candidate_and_unconfirmed_rows() {
+    let out = conditions_preflight();
+    assert!(out.contains("    fps: matched\n"), "{out}");
+    assert!(
+        out.contains("    camera_keys: matched\n"),
+        "a matched camera_keys row must exist:\n{out}"
+    );
+    assert!(
+        out.contains("    camera_keys: mismatched\n"),
+        "a mismatched row must exist:\n{out}"
+    );
+    assert!(
+        out.contains("      alias: front -> observation.images.front\n"),
+        "an alias-matched row must exist:\n{out}"
+    );
+    assert!(
+        out.contains("      candidate: shoulder_pan_pos ~ shoulder_pan.pos\n"),
+        "a near-miss candidate line must exist:\n{out}"
+    );
+    assert!(
+        out.contains("    state_names: unconfirmed\n"),
+        "a candidate row is unconfirmed, never matched:\n{out}"
+    );
+    assert!(
+        out.contains(
+            "    units: unconfirmed\n      local: meters\n      reason: no recorded info.json asserts units\n"
+        ),
+        "an unasserted premise is unconfirmed with a reason:\n{out}"
+    );
+    // Every row carries the public source URL and the overlay id.
+    assert_eq!(
+        out.matches("      overlay: local:so101-conditions-example\n")
+            .count(),
+        20
+    );
+    assert_eq!(
+        out.matches("/meta/info.json\n      overlay: local:so101-conditions-example\n")
+            .count(),
+        20,
+        "every row carries the asserting info.json URL:\n{out}"
+    );
+}
+
+#[test]
+fn conditions_rows_cover_every_recorded_dataset_sorted_by_id_with_candidates() {
+    let out = conditions_preflight();
+    let (_, section) = out
+        .split_once(CONDITIONS_SECTION_HEADING)
+        .expect("conditions section");
+    let ids: Vec<usize> = [
+        "  1006labs/so101-table-clean-mujoco\n",
+        "  arash2060/so101-generalist-pretrain-v1\n",
+        "  lerobot/svla_so101_pickplace\n",
+        "  youliangtan/so101-table-cleanup\n",
+    ]
+    .iter()
+    .map(|id| {
+        section
+            .find(id)
+            .unwrap_or_else(|| panic!("missing {id} in {section}"))
+    })
+    .collect();
+    assert!(
+        ids.windows(2).all(|pair| pair[0] < pair[1]),
+        "datasets must be reported sorted by id:\n{section}"
+    );
+    // Near-miss candidates are listed per dataset, across all of them.
+    assert_eq!(out.matches("      candidate: ").count(), 24, "{out}");
+    // No row ever claims a robot-specific judgement: the ids come from the
+    // bundle rows alone.
+    assert!(!out.contains("SO-101\n    fps"), "{out}");
+}
+
+#[test]
+fn conditions_preflight_runs_offline_and_leaves_every_byte_unchanged() {
+    let temp = TempDir::new("conditions-offline");
+    let bundle = temp.copy_bundle("so101-conditions");
+    let overlay = temp.path().join("conditions-overlay.json");
+    fs::copy(fixture(CONDITIONS_OVERLAY), &overlay).expect("copy overlay");
+    let before_bundle = file_hashes(&bundle);
+    let overlay_before = fs::read(&overlay).expect("overlay bytes");
+    let empty_cwd = temp.path().join("empty-cwd");
+    fs::create_dir(&empty_cwd).expect("empty cwd");
+
+    // A curl stub that fails the run if anything reaches for the network.
+    let stub_bin = temp.path().join("stub-bin");
+    fs::create_dir(&stub_bin).expect("stub bin");
+    let marker = temp.path().join("curl-invoked");
+    let curl_stub = stub_bin.join("curl");
+    fs::write(
+        &curl_stub,
+        format!(
+            "#!/bin/sh\necho invoked > '{}'\nexit 99\n",
+            marker.display()
+        ),
+    )
+    .expect("write curl stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&curl_stub, fs::Permissions::from_mode(0o755)).expect("chmod stub");
+    }
+
+    let output = Command::new(env!("CARGO_BIN_EXE_priora"))
+        .current_dir(&empty_cwd)
+        .env("PATH", &stub_bin)
+        .env("http_proxy", "http://127.0.1:1")
+        .env("https_proxy", "http://127.0.0.1:1")
+        .args([
+            "preflight",
+            &bundle.display().to_string(),
+            &overlay.display().to_string(),
+        ])
+        .output()
+        .expect("run priora preflight offline");
+    let stdout = success(output);
+    assert_eq!(stdout, conditions_expected());
+    assert!(!marker.exists(), "preflight must never invoke curl");
+    assert_eq!(file_hashes(&bundle), before_bundle);
+    assert_eq!(fs::read(&overlay).expect("overlay after"), overlay_before);
+    assert!(dir_file_names(&empty_cwd).is_empty());
+}
+
+#[test]
+fn pin_only_overlay_keeps_the_conditions_bundle_output_byte_identical() {
+    // The pin stays required and the section purely additive: removing the
+    // conditions object reproduces the exact bytes before the section.
+    let raw = fs::read_to_string(fixture(CONDITIONS_OVERLAY)).expect("conditions overlay");
+    let split = raw.find("  \"conditions\"").expect("conditions block");
+    let head = raw[..split].trim_end().trim_end_matches(',');
+    let pin_only_raw = format!("{head}\n}}\n");
+    let temp = TempDir::new("pin-only-conditions");
+    let overlay = temp.path().join("pin-only.json");
+    fs::write(&overlay, pin_only_raw).expect("write pin-only overlay");
+    let bundle = fixture(CONDITIONS_BUNDLE);
+    let out = success(priora(&[
+        "preflight",
+        &bundle.display().to_string(),
+        &overlay.display().to_string(),
+    ]));
+    let expected = conditions_expected();
+    let (prefix, _) = expected
+        .split_once(CONDITIONS_SECTION_HEADING)
+        .expect("the golden carries the conditions section");
+    assert_eq!(
+        out, prefix,
+        "pin-only output must equal the pre-section bytes"
+    );
+    assert!(!out.contains(CONDITIONS_SECTION_HEADING));
+}
+
+#[test]
+fn wrong_typed_conditions_overlay_fields_exit_two() {
+    let bundle = fixture(CONDITIONS_BUNDLE);
+    let base = fs::read_to_string(fixture(CONDITIONS_OVERLAY)).expect("conditions overlay");
+    for (from, to, needle) in [
+        (
+            "\"fps\": 30",
+            "\"fps\": \"30\"",
+            "conditions 'fps' must be a JSON number",
+        ),
+        (
+            "\"camera_keys\": [\"front\", \"wrist\"]",
+            "\"camera_keys\": \"front\"",
+            "conditions 'camera_keys' must be an array of strings",
+        ),
+        (
+            "\"aliases\": {}",
+            "\"aliases\": []",
+            "conditions 'aliases' must be an object mapping a local name to a published name string",
+        ),
+        (
+            "\"units\": \"meters\"",
+            "\"units\": [\"meters\"]",
+            "conditions 'units' must be a string or a number",
+        ),
+        (
+            "\"units\": \"meters\"",
+            "\"mystery\": \"meters\"",
+            "conditions has unexpected field 'mystery'",
+        ),
+    ] {
+        let temp = TempDir::new("wrong-conditions");
+        let overlay = temp.path().join("overlay.json");
+        let raw = base
+            .replace(
+                "\"aliases\": {\n      \"front\": \"observation.images.front\",\n      \"wrist\": \"observation.images.wrist\"\n    },",
+                "\"aliases\": {},",
+            )
+            .replace(from, to);
+        fs::write(&overlay, raw).expect("write overlay");
+        failure(
+            &priora(&[
+                "preflight",
+                &bundle.display().to_string(),
+                &overlay.display().to_string(),
+            ]),
+            needle,
+        );
+    }
+}
+
+#[test]
+fn malformed_conditions_overlay_json_exits_two() {
+    let bundle = fixture(CONDITIONS_BUNDLE);
+    let temp = TempDir::new("bad-conditions");
+    let overlay = temp.path().join("overlay.json");
+    fs::write(&overlay, "{ not-json").expect("write bad overlay");
+    failure(
+        &priora(&[
+            "preflight",
+            &bundle.display().to_string(),
+            &overlay.display().to_string(),
+        ]),
+        "invalid overlay",
+    );
+}
+
+#[test]
+fn recorded_conditions_bundle_datasets_carry_the_typed_fps_column() {
+    // The typed numeric column is present on every ingested Dataset node,
+    // with the raw source text kept beside it.
+    let rows = read_parquet_rows(&fixture(CONDITIONS_BUNDLE).join("nodes.parquet"));
+    let cell = |row: &TableRow, name: &str| {
+        row.iter()
+            .find(|(key, _)| key == name)
+            .and_then(|(_, value)| value.clone())
+    };
+    let mut datasets = 0;
+    for row in &rows {
+        if cell(row, "kind").as_deref() != Some("Dataset") {
+            continue;
+        }
+        datasets += 1;
+        assert_eq!(cell(row, "fps").as_deref(), Some("30"), "raw fps text");
+        assert_eq!(
+            cell(row, "fps_typed").as_deref(),
+            Some("30"),
+            "typed fps column"
+        );
+        assert!(cell(row, "camera_keys").is_some(), "camera keys ingested");
+        assert!(cell(row, "action_names").is_some(), "action names ingested");
+        assert!(cell(row, "state_names").is_some(), "state names ingested");
+    }
+    assert_eq!(
+        datasets, 4,
+        "every recorded dataset is ingested: {datasets}"
+    );
+}
+
+#[test]
+fn preflight_help_documents_the_conditions_matching_rules() {
+    let out = success(priora(&["preflight", "--help"]));
+    assert!(out.contains("priora preflight"), "{out}");
+    assert!(out.contains("conditions object"), "{out}");
+    assert!(
+        out.contains("keeping only ASCII letters and digits and lowercasing them"),
+        "the near-miss rule must be documented:\n{out}"
+    );
+    assert!(
+        out.contains("fps compares through the ingested typed numeric column (fps_typed)"),
+        "the typed comparison must be documented:\n{out}"
+    );
+    assert!(
+        out.contains("exits 2"),
+        "the overlay error exit code must be documented:\n{out}"
+    );
+}
+
+#[test]
+fn schema_output_describes_the_overlay_conditions() {
+    let out = success(priora(&["schema"]));
+    assert!(out.contains("\"overlay_conditions\""), "{out}");
+    assert!(
+        out.contains("printed as a candidate line under an unconfirmed row, never matched"),
+        "{out}"
+    );
+    assert!(
+        out.contains("\"fps_typed\""),
+        "the typed column is named: {out}"
+    );
+}
+
+#[test]
+fn compare_default_text_on_the_conditions_bundle_is_unchanged() {
+    // The default compare output on a bundle whose datasets carry ingested
+    // conditions properties is byte-identical to one committed golden of the
+    // whole stdout, and no conditions text appears in it.
+    let bundle = fixture(CONDITIONS_BUNDLE).display().to_string();
+    let out = success(priora(&["compare", &bundle, &bundle]));
+    let golden = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/fixtures/bundles/compare-conditions-self-expected.txt"
+    ));
+    assert_eq!(out, golden);
+    assert!(!out.contains(CONDITIONS_SECTION_HEADING), "{out}");
+    assert!(!out.contains("fps_typed"), "{out}");
+}
+
+#[test]
+fn the_conditions_bundle_publishes_through_the_allow_listed_columns() {
+    // The ingested columns are publish-allow-listed, so the recorded bundle
+    // lays out into a v1 snapshot tree offline.
+    let temp = TempDir::new("conditions-publish");
+    let out = temp.path().join("published");
+    let bundle = fixture(CONDITIONS_BUNDLE).display().to_string();
+    let printed = success(priora(&[
+        "publish-layout",
+        &bundle,
+        &out.display().to_string(),
+    ]));
+    assert!(
+        printed.contains("v1/snapshots/so101-conditions"),
+        "{printed}"
+    );
+    assert!(out
+        .join("v1/snapshots/so101-conditions/nodes.parquet")
+        .is_file());
+    assert!(out
+        .join("v1/snapshots/so101-conditions/search-index.parquet")
+        .is_file());
+    assert!(out.join("v1/latest/manifest.json").is_file());
 }

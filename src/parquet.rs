@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parquet::basic::Compression;
-use parquet::data_type::{ByteArray, ByteArrayType};
+use parquet::data_type::{ByteArray, ByteArrayType, DoubleType};
 use parquet::file::properties::WriterProperties;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
@@ -20,10 +20,32 @@ use crate::json::{text, Json};
 //
 // `live` writes what it fetched as three flat Parquet tables and `ask` reads
 // them back: nodes (id, kind, and every property column the nodes carry, all
-// nullable strings), edges (from, to, relation, asserting_source), and
-// conflicts (one row per claim: conflict_id, subject, status, claim_value,
-// claim_source_url, so no claim is lost). Rows are sorted before writing and
-// the writer adds no clock, so the same fetched data writes the same bytes.
+// nullable strings except the one typed numeric column), edges (from, to,
+// relation, asserting_source), and conflicts (one row per claim: conflict_id,
+// subject, status, claim_value, claim_source_url, so no claim is lost). Rows
+// are sorted before writing and the writer adds no clock, so the same fetched
+// data writes the same bytes.
+
+// The one column the tables carry as a typed number rather than a UTF-8
+// string: the nodes writer emits it as an optional Parquet DOUBLE parsed
+// from the stored numeric text, and every reader renders the DOUBLE back
+// to the same deterministic text, so the string pipeline never sees a
+// different value. Any other non-string column is an error, as today.
+const TYPED_NUMBER_COLUMN: &str = "fps_typed";
+
+// The deterministic text a typed numeric cell carries: one shortest
+// round-trip rendering per f64, so a number written 30 and the same
+// number written 30.0 both read back as "30".
+fn typed_number_text(value: f64) -> String {
+    format!("{value}")
+}
+
+// The f64 a typed numeric cell's text states, or none: the writer parses
+// the stored text and refuses anything but a finite number.
+fn typed_number(raw: &str) -> Option<f64> {
+    let value: f64 = raw.parse().ok()?;
+    value.is_finite().then_some(value)
+}
 
 // One table as columns of nullable strings: every column carries one value
 // per row, in the fixed column order the caller chose.
@@ -281,9 +303,10 @@ pub(crate) fn conflicts_table(doc: &Json) -> Result<Table, String> {
     Ok(Table { columns })
 }
 
-// Write one table as a Parquet file: every column an optional UTF-8 string,
-// uncompressed, one row group, no clock. The same table always writes the
-// same bytes.
+// Write one table as a Parquet file: every column an optional UTF-8 string
+// except the typed numeric column, which is an optional DOUBLE parsed from
+// its stored text, uncompressed, one row group, no clock. The same table
+// always writes the same bytes.
 #[allow(dead_code)]
 pub(crate) fn remap_table_string_values(
     path: &str,
@@ -317,10 +340,31 @@ fn write_table_with<W: std::io::Write + Send>(
     let fields: Vec<String> = table
         .columns
         .iter()
-        .map(|(name, _)| format!("OPTIONAL BYTE_ARRAY {name} (UTF8);"))
+        .map(|(name, _)| {
+            if name.as_str() == TYPED_NUMBER_COLUMN {
+                format!("OPTIONAL DOUBLE {name};")
+            } else {
+                format!("OPTIONAL BYTE_ARRAY {name} (UTF8);")
+            }
+        })
         .collect();
     let schema = parse_message_type(&format!("message priora {{ {}}}", fields.join(" ")))
         .map_err(|error| format!("error: invalid Parquet schema for '{source}': {error}"))?;
+    // The typed numeric column is parsed from its stored text before any
+    // output is created, so a value that is not a finite number is refused
+    // without leaving a partial file behind.
+    for (name, values) in &table.columns {
+        if name.as_str() != TYPED_NUMBER_COLUMN {
+            continue;
+        }
+        for value in values.iter().flatten() {
+            if typed_number(value).is_none() {
+                return Err(format!(
+                    "error: cannot write column '{name}' of '{source}': '{value}' is not a finite number"
+                ));
+            }
+        }
+    }
     let props = WriterProperties::builder()
         .set_compression(Compression::UNCOMPRESSED)
         .build();
@@ -334,23 +378,50 @@ fn write_table_with<W: std::io::Write + Send>(
             .next_column()
             .map_err(|error| format!("error: cannot write parquet '{source}': {error}"))?
             .ok_or_else(|| format!("error: cannot write column '{name}' of '{source}'"))?;
-        let mut batch: Vec<ByteArray> = Vec::with_capacity(rows);
-        let mut levels: Vec<i16> = Vec::with_capacity(rows);
-        for value in values {
-            match value {
-                Some(value) => {
-                    batch.push(ByteArray::from(value.as_str()));
-                    levels.push(1);
+        if name.as_str() == TYPED_NUMBER_COLUMN {
+            // The typed numeric column stores real f64 values parsed from
+            // the stored text, never the text itself.
+            let mut batch: Vec<f64> = Vec::with_capacity(rows);
+            let mut levels: Vec<i16> = Vec::with_capacity(rows);
+            for value in values {
+                match value {
+                    Some(text) => {
+                        let number = typed_number(text).ok_or_else(|| {
+                            format!(
+                                "error: cannot write column '{name}' of '{source}': '{text}' is not a finite number"
+                            )
+                        })?;
+                        batch.push(number);
+                        levels.push(1);
+                    }
+                    None => levels.push(0),
                 }
-                None => levels.push(0),
             }
+            column
+                .typed::<DoubleType>()
+                .write_batch(&batch, Some(&levels), None)
+                .map_err(|error| {
+                    format!("error: cannot write column '{name}' of '{source}': {error}")
+                })?;
+        } else {
+            let mut batch: Vec<ByteArray> = Vec::with_capacity(rows);
+            let mut levels: Vec<i16> = Vec::with_capacity(rows);
+            for value in values {
+                match value {
+                    Some(value) => {
+                        batch.push(ByteArray::from(value.as_str()));
+                        levels.push(1);
+                    }
+                    None => levels.push(0),
+                }
+            }
+            column
+                .typed::<ByteArrayType>()
+                .write_batch(&batch, Some(&levels), None)
+                .map_err(|error| {
+                    format!("error: cannot write column '{name}' of '{source}': {error}")
+                })?;
         }
-        column
-            .typed::<ByteArrayType>()
-            .write_batch(&batch, Some(&levels), None)
-            .map_err(|error| {
-                format!("error: cannot write column '{name}' of '{source}': {error}")
-            })?;
         column.close().map_err(|error| {
             format!("error: cannot write column '{name}' of '{source}': {error}")
         })?;
@@ -393,6 +464,13 @@ fn read_table_file(file: fs::File, source: &str) -> Result<(Vec<TableRow>, Vec<S
             let value = match field {
                 Field::Str(text) => Some(text.clone()),
                 Field::Null => None,
+                // The typed numeric column reads back as its deterministic
+                // text form, so the string pipeline sees exactly the value
+                // the writer parsed. Any other non-string column stays an
+                // error, as today.
+                Field::Double(value) if name.as_str() == TYPED_NUMBER_COLUMN => {
+                    Some(typed_number_text(*value))
+                }
                 other => {
                     return Err(format!(
                         "error: parquet '{source}' column '{name}' must be a string or null, not {other:?}"

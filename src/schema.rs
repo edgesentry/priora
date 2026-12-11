@@ -562,6 +562,36 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
                 "license": "normalised to SPDX identifier (e.g. Apache-2.0); raw upstream value is kept in license_raw; unknown or missing licences are null"
             }),
         );
+        root.insert(
+            "overlay_conditions".to_owned(),
+            serde_json::json!({
+                "description": "The optional conditions object of a priora-local-overlay format_version 1 overlay, compared with the Dataset nodes whose recorded meta/info.json fields the rebuild ingested. preflight appends one deterministic section after its existing report: per ingested dataset (sorted by id), per stated premise in the fixed order below, one row. The pin stays required, so a pin-only overlay prints no section and keeps its existing bytes.",
+                "premises": {
+                    "fps": "a JSON number; the ingested node keeps the raw source text in fps and compares through the typed numeric column fps_typed, so 30 and 30.0 are equal and a different number is mismatched",
+                    "camera_keys": "an array of strings; the ingested value lists the info.json feature keys whose dtype is video or image, as published",
+                    "action_names": "an array of strings; the ingested value lists the info.json action feature names",
+                    "state_names": "an array of strings; the ingested value lists the info.json observation.state feature names"
+                },
+                "aliases": "an optional object mapping a local name to the published name it means; a name matches only on exact string equality or exact equality after applying this map, never substring, prefix, case-folding, or fuzzy matching",
+                "list_matching": "a list premise (camera_keys, action_names, state_names) is matched only when, after exact/alias matching, the local names and the published names are the same set: every local name claims one published name, no published name is claimed twice, no published name is left uncovered, and an empty local list matches only an empty published list; otherwise the row is unconfirmed with near-miss candidates or mismatched",
+                "candidate_rule": "a published name equal to a local name after keeping only ASCII letters and digits and lowercasing them (case and punctuation differences) is a near miss, printed as a candidate line under an unconfirmed row, never matched; a row with any plainly different local or published name is mismatched and carries no candidates",
+                "unasserted_premises": {
+                    "order": ["units", "camera_extrinsics", "joint_ranges", "frames"],
+                    "value": "a string or a number each",
+                    "report": "always unconfirmed with a reason; no recorded info.json asserts these premises, so a user-stated value is never matched"
+                },
+                "row_fields": {
+                    "status": "matched, mismatched, or unconfirmed",
+                    "local": "the value the overlay states (lists as compact JSON)",
+                    "published": "the value the dataset's recorded info.json asserts, with the raw fps text in parentheses for fps",
+                    "alias": "one line per local name that matched through the alias map",
+                    "candidate": "one line per near-miss published name, only under an unconfirmed row",
+                    "reason": "why a row is unconfirmed (a premise the source asserts nothing for, or a near miss)",
+                    "asserting_source": "the dataset's recorded info_json_url, the public source the premise was checked against; none only when the dataset row records no info_json_url",
+                    "overlay": "local:<overlay_id>"
+                }
+            }),
+        );
     }
     Ok(doc)
 }
