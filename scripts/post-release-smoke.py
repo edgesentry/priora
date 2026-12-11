@@ -109,30 +109,32 @@ def run_priora(
     extra_env: dict[str, str] | None = None,
     unset: tuple[str, ...] = (),
     expect_code: int = 0,
-) -> subprocess.CompletedProcess[str]:
+) -> subprocess.CompletedProcess[bytes]:
     proc = subprocess.run(
         [str(bin_path), *args],
         cwd=str(cwd) if cwd is not None else None,
         env=clean_env(extra_env=extra_env, unset=unset),
         capture_output=True,
-        text=True,
         check=False,
     )
     if proc.returncode != expect_code:
+        stdout_text = proc.stdout.decode("utf-8", errors="replace")
+        stderr_text = proc.stderr.decode("utf-8", errors="replace")
         raise SmokeError(
             f"priora {' '.join(args)} exited {proc.returncode} (expected {expect_code})\n"
-            f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+            f"stdout:\n{stdout_text}\nstderr:\n{stderr_text}"
         )
     if expect_code == 0 and proc.stderr:
+        stderr_text = proc.stderr.decode("utf-8", errors="replace")
         raise SmokeError(
-            f"priora {' '.join(args)} wrote unexpected stderr:\n{proc.stderr}"
+            f"priora {' '.join(args)} wrote unexpected stderr:\n{stderr_text}"
         )
     return proc
 
 
 def check_version(bin_path: Path, tag: str | None) -> None:
     proc = run_priora(bin_path, ["--version"])
-    line = proc.stdout.strip()
+    line = proc.stdout.decode("utf-8", errors="replace").strip()
     if tag is not None:
         expected_version = tag.removeprefix("v")
         expected = f"priora {expected_version}"
@@ -144,7 +146,7 @@ def check_version(bin_path: Path, tag: str | None) -> None:
 
 def check_schema(bin_path: Path, fixtures_dir: Path, work_dir: Path) -> None:
     golden_path = fixtures_dir / "tests/golden/schema/committed.json"
-    expected = golden_path.read_text(encoding="utf-8")
+    expected = golden_path.read_bytes()
     proc = run_priora(bin_path, ["schema"], cwd=work_dir)
     if proc.stdout != expected:
         raise SmokeError(
@@ -152,17 +154,17 @@ def check_schema(bin_path: Path, fixtures_dir: Path, work_dir: Path) -> None:
         )
 
 
-def golden_section(golden_path: Path, header: str) -> str:
-    text = golden_path.read_text(encoding="utf-8")
-    marker = f"== {header}\n"
-    start = text.find(marker)
+def golden_section(golden_path: Path, header: str) -> bytes:
+    data = golden_path.read_bytes()
+    marker = f"== {header}\n".encode("utf-8")
+    start = data.find(marker)
     if start < 0:
         raise SmokeError(f"missing section {marker!r} in {golden_path}")
     body_start = start + len(marker)
-    next_header = text.find("\n== ", body_start)
+    next_header = data.find(b"\n== ", body_start)
     if next_header < 0:
-        return text[body_start:]
-    return text[body_start : next_header + 1]
+        return data[body_start:]
+    return data[body_start : next_header + 1]
 
 
 def check_v016_regressions(
@@ -280,10 +282,12 @@ class _RecordingHandler(http.server.SimpleHTTPRequestHandler):
         self._lock = lock
         super().__init__(*args, directory=directory, **kwargs)
 
-    def do_GET(self) -> None:  # noqa: N802
-        with self._lock:
-            self._request_log.append(self.path)
-        super().do_GET()
+    def parse_request(self) -> bool:
+        ok = super().parse_request()
+        if ok:
+            with self._lock:
+                self._request_log.append(f"{self.command} {self.path}")
+        return ok
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         return
@@ -430,10 +434,12 @@ def check_scheduled_requires_token(bin_path: Path, work_dir: Path) -> None:
         expect_code=2,
     )
     if proc.stdout:
-        raise SmokeError(f"failed collect-search scheduled wrote stdout:\n{proc.stdout}")
-    if "PRIORA_GITHUB_TOKEN" not in proc.stderr:
+        stdout_text = proc.stdout.decode("utf-8", errors="replace")
+        raise SmokeError(f"failed collect-search scheduled wrote stdout:\n{stdout_text}")
+    if b"PRIORA_GITHUB_TOKEN" not in proc.stderr:
+        stderr_text = proc.stderr.decode("utf-8", errors="replace")
         raise SmokeError(
-            f"collect-search scheduled missing PRIORA_GITHUB_TOKEN error:\n{proc.stderr}"
+            f"collect-search scheduled missing PRIORA_GITHUB_TOKEN error:\n{stderr_text}"
         )
     if marker.exists():
         raise SmokeError("collect-search scheduled invoked curl before checking PRIORA_GITHUB_TOKEN")

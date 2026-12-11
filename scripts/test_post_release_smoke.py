@@ -64,7 +64,11 @@ if args[0] == "ask-search":
         if MODE == "offline_fetches":
             base_url = args[args.index("--base-url") + 1]
             urllib.request.urlopen(f"{base_url}/v1/latest/manifest.json").read()
-        sys.stdout.write((STATE_DIR / "cached_ask.txt").read_text(encoding="utf-8"))
+        elif MODE == "offline_head_fetches":
+            base_url = args[args.index("--base-url") + 1]
+            req = urllib.request.Request(f"{base_url}/v1/latest/manifest.json", method="HEAD")
+            urllib.request.urlopen(req).read()
+        sys.stdout.buffer.write((STATE_DIR / "cached_ask.txt").read_bytes())
         sys.exit(0)
     if "--base-url" in args:
         base_url = args[args.index("--base-url") + 1]
@@ -72,8 +76,11 @@ if args[0] == "ask-search":
         answer = (STATE_DIR / "local_ask.txt").read_text(encoding="utf-8")
         if MODE == "remote_differs":
             answer = answer + "\\nMUTATED\\n"
-        (STATE_DIR / "cached_ask.txt").write_text(answer, encoding="utf-8")
-        sys.stdout.write(answer)
+        elif MODE == "remote_crlf_differs":
+            answer = answer.replace("\\n", "\\r\\n")
+        answer_bytes = answer.encode("utf-8")
+        (STATE_DIR / "cached_ask.txt").write_bytes(answer_bytes)
+        sys.stdout.buffer.write(answer_bytes)
         sys.exit(0)
     target = Path(args[1])
     if target.name == "so101-search-snappy":
@@ -298,6 +305,18 @@ class PostReleaseSmokeTests(unittest.TestCase):
                 self.assertNotEqual(
                     self.run_cli(), 0, f"expected smoke script to fail for mode={mode}"
                 )
+
+    def test_offline_head_request_fails(self) -> None:
+        os.environ["FAKE_PRIORA_MODE"] = "offline_head_fetches"
+        self.assertNotEqual(
+            self.run_cli(), 0, "expected smoke script to fail on offline HEAD request"
+        )
+
+    def test_remote_crlf_difference_fails(self) -> None:
+        os.environ["FAKE_PRIORA_MODE"] = "remote_crlf_differs"
+        self.assertNotEqual(
+            self.run_cli(), 0, "expected smoke script to fail on CRLF vs LF difference"
+        )
 
     def test_tap_formula_verification_passes_and_fails_on_bad_sha(self) -> None:
         macos_sha = "a" * 64
