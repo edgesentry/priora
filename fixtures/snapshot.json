@@ -9,7 +9,14 @@
       "license": "Apache-2.0",
       "license_raw": "apache-2.0",
       "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
-      "codebase_version": "v3.0"
+      "codebase_version": "v3.0",
+      "fps": "30",
+      "fps_typed": "30",
+      "camera_keys": "[\"observation.images.up\",\"observation.images.side\"]",
+      "action_names": "[\"shoulder_pan.pos\",\"shoulder_lift.pos\",\"elbow_flex.pos\",\"wrist_flex.pos\",\"wrist_roll.pos\",\"gripper.pos\"]",
+      "action_shape": "[6]",
+      "state_names": "[\"shoulder_pan.pos\",\"shoulder_lift.pos\",\"elbow_flex.pos\",\"wrist_flex.pos\",\"wrist_roll.pos\",\"gripper.pos\"]",
+      "state_shape": "[6]"
     },
     {
       "id": "SO-101",
@@ -29,7 +36,14 @@
       "license": "Apache-2.0",
       "license_raw": "apache-2.0",
       "info_json_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json",
-      "codebase_version": "v3.0"
+      "codebase_version": "v3.0",
+      "fps": "30",
+      "fps_typed": "30",
+      "camera_keys": "[\"observation.images.base_0_rgb\",\"observation.images.left_wrist_0_rgb\",\"observation.images.right_wrist_0_rgb\"]",
+      "action_names": "[\"shoulder_pan.pos\",\"shoulder_lift.pos\",\"elbow_flex.pos\",\"wrist_flex.pos\",\"wrist_roll.pos\",\"gripper.pos\"]",
+      "action_shape": "[6]",
+      "state_names": "[\"shoulder_pan.pos\",\"shoulder_lift.pos\",\"elbow_flex.pos\",\"wrist_flex.pos\",\"wrist_roll.pos\",\"gripper.pos\"]",
+      "state_shape": "[6]"
     },
     {
       "id": "robotstudio_so101",

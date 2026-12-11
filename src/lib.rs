@@ -6,6 +6,7 @@ pub mod bundle;
 pub mod cli;
 pub mod collect_search;
 pub mod compare;
+pub mod conditions;
 pub mod conflict;
 pub mod diff_summary;
 pub mod embedded;

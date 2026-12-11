@@ -38,7 +38,14 @@
         "license": "string",
         "license_raw": "string",
         "info_json_url": "iri",
-        "codebase_version": "string"
+        "codebase_version": "string",
+        "fps": "string",
+        "fps_typed": "string",
+        "camera_keys": "string",
+        "action_names": "string",
+        "action_shape": "string",
+        "state_names": "string",
+        "state_shape": "string"
       },
       "unique_properties": []
     },

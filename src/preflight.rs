@@ -9,6 +9,7 @@ use crate::bundle::load_bundle;
 use crate::compare::{
     preflight_link_row_entry, preflight_model_row_entry, readable_asset_id, section, Key,
 };
+use crate::conditions::{render_section, Conditions};
 use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
@@ -35,6 +36,7 @@ struct Pin {
 struct Overlay {
     overlay_id: String,
     pin: Pin,
+    conditions: Option<Conditions>,
 }
 
 fn overlay_id_valid(id: &str) -> bool {
@@ -60,7 +62,13 @@ fn read_overlay(path: &str) -> Result<Overlay, String> {
     let entries = doc
         .as_obj()
         .ok_or_else(|| format!("error: overlay '{path}' must be a JSON object"))?;
-    let allowed = ["format", "format_version", "overlay_id", "pin"];
+    let allowed = [
+        "format",
+        "format_version",
+        "overlay_id",
+        "pin",
+        "conditions",
+    ];
     for (key, _) in entries {
         if !allowed.contains(&key.as_str()) {
             return Err(format!(
@@ -135,6 +143,9 @@ fn read_overlay(path: &str) -> Result<Overlay, String> {
             "error: overlay '{path}' pin source_url must start with https://"
         ));
     }
+    // The optional conditions object is validated here too, so a wrong-typed
+    // field is an error before any report prints.
+    let conditions = crate::conditions::read_conditions(&doc, path)?;
     Ok(Overlay {
         overlay_id: overlay_id.to_owned(),
         pin: Pin {
@@ -142,6 +153,7 @@ fn read_overlay(path: &str) -> Result<Overlay, String> {
             commit,
             source_url,
         },
+        conditions,
     })
 }
 
@@ -565,6 +577,16 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
         "Other unresolved public conflicts (not attached to an affected asset)",
         &other,
     );
+    // A pin-only overlay adds nothing here: the conditions section prints
+    // only when the overlay states conditions, always after the existing
+    // output, so the committed pin-only goldens stay byte-identical.
+    if let Some(conditions) = &overlay.conditions {
+        out.push_str(&render_section(
+            bundle_nodes,
+            conditions,
+            &overlay.overlay_id,
+        ));
+    }
     Ok(out)
 }
 

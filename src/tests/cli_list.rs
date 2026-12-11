@@ -43,6 +43,21 @@ fn unknown_argument_is_an_error() {
     assert!(error.contains("Usage:"));
 }
 
+// The ingested info.json conditions the committed datasets state: both
+// share fps, action and state names and shapes, and each keeps its own
+// camera keys in published order.
+const INGESTED_NAMES: &str = r#"["shoulder_pan.pos","shoulder_lift.pos","elbow_flex.pos","wrist_flex.pos","wrist_roll.pos","gripper.pos"]"#;
+const SVLA_CAMERA_KEYS: &str = r#"["observation.images.up","observation.images.side"]"#;
+const ARASH_CAMERA_KEYS: &str = r#"["observation.images.base_0_rgb","observation.images.left_wrist_0_rgb","observation.images.right_wrist_0_rgb"]"#;
+
+fn ingested_conditions_lines(camera_keys: &str) -> String {
+    format!(
+        "fps: 30\n    fps_typed: 30\n    camera_keys: {camera_keys}\n    \
+         action_names: {INGESTED_NAMES}\n    action_shape: [6]\n    \
+         state_names: {INGESTED_NAMES}\n    state_shape: [6]"
+    )
+}
+
 #[test]
 fn listing_shows_the_committed_nodes_and_edges() {
     let output = listing();
@@ -50,12 +65,12 @@ fn listing_shows_the_committed_nodes_and_edges() {
         "Nodes:\n  [{SVLA_DATASET}] lerobot/svla_so101_pickplace dataset\n    kind: Dataset\n    \
          source_url: {REPO_URL}\n    retrieved_at: {RETRIEVED}\n    license: Apache-2.0\n    \
          license_raw: apache-2.0\n    \
-         info_json_url: {INFO_URL}\n    codebase_version: v3.0\n  [SO-101] {ROBOT_LABEL}\n    \
+         info_json_url: {INFO_URL}\n    codebase_version: v3.0\n    {svla}\n  [SO-101] {ROBOT_LABEL}\n    \
          kind: Robot\n    source_url: {ROBOT_URL}\n    retrieved_at: {PINNED_RETRIEVED}\n    \
          license: Apache-2.0\n    license_raw: Apache-2.0\n  [{ARASH_DATASET}] arash2060/so101-generalist-pretrain-v1 dataset\n    \
          kind: Dataset\n    source_url: {DATASET2_URL}\n    retrieved_at: {PINNED_RETRIEVED}\n    \
          license: Apache-2.0\n    license_raw: apache-2.0\n    info_json_url: {DATASET2_INFO_URL}\n    \
-         codebase_version: v3.0\n  [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    \
+         codebase_version: v3.0\n    {arash}\n  [{ASSET_ID}] {ASSET_LABEL}\n    kind: SimulationAsset\n    \
          source_url: {MENAGERIE_TREE_URL}\n    retrieved_at: {ASSET_RETRIEVED}\n    \
          license: Apache-2.0\n    license_raw: Apache-2.0\n    format: MJCF\n    describes_evidence_kind: stated_in_prose\n    \
          describes_asserting_source: {MENAGERIE_README_URL}\n    overview_commit: {OVERVIEW_SHA}\n    \
@@ -64,8 +79,10 @@ fn listing_shows_the_committed_nodes_and_edges() {
          upstream_commit_asserting_source: {MENAGERIE_README_URL}\nEdges:\n  \
          [{ARASH_DATASET}] --uses--> [SO-101]\n    \
          asserting_source: {DATASET2_INFO_URL}\n  [{ASSET_ID}] --describes--> [SO-101]\n    \
-         asserting_source: {MENAGERIE_README_URL}\n{}",
-        committed_conflicts_block()
+         asserting_source: {MENAGERIE_README_URL}\n{conflicts}",
+        svla = ingested_conditions_lines(SVLA_CAMERA_KEYS),
+        arash = ingested_conditions_lines(ARASH_CAMERA_KEYS),
+        conflicts = committed_conflicts_block()
     );
     assert_eq!(output, expected);
 }

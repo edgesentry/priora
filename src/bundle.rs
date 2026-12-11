@@ -11,7 +11,7 @@ use crate::schema::check_texts;
 use crate::skipped::SKIPPED_FILE;
 
 const FORMAT: &str = "priora-static-bundle";
-const LOCAL_OVERLAY_PREFIX: &str = "local:";
+pub(crate) const LOCAL_OVERLAY_PREFIX: &str = "local:";
 pub(crate) const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
 
 pub(crate) struct Bundle {

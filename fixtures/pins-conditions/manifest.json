@@ -1,0 +1,50 @@
+{
+  "nodes": [
+    {
+      "id": "lerobot/svla_so101_pickplace",
+      "kind": "Dataset",
+      "label": "lerobot/svla_so101_pickplace dataset",
+      "source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace",
+      "retrieved_at": "2026-12-01T10:38:30Z",
+      "info_json_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json",
+      "card": "svla_so101_pickplace/README.md",
+      "info_json": "svla_so101_pickplace/info.json"
+    },
+    {
+      "id": "SO-101",
+      "kind": "Robot",
+      "label": "SO-101 follower arm (SO-ARM100 open hardware repository)",
+      "source_url": "https://github.com/TheRobotStudio/SO-ARM100/tree/141aea7bcac2744d92998e30268c413202a56f96",
+      "retrieved_at": "2026-12-02T02:28:25Z",
+      "license_file": "so-arm100/LICENSE"
+    },
+    {
+      "id": "arash2060/so101-generalist-pretrain-v1",
+      "kind": "Dataset",
+      "label": "arash2060/so101-generalist-pretrain-v1 dataset",
+      "source_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1",
+      "retrieved_at": "2026-12-02T02:28:25Z",
+      "info_json_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json",
+      "card": "so101-generalist-pretrain-v1/README.md",
+      "info_json": "so101-generalist-pretrain-v1/info.json"
+    },
+    {
+      "id": "youliangtan/so101-table-cleanup",
+      "kind": "Dataset",
+      "label": "youliangtan/so101-table-cleanup dataset",
+      "source_url": "https://huggingface.co/datasets/youliangtan/so101-table-cleanup",
+      "retrieved_at": "2026-12-11T14:35:06Z",
+      "info_json_url": "https://huggingface.co/datasets/youliangtan/so101-table-cleanup/blob/f9b5e3f004d4dceee8bc8efbaf55cd013e46b707/meta/info.json",
+      "info_json": "so101-table-cleanup/info.json"
+    },
+    {
+      "id": "1006labs/so101-table-clean-mujoco",
+      "kind": "Dataset",
+      "label": "1006labs/so101-table-clean-mujoco dataset",
+      "source_url": "https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco",
+      "retrieved_at": "2026-12-11T14:35:06Z",
+      "info_json_url": "https://huggingface.co/datasets/1006labs/so101-table-clean-mujoco/blob/32491ac9aa4953fa031dce03bd3764ccad203518/meta/info.json",
+      "info_json": "so101-table-clean-mujoco/info.json"
+    }
+  ]
+}

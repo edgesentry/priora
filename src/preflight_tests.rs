@@ -183,6 +183,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("cli.rs", include_str!("cli.rs")),
     ("collect_search.rs", include_str!("collect_search.rs")),
     ("compare.rs", include_str!("compare.rs")),
+    ("conditions.rs", include_str!("conditions.rs")),
     ("conflict.rs", include_str!("conflict.rs")),
     ("diff_summary.rs", include_str!("diff_summary.rs")),
     ("embedded.rs", include_str!("embedded.rs")),
@@ -799,6 +800,7 @@ fn offline_production_modules_cover_all_non_live_src_files() {
         "published.rs",
         "helper_tests.rs",
         "preflight_tests.rs",
+        "conditions_tests.rs",
     ];
     for relative in production_src_rs_files() {
         if excluded.contains(&relative.as_str())
@@ -815,7 +817,12 @@ fn offline_production_modules_cover_all_non_live_src_files() {
     for (module, source) in OFFLINE_PRODUCTION_SOURCES {
         if matches!(
             *module,
-            "preflight.rs" | "ask.rs" | "ask_search.rs" | "bundle.rs" | "compare.rs"
+            "preflight.rs"
+                | "ask.rs"
+                | "ask_search.rs"
+                | "bundle.rs"
+                | "compare.rs"
+                | "conditions.rs"
         ) {
             let prod = production_rust_before_tests(source);
             assert!(

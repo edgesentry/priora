@@ -194,6 +194,33 @@ properties:
   - name: codebase_version
     owner_class: Dataset
     datatype: string
+  # The scene conditions a pinned info.json states, ingested onto the Dataset
+  # node (optional: only a field the recorded info.json asserts is stored).
+  # fps keeps the exact raw number text and fps_typed carries the typed
+  # numeric column the conditions report compares, so 30 and 30.0 agree.
+  # camera_keys lists the published feature keys of dtype video or image and
+  # the action and state names and shapes are stored as JSON strings.
+  - name: fps
+    owner_class: Dataset
+    datatype: string
+  - name: fps_typed
+    owner_class: Dataset
+    datatype: string
+  - name: camera_keys
+    owner_class: Dataset
+    datatype: string
+  - name: action_names
+    owner_class: Dataset
+    datatype: string
+  - name: action_shape
+    owner_class: Dataset
+    datatype: string
+  - name: state_names
+    owner_class: Dataset
+    datatype: string
+  - name: state_shape
+    owner_class: Dataset
+    datatype: string
   - name: id
     owner_class: Model
     datatype: string
