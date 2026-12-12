@@ -2,6 +2,7 @@ mod check_schema;
 mod cli_list;
 mod derived_from;
 mod emit;
+mod json_nesting;
 mod license_collect;
 mod live_ask;
 mod live_search;
