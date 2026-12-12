@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import importlib.util
 import io
@@ -430,12 +431,57 @@ end
                 "--tag",
                 "v0.1.7",
                 "--bin",
-                str(rel_bin),
+                "./fake-priora",
                 "--fixtures-dir",
                 rel_fixtures,
             ]
         )
         self.assertEqual(rc_bin, 0)
+
+    def test_bare_bin_name_uses_path_lookup(self) -> None:
+        old_cwd = Path.cwd()
+        old_path = os.environ.get("PATH", "")
+        self.addCleanup(os.chdir, old_cwd)
+        self.addCleanup(os.environ.__setitem__, "PATH", old_path)
+
+        path_dir = self.tmp / "path-bin"
+        path_dir.mkdir()
+        path_bin = path_dir / "fake-priora"
+        path_bin.write_text(FAKE_PRIORA_TEMPLATE, encoding="utf-8")
+        path_bin.chmod(0o755)
+
+        empty_cwd = self.tmp / "empty-cwd"
+        empty_cwd.mkdir()
+        os.chdir(empty_cwd)
+        os.environ["PATH"] = f"{path_dir}{os.pathsep}{old_path}"
+
+        rc = SMOKE.main(
+            [
+                "--tag",
+                "v0.1.7",
+                "--bin",
+                "fake-priora",
+                "--fixtures-dir",
+                str(REPO_ROOT),
+            ]
+        )
+        self.assertEqual(rc, 0)
+
+    def test_missing_bin_raises_smoke_error(self) -> None:
+        for missing_bin in ("definitely-missing-priora-bin", str(self.tmp / "missing-priora")):
+            with self.subTest(bin=missing_bin):
+                ns = argparse.Namespace(
+                    tag="v0.1.7",
+                    archive=None,
+                    sha256=None,
+                    bin=missing_bin,
+                    fixtures_dir=REPO_ROOT,
+                    tap_formula=None,
+                    macos_sha256=None,
+                    linux_sha256=None,
+                )
+                with self.assertRaises(SMOKE.SmokeError):
+                    SMOKE.run_smoke(ns)
 
     def test_workflow_structure_pins_and_line_caps(self) -> None:
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -445,7 +491,8 @@ end
         self.assertIn("types: [published]", workflow_text)
         self.assertIn("workflow_dispatch:", workflow_text)
         self.assertIn("ubuntu-latest", workflow_text)
-        self.assertIn("macos-14", workflow_text)
+        self.assertIn("macos-15", workflow_text)
+        self.assertNotIn("macos-14", workflow_text)
         self.assertIn("contents: read", workflow_text)
         self.assertNotIn("contents: write", workflow_text)
         self.assertNotIn("secrets.RELEASE_", workflow_text)
