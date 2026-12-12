@@ -1,0 +1,20 @@
+# Bounded cargo-mutants configuration for priora's pure-logic library modules.
+# Excludes src/json.rs (hardened separately in #181) and heavy I/O/CLI modules
+# so the baseline completes within a predictable CI and local time budget.
+examine_globs = [
+    "src/conflict.rs",
+    "src/diff_summary.rs",
+    "src/query.rs",
+    "src/render.rs",
+    "src/sha256.rs",
+    "src/skipped.rs",
+    "src/traverse.rs",
+]
+# Equivalent bitwise identities in SHA-256 `compress` (Ch and Maj functions):
+# `(e & f) ^ (!e & g)` has disjoint masks, and `(a & b) ^ (a & c) ^ (b & c)`
+# has odd parity whenever at least two bits are set, so `^` and `|` are identical.
+exclude_re = [
+    'src/sha256\.rs:(34|41):.*replace \^ with \| in compress',
+]
+additional_cargo_test_args = ["--lib"]
+minimum_test_timeout = 30.0

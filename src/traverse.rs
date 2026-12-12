@@ -205,3 +205,24 @@ pub(crate) fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, St
     out.push_str(&render_conflicts(&doc)?);
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::json::Parser;
+
+    #[test]
+    fn node_params_omits_id_and_kind_while_preserving_other_properties() {
+        let node = Parser::new(r#"{"id":"robot:1","kind":"Robot","name":"SO-101","dof":6}"#)
+            .parse()
+            .expect("valid node JSON");
+        let params = node_params(&node, "node").expect("node_params succeeds");
+        assert!(!params.contains_key("id"));
+        assert!(!params.contains_key("kind"));
+        assert_eq!(
+            params.get("name").and_then(Value::as_string),
+            Some("SO-101")
+        );
+        assert_eq!(params.get("dof").and_then(Value::as_int), Some(6));
+    }
+}

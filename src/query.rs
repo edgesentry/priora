@@ -174,3 +174,94 @@ pub(crate) fn query_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<
     let compiled = compile_intent_file(intent_path)?;
     run_compiled(&compiled, parquet_dir)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intent_helpers_and_rows_to_json_track_conflicts_on_identity_columns() {
+        let conflict_intent = serde_json::json!({
+            "start": { "class": "Conflict" },
+            "return": [
+                { "property": "id", "as_name": "node_id" },
+                { "property": "name", "as_name": "node_name" }
+            ]
+        });
+        assert!(intent_starts_on_conflict(&conflict_intent));
+        let robot_intent = serde_json::json!({ "start": { "class": "Robot" } });
+        assert!(!intent_starts_on_conflict(&robot_intent));
+
+        let identity_cols = node_identity_as_names(&conflict_intent);
+        assert_eq!(identity_cols, BTreeSet::from(["node_id".to_owned()]));
+
+        let nodes = vec![vec![
+            ("id".to_owned(), Some("ds:1".to_owned())),
+            (
+                "source_url".to_owned(),
+                Some("https://example.org/1".to_owned()),
+            ),
+        ]];
+        let conflicts = vec![
+            vec![
+                ("conflict_id".to_owned(), Some("c:unresolved".to_owned())),
+                ("subject".to_owned(), Some("ds:1".to_owned())),
+                ("status".to_owned(), Some("unresolved".to_owned())),
+                ("claim_value".to_owned(), Some("v1".to_owned())),
+                (
+                    "claim_source_url".to_owned(),
+                    Some("https://example.org/1".to_owned()),
+                ),
+            ],
+            vec![
+                ("conflict_id".to_owned(), Some("c:resolved".to_owned())),
+                ("subject".to_owned(), Some("ds:1".to_owned())),
+                ("status".to_owned(), Some("resolved".to_owned())),
+                ("claim_value".to_owned(), Some("v2".to_owned())),
+                (
+                    "claim_source_url".to_owned(),
+                    Some("https://example.org/2".to_owned()),
+                ),
+            ],
+        ];
+        let by_node = unresolved_conflicts_by_node(&nodes, &conflicts).expect("by_node");
+        assert_eq!(
+            by_node,
+            BTreeMap::from([("ds:1".to_owned(), vec!["c:unresolved".to_owned()])])
+        );
+
+        let columns = vec!["node_id".to_owned(), "node_name".to_owned()];
+        let rows = vec![vec![
+            Value::String("ds:1".into()),
+            Value::String("ds:1".into()),
+        ]];
+        let json_out = rows_to_json(&columns, &rows, &by_node, &identity_cols);
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).expect("valid json");
+        assert_eq!(
+            parsed[0][UNRESOLVED_CONFLICT_IDS_KEY],
+            serde_json::json!(["c:unresolved"])
+        );
+        // Non-identity column alone must not attach conflict ids.
+        let non_id_cols = BTreeSet::from(["other".to_owned()]);
+        let json_no_id = rows_to_json(&columns, &rows, &by_node, &non_id_cols);
+        let parsed_no_id: serde_json::Value =
+            serde_json::from_str(&json_no_id).expect("valid json");
+        assert_eq!(
+            parsed_no_id[0][UNRESOLVED_CONFLICT_IDS_KEY],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
+    fn explain_parquet_dir_returns_compiled_json_for_committed_intent() {
+        let intent_path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/intents/datasets_using_robot.json"
+        );
+        let out = explain_parquet_dir("unused", intent_path).expect("explain succeeds");
+        assert!(!out.trim().is_empty());
+        assert_ne!(out.trim(), "xyzzy");
+        let parsed: serde_json::Value = serde_json::from_str(&out).expect("valid explain JSON");
+        assert!(parsed.get("cypher").is_some() || parsed.get("query").is_some());
+    }
+}
