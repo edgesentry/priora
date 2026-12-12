@@ -70,7 +70,8 @@ proptest! {
         junk in arb_text(),
     ) {
         let text = serialize_snapshot(&doc);
-        let boundaries: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+        let mut boundaries: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+        boundaries.push(text.len());
         let at = boundaries[cut.index(boundaries.len())];
         let _ = parse(&text[..at]);
         let _ = parse(&format!("{}{junk}{}", &text[..at], &text[at..]));
@@ -84,6 +85,24 @@ proptest! {
             let again = serialize_snapshot(&parse(&once).expect("writer output must parse"));
             prop_assert_eq!(once, again);
         }
+    }
+
+    // Soup is rarely accepted, so this variant starts from valid documents and loosens
+    // the separators the reader tolerates; every variant must be accepted and normalize.
+    #[test]
+    fn loosened_separators_are_accepted_and_normalized(doc in arb_json(), variant in 0usize..4) {
+        let text = serialize_snapshot(&doc);
+        let loose = match variant {
+            0 => text.replace(',', " "),
+            1 => text.replace(',', ",\t"),
+            2 => text.replace(',', " , "),
+            _ => text.replace('\n', ""),
+        };
+        let reparsed = parse(&loose);
+        prop_assert!(reparsed.is_ok(), "{loose}: {reparsed:?}");
+        let once = serialize_snapshot(&reparsed.expect("checked above"));
+        let again = serialize_snapshot(&parse(&once).expect("writer output must parse"));
+        prop_assert_eq!(once, again);
     }
 
     #[test]
@@ -136,7 +155,7 @@ proptest! {
         prop_assert_eq!(hex_digest(&bytes), digest);
     }
 
-    // Lengths around the 55/56 and 63/64 padding boundaries are drawn often.
+    // Lengths 1..200 cross the one- and two-block padding boundaries; the fixed vectors above pin them.
     #[test]
     fn sha256_digest_depends_on_every_byte_and_on_length(
         bytes in vec(any::<u8>(), 1..200),

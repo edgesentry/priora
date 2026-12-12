@@ -62,7 +62,7 @@ proptest! {
     }
 
     #[test]
-    fn outcome_is_the_same_for_every_shuffle(
+    fn outcome_is_the_same_for_a_random_shuffle(
         (claims, shuffled) in arb_claims().prop_flat_map(|claims| {
             let shuffled = Just(claims.clone()).prop_shuffle();
             (Just(claims), shuffled)

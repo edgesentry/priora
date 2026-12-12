@@ -1,14 +1,15 @@
 // Shared proptest configuration and generators for the property tests (issue #178).
 //
-// The seed, case budget, and shrink budget are pinned so every CI run and every
-// local run draws the same inputs. Failure persistence is off so a run never
+// The seed, RNG algorithm, case budget, and shrink budget are set explicitly, so
+// the PROPTEST_* environment variables cannot change them, and every CI run and
+// local run draws the same inputs for the locked proptest version. Failure persistence is off so a run never
 // writes regression files into the working tree; a shrunk counterexample is
 // printed in the failure message instead.
 
 use proptest::collection::vec;
 use proptest::prelude::*;
 use proptest::sample::select;
-use proptest::test_runner::{Config, RngSeed};
+use proptest::test_runner::{Config, RngAlgorithm, RngSeed};
 
 use crate::json::Json;
 
@@ -19,6 +20,7 @@ const MAX_SHRINK_ITERS: u32 = 1024;
 pub(super) fn config() -> Config {
     Config {
         cases: CASES,
+        rng_algorithm: RngAlgorithm::ChaCha,
         rng_seed: RngSeed::Fixed(SEED),
         failure_persistence: None,
         max_shrink_iters: MAX_SHRINK_ITERS,
