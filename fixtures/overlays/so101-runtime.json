@@ -1,0 +1,18 @@
+{
+  "format": "priora-local-overlay",
+  "format_version": "1",
+  "overlay_id": "so101-runtime-example",
+  "pin": {
+    "asset": "arash2060/so101-generalist-pretrain-v1",
+    "commit": "d9fd943b692b8c10ad07017377f65162a9d3d661",
+    "source_url": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json"
+  },
+  "runtime": {
+    "codebase_version": "v3.0",
+    "environment_version": "latchbench-rj45-env",
+    "isaac_sim": "6.1.0.0",
+    "aliases": {
+      "latchbench-rj45-env": "IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc"
+    }
+  }
+}

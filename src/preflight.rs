@@ -13,6 +13,9 @@ use crate::conditions::{render_section, Conditions, DatasetScope};
 use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
+use crate::runtime::{
+    read_runtime, render_runtime_json, render_runtime_section, runtime_rows, ReportHeader, Runtime,
+};
 use relate::{Connection, Value};
 
 const OVERLAY_FORMAT: &str = "priora-local-overlay";
@@ -37,6 +40,14 @@ struct Overlay {
     overlay_id: String,
     pin: Pin,
     conditions: Option<Conditions>,
+    runtime: Option<Runtime>,
+}
+
+/// What `priora preflight` prints: the text report, or the runtime report as JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PreflightFormat {
+    Text,
+    RuntimeJson,
 }
 
 fn overlay_id_valid(id: &str) -> bool {
@@ -68,6 +79,7 @@ fn read_overlay(path: &str) -> Result<Overlay, String> {
         "overlay_id",
         "pin",
         "conditions",
+        "runtime",
     ];
     for (key, _) in entries {
         if !allowed.contains(&key.as_str()) {
@@ -146,6 +158,7 @@ fn read_overlay(path: &str) -> Result<Overlay, String> {
     // The optional conditions object is validated here too, so a wrong-typed
     // field is an error before any report prints.
     let conditions = crate::conditions::read_conditions(&doc, path)?;
+    let runtime = read_runtime(&doc, path)?;
     Ok(Overlay {
         overlay_id: overlay_id.to_owned(),
         pin: Pin {
@@ -154,6 +167,7 @@ fn read_overlay(path: &str) -> Result<Overlay, String> {
             source_url,
         },
         conditions,
+        runtime,
     })
 }
 
@@ -595,10 +609,25 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
             }),
         ));
     }
+    // The runtime section, like the conditions section, prints only when the
+    // overlay states it, after everything else, so earlier goldens keep their bytes.
+    if let Some(runtime) = &overlay.runtime {
+        let rows = runtime_rows(bundle_nodes, groups, runtime, &overlay.pin.asset);
+        out.push_str(&render_runtime_section(&rows, &overlay.overlay_id));
+    }
     Ok(out)
 }
 
+#[cfg(test)]
 pub(crate) fn preflight_bundle(bundle_dir: &str, overlay_path: &str) -> Result<String, String> {
+    preflight_bundle_with_format(bundle_dir, overlay_path, PreflightFormat::Text)
+}
+
+pub(crate) fn preflight_bundle_with_format(
+    bundle_dir: &str,
+    overlay_path: &str,
+    format: PreflightFormat,
+) -> Result<String, String> {
     let bundle = load_bundle(bundle_dir)?;
     let overlay = read_overlay(overlay_path)?;
     let intents = compile_intents()?;
@@ -611,6 +640,21 @@ pub(crate) fn preflight_bundle(bundle_dir: &str, overlay_path: &str) -> Result<S
     let mut conn = load_graph(&joined_nodes, &joined_edges)?;
     let (links, models) = run_intents(&mut conn, &intents)?;
     let evaluation_rows = query_evaluation_rows(&mut conn)?;
+
+    if format == PreflightFormat::RuntimeJson {
+        let runtime = overlay.runtime.as_ref().ok_or_else(|| {
+            format!("error: --runtime-json needs a runtime object in overlay '{overlay_path}'")
+        })?;
+        let rows = runtime_rows(&bundle.nodes, &groups, runtime, &overlay.pin.asset);
+        return render_runtime_json(
+            &ReportHeader {
+                snapshot_id: &bundle.snapshot_id,
+                robot_id: &robot_id,
+                overlay_id: &overlay.overlay_id,
+            },
+            &rows,
+        );
+    }
 
     render_preflight(PreflightReport {
         snapshot_id: &bundle.snapshot_id,

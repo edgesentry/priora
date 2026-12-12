@@ -8,7 +8,7 @@ use crate::hardware_validations::{ask_hardware_validations, collect_hardware_val
 use crate::http_bundle::compare_bundle_sources;
 use crate::intent_compile::FILTER_OPERATORS_HELP;
 use crate::live::live_fetch_and_answer;
-use crate::preflight::preflight_bundle;
+use crate::preflight::{preflight_bundle_with_format, PreflightFormat};
 use crate::publish_layout::publish_layout;
 use crate::publish_upload_plan::publish_upload_plan;
 use crate::published::{ask_search_published, published_snapshot_dir, PublishedOptions};
@@ -51,7 +51,7 @@ Traverse directions: out (from_class to to_class), in (to_class to from_class), 
 pub(crate) const PREFLIGHT_HELP: &str = "\
 priora preflight — join a bundle with a local overlay and print the join report
 
-Usage: priora preflight <BUNDLE_DIR> <OVERLAY.json>
+Usage: priora preflight [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
 
 Reads BUNDLE_DIR's three Parquet tables and the overlay JSON in-process, with no network \
 and nothing written. The overlay format is priora-local-overlay format_version 1, whose \
@@ -90,8 +90,28 @@ a candidate line under an unconfirmed row, never matched.
 equal and a different number is mismatched; the raw source text stays in fps.
   - A premise no recorded info.json asserts is unconfirmed with a reason, never matched.
 
-Invalid overlay JSON, an unknown overlay or conditions field, or a wrong-typed conditions \
-value is an error that exits 2 with nothing printed on stdout.
+The overlay may also state an optional runtime object of local runtime versions, each a \
+non-empty string, plus an optional aliases object mapping a local version string to the public \
+version string it means. Only two public properties are compared, each as one whole string:
+  codebase_version     against every Dataset that stores it (and the pinned Dataset); \
+asserting_source is the dataset's info_json_url.
+  environment_version  against every SimulationEvaluation that stores it; asserting_source \
+is the evaluation's source_url.
+Any other runtime key (for example a bare simulator version such as isaac_sim) names a \
+property no public source stores and is always unconfirmed, never matched. A row is matched \
+only on exact string equality or exact equality after the alias map; otherwise it is \
+mismatched. A missing public value is unconfirmed with no asserting_source. There is no \
+substring, prefix, range, case-folding, or component matching, and priora never inspects the \
+local machine. The runtime section prints after everything else, per node (Dataset, then \
+SimulationEvaluation, each sorted by id) with a summary, any unresolved conflict ids on that \
+node, and one row per premise: status, local, public (when present), alias (when used), \
+reason (when unconfirmed), asserting_source (when the public value exists), and overlay. \
+--runtime-json prints only that report as one JSON object (format priora-runtime-preflight, \
+summary, rows with node {id, kind}, premise, status, local, public, alias, asserting_source, \
+reason, unresolved_conflict_ids; absent fields are omitted) and needs a runtime object.
+
+Invalid overlay JSON, an unknown overlay or conditions field, or a wrong-typed conditions or \
+runtime value is an error that exits 2 with nothing printed on stdout.
 ";
 
 pub(crate) const COMPARE_HELP: &str = "\
@@ -287,7 +307,7 @@ Usage: priora [OPTIONS]
        priora publish-upload-plan <TREE_DIR>
        priora compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID>
-       priora preflight <BUNDLE_DIR> <OVERLAY.json>
+       priora preflight [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
        priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
@@ -567,6 +587,24 @@ fn compare_format(value: &str) -> Result<CompareFormat, String> {
     }
 }
 
+fn run_preflight(args: &[String]) -> Result<String, String> {
+    let mut format = PreflightFormat::Text;
+    let mut paths = Vec::new();
+    for argument in &args[1..] {
+        if argument == "--runtime-json" {
+            format = PreflightFormat::RuntimeJson;
+        } else {
+            paths.push(argument);
+        }
+    }
+    if paths.len() != 2 {
+        return Err(format!(
+            "error: 'preflight' needs exactly two arguments: a bundle directory and an overlay JSON file\n\n{USAGE}"
+        ));
+    }
+    preflight_bundle_with_format(paths[0], paths[1], format)
+}
+
 fn run_compare(args: &[String]) -> Result<String, String> {
     let mut format = CompareFormat::Text;
     let mut sources = Vec::new();
@@ -729,14 +767,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         Some("publish-upload-plan") => publish_upload_plan(args),
         Some("compare") => run_compare(args),
         Some("collect-search") => collect_search(args),
-        Some("preflight") => {
-            if args.len() != 3 {
-                return Err(format!(
-                    "error: 'preflight' needs exactly two arguments: a bundle directory and an overlay JSON file\n\n{USAGE}"
-                ));
-            }
-            preflight_bundle(&args[1], &args[2])
-        }
+        Some("preflight") => run_preflight(args),
         Some("schema") => {
             if args.len() != 1 {
                 return Err(format!(
