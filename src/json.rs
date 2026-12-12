@@ -50,9 +50,17 @@ pub(crate) fn utf8_width(byte: u8) -> Option<usize> {
     }
 }
 
+// Maximum nesting of arrays and objects the reader accepts. The recursive reader,
+// the writer, and the drop of a parsed value all use one stack frame per level.
+// The deepest committed fixture nests 6 levels, while an unoptimized build on a
+// 2 MiB thread stack overflows at about 1,300 nested objects, so 128 leaves a
+// wide margin on both sides and matches the common default of serde_json.
+pub(crate) const MAX_NESTING_DEPTH: usize = 128;
+
 pub(crate) struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -60,6 +68,7 @@ impl<'a> Parser<'a> {
         Self {
             bytes: text.as_bytes(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -186,7 +195,27 @@ impl<'a> Parser<'a> {
         }
     }
 
+    // Enter one array or object level, refusing input nested deeper than the limit
+    // before recursing, so deep input returns an error instead of overflowing the stack.
+    fn enter_container(&mut self) -> Result<(), String> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            return Err(format!(
+                "JSON nesting exceeds the maximum depth of {MAX_NESTING_DEPTH} at byte {}",
+                self.pos
+            ));
+        }
+        self.depth += 1;
+        Ok(())
+    }
+
     fn array(&mut self) -> Result<Json, String> {
+        self.enter_container()?;
+        let result = self.array_items();
+        self.depth -= 1;
+        result
+    }
+
+    fn array_items(&mut self) -> Result<Json, String> {
         self.pos += 1; // [
         let mut items = Vec::new();
         loop {
@@ -204,6 +233,13 @@ impl<'a> Parser<'a> {
     }
 
     fn object(&mut self) -> Result<Json, String> {
+        self.enter_container()?;
+        let result = self.object_entries();
+        self.depth -= 1;
+        result
+    }
+
+    fn object_entries(&mut self) -> Result<Json, String> {
         self.pos += 1; // {
         let mut entries = Vec::new();
         loop {
