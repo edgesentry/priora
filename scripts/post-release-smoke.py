@@ -487,6 +487,19 @@ def verify_tap_formula(
 
 
 def run_smoke(args: argparse.Namespace) -> None:
+    for attr in (
+        "fixtures_dir",
+        "archive",
+        "sha256",
+        "bin",
+        "tap_formula",
+        "macos_sha256",
+        "linux_sha256",
+    ):
+        val = getattr(args, attr, None)
+        if val is not None:
+            setattr(args, attr, val.resolve())
+
     if args.tap_formula is not None:
         if not args.tag or args.macos_sha256 is None or args.linux_sha256 is None:
             raise SmokeError(
