@@ -232,3 +232,87 @@ pub fn render_skipped_section(skips: &[SkippedCandidate]) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("priora-skipped-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    #[test]
+    fn sort_key_orders_by_id_then_reason_then_source_url_and_renders_section() {
+        let c1 = SkippedCandidate::new(
+            "a".to_owned(),
+            "https://example.org/2".to_owned(),
+            SkipReason::MissingMetadataFile,
+        )
+        .expect("c1");
+        let c2 = SkippedCandidate::new(
+            "a".to_owned(),
+            "https://example.org/1".to_owned(),
+            SkipReason::MissingMetadataFile,
+        )
+        .expect("c2");
+        let c3 = SkippedCandidate::new(
+            "a".to_owned(),
+            "https://example.org/1".to_owned(),
+            SkipReason::UnsupportedRepoType,
+        )
+        .expect("c3");
+        let c4 = SkippedCandidate::new(
+            "b".to_owned(),
+            "https://example.org/1".to_owned(),
+            SkipReason::MissingMetadataFile,
+        )
+        .expect("c4");
+
+        assert!(candidate_sort_key(&c2) < candidate_sort_key(&c1));
+        assert!(candidate_sort_key(&c1) < candidate_sort_key(&c3));
+        assert!(candidate_sort_key(&c3) < candidate_sort_key(&c4));
+
+        assert_eq!(render_skipped_section(&[]), "");
+        let rendered = render_skipped_section(&[c4.clone(), c1.clone()]);
+        assert!(rendered.starts_with("Skipped during collection:\n"));
+        assert!(rendered.find("  a  ").expect("a") < rendered.find("  b  ").expect("b"));
+    }
+
+    #[test]
+    fn write_and_read_skipped_bytes_round_trip_and_check_columns() {
+        let dir = temp_dir("roundtrip");
+        let skips = vec![SkippedCandidate::new(
+            "org/ds".to_owned(),
+            "https://example.org/ds".to_owned(),
+            SkipReason::MissingMetadataFile,
+        )
+        .expect("valid candidate")];
+
+        write_skipped_table(&dir.to_string_lossy(), &skips).expect("write skipped table");
+        let bytes = fs::read(dir.join(SKIPPED_FILE)).expect("read skipped.parquet");
+        let parsed = read_skipped_bytes(&bytes, SKIPPED_FILE).expect("read_skipped_bytes");
+        assert_eq!(parsed, skips);
+
+        let err = check_columns("bad.parquet", &["id".to_owned(), "reason".to_owned()])
+            .expect_err("wrong columns must fail");
+        assert!(err.contains("expected columns id, source_url, reason"));
+        assert!(err.contains("id, reason"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_write_refuses_non_not_found_removal_error() {
+        let dir = temp_dir("remove-dir-err");
+        fs::create_dir_all(dir.join(SKIPPED_FILE)).expect("create dir at skipped.parquet");
+        let err = write_skipped_table(&dir.to_string_lossy(), &[])
+            .expect_err("removing a directory as a file must fail");
+        assert!(err.contains("cannot remove stale skipped table"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -179,3 +179,42 @@ pub(crate) fn schema_resolution_rules_json() -> serde_json::Value {
     );
     serde_json::Value::Array(vec![serde_json::Value::Object(rule)])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evidence_kind_descriptions_and_schema_json_are_populated() {
+        let descriptions: Vec<&str> = ClaimEvidenceKind::ALL
+            .iter()
+            .map(|kind| kind.description())
+            .collect();
+        for description in &descriptions {
+            assert!(!description.is_empty());
+            assert_ne!(*description, "xyzzy");
+        }
+        assert_ne!(descriptions[0], descriptions[1]);
+        assert_ne!(descriptions[1], descriptions[2]);
+
+        let kinds = schema_evidence_kinds_json();
+        let kinds_arr = kinds.as_array().expect("evidence kinds array");
+        assert_eq!(kinds_arr.len(), ClaimEvidenceKind::ALL.len());
+        assert_eq!(kinds_arr[0]["kind"], "declared_structured_field");
+        assert_eq!(
+            kinds_arr[0]["description"],
+            ClaimEvidenceKind::DeclaredStructuredField.description()
+        );
+
+        let rules = schema_resolution_rules_json();
+        let rules_arr = rules.as_array().expect("resolution rules array");
+        assert_eq!(rules_arr.len(), 1);
+        assert_eq!(rules_arr[0]["rule"], DECLARED_OVER_NAME_INFERRED_RULE);
+        assert!(rules_arr[0]["when"]
+            .as_str()
+            .is_some_and(|s| s.contains("declared_structured_field")));
+        assert!(rules_arr[0]["outcome"]
+            .as_str()
+            .is_some_and(|s| s.contains("status=resolved")));
+    }
+}

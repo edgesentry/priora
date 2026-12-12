@@ -166,4 +166,37 @@ mod tests {
         assert_eq!(claims[0]["value"], "a");
         assert_eq!(claims[1]["value"], "z");
     }
+
+    #[test]
+    fn serializer_renders_edges_and_to_json_string_matches_value() {
+        let summary = DiffSummary {
+            added_edges: vec![DiffEdge {
+                from: "a".to_owned(),
+                to: "b".to_owned(),
+                relation: "uses".to_owned(),
+                asserting_source: "https://example.org/new".to_owned(),
+                old_asserting_source: Some("https://example.org/old".to_owned()),
+            }],
+            removed_edges: vec![DiffEdge {
+                from: "c".to_owned(),
+                to: "d".to_owned(),
+                relation: "describes".to_owned(),
+                asserting_source: "https://example.org/removed".to_owned(),
+                old_asserting_source: None,
+            }],
+            new_or_changed_conflicts: Vec::new(),
+        };
+        let value = summary.to_json();
+        let added = value["added_edges"].as_array().expect("added_edges");
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0]["from"], "a");
+        assert_eq!(added[0]["old_asserting_source"], "https://example.org/old");
+        let removed = value["removed_edges"].as_array().expect("removed_edges");
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0]["to"], "d");
+
+        let json_string = summary.to_json_string().expect("serialize diff summary");
+        let reparsed: Value = serde_json::from_str(&json_string).expect("valid JSON");
+        assert_eq!(reparsed, value);
+    }
 }

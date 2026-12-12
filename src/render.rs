@@ -156,3 +156,41 @@ pub(crate) fn emit_snapshot(input_path: &str, output_path: &str) -> Result<Strin
         .map_err(|error| format!("error: cannot write snapshot '{output_path}': {error}"))?;
     Ok(String::new())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuse_local_overlay_snapshot_rejects_local_ids_and_accepts_public_ids() {
+        let clean = Parser::new(
+            r#"{"nodes":[{"id":"robot:so101","kind":"Robot"}],"edges":[{"from":"a","to":"b","relation":"uses","asserting_source":"https://example.org"}],"conflicts":[]}"#,
+        )
+        .parse()
+        .expect("clean snapshot");
+        refuse_local_overlay_snapshot(&clean, "clean.json").expect("public snapshot allowed");
+
+        let local_node = Parser::new(
+            r#"{"nodes":[{"id":"local:robot","kind":"Robot"}],"edges":[],"conflicts":[]}"#,
+        )
+        .parse()
+        .expect("local node snapshot");
+        let err = refuse_local_overlay_snapshot(&local_node, "local.json")
+            .expect_err("local node id must be refused");
+        assert!(err.contains("local:"));
+
+        let local_edge = Parser::new(
+            r#"{"nodes":[],"edges":[{"from":"a","to":"local:b","relation":"uses","asserting_source":"https://example.org"}],"conflicts":[]}"#,
+        )
+        .parse()
+        .expect("local edge snapshot");
+        assert!(refuse_local_overlay_snapshot(&local_edge, "local_edge.json").is_err());
+
+        let local_conflict = Parser::new(
+            r#"{"nodes":[],"edges":[],"conflicts":[{"id":"local:c","subject":"s","claims":[]}]}"#,
+        )
+        .parse()
+        .expect("local conflict snapshot");
+        assert!(refuse_local_overlay_snapshot(&local_conflict, "local_conflict.json").is_err());
+    }
+}
