@@ -486,12 +486,32 @@ def verify_tap_formula(
         )
 
 
+def resolve_bin_path(raw_bin: str | Path) -> Path:
+    """Resolve --bin from cwd (when a path separator is present) or PATH."""
+    if isinstance(raw_bin, Path):
+        resolved = raw_bin.resolve()
+    elif os.sep in raw_bin or (os.altsep and os.altsep in raw_bin):
+        resolved = Path(raw_bin).resolve()
+    else:
+        found = shutil.which(raw_bin)
+        if found is None:
+            raise SmokeError(f"--bin command not found on PATH: {raw_bin!r}")
+        resolved = Path(found).resolve()
+
+    if not resolved.exists():
+        raise SmokeError(f"--bin path does not exist: {resolved}")
+    if not resolved.is_file():
+        raise SmokeError(f"--bin path is not a file: {resolved}")
+    if not os.access(resolved, os.X_OK):
+        raise SmokeError(f"--bin path is not executable: {resolved}")
+    return resolved
+
+
 def run_smoke(args: argparse.Namespace) -> None:
     for attr in (
         "fixtures_dir",
         "archive",
         "sha256",
-        "bin",
         "tap_formula",
         "macos_sha256",
         "linux_sha256",
@@ -515,6 +535,8 @@ def run_smoke(args: argparse.Namespace) -> None:
         raise SmokeError("either --bin or --archive is required")
     if args.bin is not None and args.archive is not None:
         raise SmokeError("--bin and --archive are mutually exclusive")
+    if args.bin is not None:
+        args.bin = resolve_bin_path(args.bin)
     if args.archive is not None and args.sha256 is None:
         raise SmokeError("--archive requires --sha256")
     if args.fixtures_dir is None:
@@ -542,7 +564,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tag", help="Release tag (for example v0.1.7)")
     parser.add_argument("--archive", type=Path, help="Release .tar.gz archive")
     parser.add_argument("--sha256", type=Path, help="Release .tar.gz.sha256 sidecar")
-    parser.add_argument("--bin", type=Path, help="Pre-installed priora binary path")
+    parser.add_argument("--bin", help="Pre-installed priora binary path or command name")
     parser.add_argument(
         "--fixtures-dir",
         type=Path,
