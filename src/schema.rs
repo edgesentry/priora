@@ -592,6 +592,30 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
                 }
             }),
         );
+        root.insert(
+            "overlay_runtime".to_owned(),
+            serde_json::json!({
+                "description": "The optional runtime object of a priora-local-overlay format_version 1 overlay: local runtime version strings compared with the version strings public sources assert. preflight appends one deterministic section after everything else (after the conditions section when both are stated); --runtime-json prints only this report as one JSON object. A pin-only or conditions-only overlay prints no runtime section and keeps its existing bytes.",
+                "values": "each runtime key maps to a non-empty string; aliases is an optional object mapping a local version string to the public version string it means",
+                "compared_properties": {
+                    "codebase_version": "Dataset codebase_version, for every Dataset that stores it and the pinned Dataset; asserting_source is the dataset's info_json_url",
+                    "environment_version": "SimulationEvaluation environment_version, for every SimulationEvaluation that stores it; asserting_source is the evaluation's source_url"
+                },
+                "matching": "matched only on exact string equality, or exact equality after the alias map; otherwise mismatched. A stored concatenated string is compared whole: no substring, prefix, range, case-folding, or component matching",
+                "unconfirmed": "a missing public value (no asserting_source), a public value with no recorded source URL, and any runtime key that names no stored public property (for example a bare simulator version) are unconfirmed, never matched",
+                "row_fields": {
+                    "node": "{id, kind}: the public Dataset or SimulationEvaluation",
+                    "premise": "the runtime key",
+                    "status": "matched, mismatched, or unconfirmed",
+                    "local": "the overlay string",
+                    "public": "the stored public string, when present",
+                    "alias": "local -> public, only when the alias map produced the match",
+                    "asserting_source": "the public source URL, only when the public value exists",
+                    "reason": "why the row is unconfirmed",
+                    "unresolved_conflict_ids": "unresolved conflicts disputing that node; they stay visible and never change a status"
+                }
+            }),
+        );
     }
     Ok(doc)
 }
