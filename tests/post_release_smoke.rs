@@ -180,7 +180,8 @@ fn post_release_smoke_workflow_is_pinned_and_minimal() {
     assert!(text.contains("contents: read"));
     assert!(!text.contains("contents: write"));
     assert!(text.contains("ubuntu-latest"));
-    assert!(text.contains("macos-14"));
+    assert!(text.contains("macos-15"));
+    assert!(!text.contains("macos-14"));
     assert!(text.contains("workflow_dispatch"));
     assert!(text.contains("types: [published]"));
     assert!(!text.contains("secrets.RELEASE_"));
