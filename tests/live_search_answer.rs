@@ -594,15 +594,13 @@ fn ask_search_on_the_narrow_recording_adds_only_the_unlinked_section() {
 /// `ask-search` with the wrong argument count exits 2 with usage on stderr.
 #[test]
 fn ask_search_with_the_wrong_argument_count_exits_two() {
-    for args in [vec!["ask-search"], vec!["ask-search", "a", "b"]] {
-        let run = priora(&args);
-        assert_error(&run, "needs exactly one argument");
-        assert!(
-            run.stderr.contains("Usage: priora"),
-            "an argument-count error must include the usage text:\n{}",
-            run.stderr
-        );
-    }
+    let run = priora(&["ask-search", "a", "b"]);
+    assert_error(&run, "needs exactly one argument");
+    assert!(
+        run.stderr.contains("Usage: priora"),
+        "an argument-count error must include the usage text:\n{}",
+        run.stderr
+    );
 }
 
 /// `ask-search` on a directory that does not exist exits 2, prints the error

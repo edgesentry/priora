@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::{TcpListener, TcpStream};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -143,7 +145,7 @@ fn intent() -> String {
     fixture("intents/datasets_using_robot.json")
 }
 
-fn priora(args: &[&str]) -> Output {
+fn priora_command() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_priora"));
     for key in [
         "HTTP_PROXY",
@@ -157,7 +159,11 @@ fn priora(args: &[&str]) -> Output {
     ] {
         command.env_remove(key);
     }
-    command.args(args).output().expect("run priora")
+    command
+}
+
+fn priora(args: &[&str]) -> Output {
+    priora_command().args(args).output().expect("run priora")
 }
 
 fn success(output: Output) -> String {
@@ -502,13 +508,26 @@ fn up_to_date_online_cache_downloads_only_the_pointer() {
 }
 
 #[test]
-fn placeholder_default_fails_before_trying_to_run_curl() {
-    let temp = TempDir::new("placeholder");
+fn default_endpoint_targets_real_url_and_overrides_win_in_order() {
+    let temp = TempDir::new("default-endpoint");
     let cache = temp.0.join("cache");
-    let output = Command::new(env!("CARGO_BIN_EXE_priora"))
-        .env("PATH", "")
-        .env_remove("PRIORA_SNAPSHOT_BASE_URL")
-        .env_remove("PRIORA_CACHE_DIR")
+    let bin_dir = temp.0.join("bin");
+    fs::create_dir(&bin_dir).expect("create fake bin dir");
+    let log_path = temp.0.join("curl-args.txt");
+    let fake_curl = bin_dir.join("curl");
+    fs::write(
+        &fake_curl,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexit 22\n",
+            log_path.display()
+        ),
+    )
+    .expect("write fake curl");
+    #[cfg(unix)]
+    fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).expect("chmod fake curl");
+
+    let output = priora_command()
+        .env("PATH", &bin_dir)
         .args([
             "query",
             "--cache-dir",
@@ -517,8 +536,64 @@ fn placeholder_default_fails_before_trying_to_run_curl() {
         ])
         .output()
         .expect("run priora");
-    failure(&output, "set --base-url or PRIORA_SNAPSHOT_BASE_URL");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("placeholder") && !stderr.contains("no published snapshot endpoint"),
+        "unexpected placeholder error:\n{stderr}"
+    );
+    let curl_args = fs::read_to_string(&log_path).expect("fake curl should be invoked");
+    assert!(
+        curl_args.contains("https://snapshots.edgesentry.io/v1/latest/manifest.json"),
+        "expected default endpoint in curl args:\n{curl_args}"
+    );
+    assert!(
+        !curl_args.contains(".invalid"),
+        "unexpected .invalid in curl args:\n{curl_args}"
+    );
     assert!(!cache.exists());
+
+    // PRIORA_SNAPSHOT_BASE_URL overrides compiled-in default, and --base-url overrides env.
+    let (_remote, server) = publish(&temp);
+    let env_cache = temp.0.join("env-cache");
+    let env_output = priora_command()
+        .env("PRIORA_SNAPSHOT_BASE_URL", server.url())
+        .args([
+            "query",
+            "--cache-dir",
+            &env_cache.display().to_string(),
+            &intent(),
+        ])
+        .output()
+        .expect("run priora with env override");
+    let expected = success(env_output);
+
+    server.clear_requests();
+    let flag_cache = temp.0.join("flag-cache");
+    let flag_output = priora_command()
+        .env(
+            "PRIORA_SNAPSHOT_BASE_URL",
+            "https://env-should-not-win.invalid",
+        )
+        .args([
+            "query",
+            "--base-url",
+            &server.url(),
+            "--cache-dir",
+            &flag_cache.display().to_string(),
+            &intent(),
+        ])
+        .output()
+        .expect("run priora with --base-url override");
+    assert_eq!(success(flag_output), expected);
+    assert!(!server.requests().is_empty());
+
+    for subcommand in ["query", "ask-search"] {
+        let help = success(priora(&[subcommand, "--help"]));
+        assert!(help.contains("https://snapshots.edgesentry.io"));
+        assert!(!help.contains("placeholder"));
+        assert!(!help.contains("priora-snapshots.invalid"));
+    }
 }
 
 #[test]

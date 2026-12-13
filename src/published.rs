@@ -18,7 +18,7 @@ use crate::search_index::{
 use crate::sha256::hex_digest;
 use crate::skipped::{read_skipped_bytes, read_skipped_table, SKIPPED_FILE};
 
-pub const DEFAULT_SNAPSHOT_BASE_URL: &str = "https://priora-snapshots.invalid";
+pub const DEFAULT_SNAPSHOT_BASE_URL: &str = "https://snapshots.edgesentry.io";
 const FILES: [&str; 4] = [
     "manifest.json",
     "nodes.parquet",
@@ -503,18 +503,13 @@ fn configured_cache(flag: Option<&str>) -> Result<PathBuf, String> {
 }
 
 fn configured_base(flag: Option<&str>) -> Result<String, String> {
-    let configured = flag
-        .map(str::to_owned)
-        .or_else(|| env::var("PRIORA_SNAPSHOT_BASE_URL").ok())
-        .unwrap_or_else(|| DEFAULT_SNAPSHOT_BASE_URL.to_owned());
-    let base = validate_static_bundle_url(&configured)?;
-    if base == DEFAULT_SNAPSHOT_BASE_URL {
-        return Err(
-            "error: no published snapshot endpoint is configured; set --base-url or PRIORA_SNAPSHOT_BASE_URL (the compiled-in default is a placeholder)\n"
-                .to_owned(),
-        );
-    }
-    Ok(base)
+    let env_url = env::var("PRIORA_SNAPSHOT_BASE_URL").ok();
+    configured_base_from(flag, env_url.as_deref())
+}
+
+fn configured_base_from(flag: Option<&str>, env_url: Option<&str>) -> Result<String, String> {
+    let configured = flag.or(env_url).unwrap_or(DEFAULT_SNAPSHOT_BASE_URL);
+    validate_static_bundle_url(configured)
 }
 
 fn print_reason(reason: &str) {
@@ -732,8 +727,34 @@ pub(crate) fn ask_search_published(options: PublishedOptions<'_>) -> Result<Stri
 
 #[cfg(test)]
 mod tests {
-    use super::numeric_version_cmp;
+    use super::{configured_base_from, numeric_version_cmp, DEFAULT_SNAPSHOT_BASE_URL};
     use std::cmp::Ordering;
+
+    #[test]
+    fn default_snapshot_base_url_is_real_endpoint() {
+        assert_eq!(DEFAULT_SNAPSHOT_BASE_URL, "https://snapshots.edgesentry.io");
+        assert!(!DEFAULT_SNAPSHOT_BASE_URL.contains(".invalid"));
+    }
+
+    #[test]
+    fn configured_base_from_preserves_override_precedence() {
+        assert_eq!(
+            configured_base_from(None, None).as_deref(),
+            Ok("https://snapshots.edgesentry.io")
+        );
+        assert_eq!(
+            configured_base_from(None, Some("https://env.example.org/")).as_deref(),
+            Ok("https://env.example.org")
+        );
+        assert_eq!(
+            configured_base_from(
+                Some("https://flag.example.org/"),
+                Some("https://env.example.org"),
+            )
+            .as_deref(),
+            Ok("https://flag.example.org")
+        );
+    }
 
     #[test]
     fn numeric_dotted_versions_compare_by_components() {
