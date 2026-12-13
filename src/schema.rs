@@ -462,7 +462,7 @@ fn schema_datatype_name(datatype: &Datatype) -> &'static str {
     }
 }
 
-/// Merge relationship property datatypes from the committed native ontology into otg `schema.json`.
+/// Merge relationship property datatypes from the committed LinkML ontology into otg `schema.json`.
 pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
     let mut doc: serde_json::Value = serde_json::from_str(COMMITTED_SCHEMA_JSON)
         .map_err(|error| format!("error: committed schema.json is invalid JSON: {error}"))?;

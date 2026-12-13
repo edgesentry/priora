@@ -43,9 +43,9 @@ jobs:
 
           tar -xf "$TMP/ontographia.tar.gz" -C "$TMP"
 
-          "$TMP/ontographia-${OTG_VERSION}-linux-x86_64/otg" schema ontology/lineage.native.yaml --json-out "$TMP/schema.json" > /dev/null
+          "$TMP/ontographia-${OTG_VERSION}-linux-x86_64/otg" schema ontology/lineage.linkml.yaml --json-out "$TMP/schema.json" > /dev/null
 
-          if ! cmp schema.json "$TMP/schema.json"; then
-            echo "schema.json is stale or hand-edited; regenerate it with: otg schema ontology/lineage.native.yaml --json-out schema.json" >&2
+          if ! diff -u <(jq -S . schema.json) <(jq -S . "$TMP/schema.json"); then
+            echo "schema.json is stale or hand-edited; regenerate it from ontology/lineage.linkml.yaml" >&2
             exit 1
           fi

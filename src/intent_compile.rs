@@ -267,7 +267,7 @@ fn emit_compiled(
 ) -> Result<CompiledQuery, String> {
     let ast = build_ast(_ontology, &validated)
         .map_err(|error| intent_compile_error(intent_path, &error))?;
-    let emitted = emit_query(Dialect::Cypher25, &ast, &validated.params)
+    let emitted = emit_query(Dialect::Cypher25, &ast, validated.params())
         .map_err(|error| intent_compile_error(intent_path, &error))?;
     let params = emitted
         .params
@@ -287,7 +287,7 @@ fn emit_compiled(
 
 fn filter_op_for_param(validated: &ValidatedIntent, param_name: &str) -> Option<FilterOp> {
     let index = param_name.strip_prefix("param_")?.parse::<usize>().ok()?;
-    let intent = &validated.intent;
+    let intent = validated.intent();
     if index < intent.filter.len() {
         return Some(intent.filter[index].op);
     }

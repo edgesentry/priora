@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 // ---- build-time embedded repository assets (no run-time reads from CARGO_MANIFEST_DIR) ----
 
-pub(crate) const ONTOLOGY_NATIVE_YAML: &str = include_str!("../ontology/lineage.native.yaml");
+pub(crate) const ONTOLOGY_LINKML_YAML: &str = include_str!("../ontology/lineage.linkml.yaml");
 
 pub(crate) const SCHEMA_JSON: &str = include_str!("../schema.json");
 
@@ -30,8 +30,8 @@ pub const QUERY_HELP_INTENT_EXAMPLE: &str = QUERY_HELP_TRAVERSE_INTENT_EXAMPLE;
 pub(crate) fn load_committed_ontology() -> Result<ontographia_core::com::CanonicalOntology, String>
 {
     ontographia_adapters::load_ontology(
-        ONTOLOGY_NATIVE_YAML.as_bytes(),
-        Some("ontology/lineage.native.yaml"),
+        ONTOLOGY_LINKML_YAML.as_bytes(),
+        Some("ontology/lineage.linkml.yaml"),
     )
     .map_err(|error| format!("error: cannot load the committed ontology: {error}"))
 }

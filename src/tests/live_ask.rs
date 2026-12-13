@@ -19,7 +19,7 @@ use super::support::*;
 #[test]
 fn the_in_process_compile_equals_each_golden_compiled_intent() {
     let ontology_path = format!(
-        "{}/ontology/lineage.native.yaml",
+        "{}/ontology/lineage.linkml.yaml",
         env!("CARGO_MANIFEST_DIR")
     );
     let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)
