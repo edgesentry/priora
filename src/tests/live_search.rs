@@ -742,7 +742,7 @@ fn the_in_process_compile_equals_each_golden_unlinked_intent() {
     // with them, and each golden query must reach the conflict through the
     // dispute relationship while its NOT EXISTS keeps linked nodes out.
     let ontology_path = format!(
-        "{}/ontology/lineage.native.yaml",
+        "{}/ontology/lineage.linkml.yaml",
         env!("CARGO_MANIFEST_DIR")
     );
     let ontology = ontographia_adapters::load_ontology_from_path(&ontology_path)

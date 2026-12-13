@@ -46,25 +46,31 @@ fn fixture_dir(name: &str) -> String {
 }
 
 #[test]
-fn cargo_manifest_and_lock_pin_ontographia_0_1_12() {
+fn cargo_manifest_and_lock_pin_ontographia() {
     let cargo_toml =
         fs::read_to_string(Path::new(MANIFEST).join("Cargo.toml")).expect("read Cargo.toml");
     assert!(
-        cargo_toml.contains(r#"ontographia-core = { version = "=0.1.12" }"#),
-        "Cargo.toml must pin ontographia-core to =0.1.12"
+        cargo_toml.contains(
+            r#"ontographia-core = { git = "https://github.com/edgesentry/ontographia", rev = "9243376" }"#
+        ),
+        "Cargo.toml must pin ontographia-core to rev 9243376"
     );
     assert!(
-        cargo_toml.contains(r#"ontographia-adapters = { version = "=0.1.12" }"#),
-        "Cargo.toml must pin ontographia-adapters to =0.1.12"
+        cargo_toml.contains(
+            r#"ontographia-adapters = { git = "https://github.com/edgesentry/ontographia", rev = "9243376" }"#
+        ),
+        "Cargo.toml must pin ontographia-adapters to rev 9243376"
     );
 
     let cargo_lock =
         fs::read_to_string(Path::new(MANIFEST).join("Cargo.lock")).expect("read Cargo.lock");
     for crate_name in ["ontographia-core", "ontographia-adapters"] {
-        let needle = format!("name = \"{crate_name}\"\nversion = \"0.1.12\"");
+        let needle = format!(
+            "name = \"{crate_name}\"\nversion = \"0.1.13\"\nsource = \"git+https://github.com/edgesentry/ontographia?rev=9243376#924337699799b8107f23a684e9afe09dd5024d8d\""
+        );
         assert!(
             cargo_lock.contains(&needle),
-            "Cargo.lock must resolve {crate_name} to 0.1.12"
+            "Cargo.lock must resolve {crate_name} to rev 9243376"
         );
     }
 }

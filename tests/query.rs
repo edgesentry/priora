@@ -900,7 +900,7 @@ fn query_real_hardware_validation_absence_matches_ask_hardware_on_bundle() {
 #[test]
 fn the_in_process_compile_equals_golden_query_help_all_datasets() {
     const NAME: &str = "query_help_all_datasets";
-    let ontology_path = Path::new(MANIFEST).join("ontology/lineage.native.yaml");
+    let ontology_path = Path::new(MANIFEST).join("ontology/lineage.linkml.yaml");
     let ontology =
         load_ontology_from_path(&ontology_path).expect("the committed ontology should load");
     let engine = ontographia_core::engine::Engine::new(ontology);

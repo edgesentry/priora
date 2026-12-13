@@ -8,9 +8,9 @@ publish = false
 # In-memory property graph engine (Cypher, no server, no Neo4j) used by `traverse`.
 relate = { version = "1.5.0", default-features = false }
 # Ontographia compiles the committed Intent JSON to parameter-bound Cypher (`ask`);
-# the adapters crate loads the committed native-YAML ontology.
-ontographia-core = { version = "=0.1.12" }
-ontographia-adapters = { version = "=0.1.12" }
+# the adapters crate loads the committed LinkML ontology.
+ontographia-core = { git = "https://github.com/edgesentry/ontographia", rev = "9243376" }
+ontographia-adapters = { git = "https://github.com/edgesentry/ontographia", rev = "9243376" }
 # Parquet tables for `live`/`ask`, at the same major relate-storage uses.
 # Written tables are uncompressed flat optional UTF-8 string columns; Snappy-
 # compressed input can be read. No other compression features are enabled.
