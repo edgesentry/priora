@@ -316,3 +316,46 @@ fn help_documents_the_allowlist_and_length_bounds() {
         assert!(help.contains(required), "help is missing {required:?}");
     }
 }
+
+#[test]
+fn bimanual_feature_names_and_camera_keys_above_256_chars_are_published() {
+    let temp = TempDir::new("bimanual-feature-names");
+    let bundle = temp.0.join("bundle");
+    copy_bundle(&bundle);
+    let long_list = format!("[\"{}\"]", "left_shoulder_pan.pos,".repeat(13) + "end");
+    assert!(long_list.chars().count() > 256 && long_list.chars().count() <= 1024);
+    update_rows(&bundle.join("nodes.parquet"), |rows| {
+        let dataset = rows
+            .iter_mut()
+            .find(|row| value(row, "kind") == Some("Dataset"))
+            .expect("Dataset node");
+        set(dataset, "action_names", &long_list);
+        set(dataset, "state_names", &long_list);
+        set(dataset, "camera_keys", &long_list);
+    });
+    let out = temp.0.join("out");
+    success(publish(&bundle, &out));
+    assert!(out.join("v1/latest/manifest.json").is_file());
+
+    let over_temp = TempDir::new("over-feature-names");
+    let over_bundle = over_temp.0.join("bundle");
+    copy_bundle(&over_bundle);
+    let over_list = "x".repeat(1025);
+    let mut dataset_id = String::new();
+    update_rows(&over_bundle.join("nodes.parquet"), |rows| {
+        let dataset = rows
+            .iter_mut()
+            .find(|row| value(row, "kind") == Some("Dataset"))
+            .expect("Dataset node");
+        dataset_id = value(dataset, "id").expect("Dataset id").to_owned();
+        set(dataset, "action_names", &over_list);
+    });
+    let over_out = over_temp.0.join("out");
+    let stderr = failure(&publish(&over_bundle, &over_out));
+    assert!(
+        stderr.contains(&format!(
+            "nodes.parquet: row '{dataset_id}' column 'action_names' has 1025 characters, limit is 1024"
+        )),
+        "{stderr}"
+    );
+}
