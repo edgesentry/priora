@@ -187,7 +187,12 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("conflict.rs", include_str!("conflict.rs")),
     ("diff_summary.rs", include_str!("diff_summary.rs")),
     ("embedded.rs", include_str!("embedded.rs")),
-    ("evaluations.rs", include_str!("evaluations.rs")),
+    ("evaluations/mod.rs", include_str!("evaluations/mod.rs")),
+    ("evaluations/ask.rs", include_str!("evaluations/ask.rs")),
+    (
+        "evaluations/collect.rs",
+        include_str!("evaluations/collect.rs"),
+    ),
     (
         "hardware_validations/mod.rs",
         include_str!("hardware_validations/mod.rs"),
