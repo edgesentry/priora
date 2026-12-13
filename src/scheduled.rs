@@ -42,10 +42,15 @@ pub(crate) const SCHEDULED_HF_API_REQUESTS: usize = 4
 pub(crate) const SCHEDULED_HF_RESOLVER_REQUESTS: usize =
     7 + 2 * SCHEDULED_HF_DATASETS_CEILING + SCHEDULED_HF_MODELS_CEILING;
 pub(crate) const SCHEDULED_RAW_REQUESTS: usize = 3 + 2 * SCHEDULED_GITHUB_REPOSITORIES_CEILING;
-pub(crate) const SCHEDULED_HTTP_REQUESTS: usize = SCHEDULED_GITHUB_REST_REQUESTS
+pub(crate) const SCHEDULED_NOMINAL_HTTP_REQUESTS: usize = SCHEDULED_GITHUB_REST_REQUESTS
     + SCHEDULED_HF_API_REQUESTS
     + SCHEDULED_HF_RESOLVER_REQUESTS
     + SCHEDULED_RAW_REQUESTS;
+// Headroom for same-host HTTP redirects and transient/rate-limit retries so a
+// full-cap run does not abort on the first redirect hop or retry.
+pub(crate) const SCHEDULED_HTTP_HEADROOM: usize = 136;
+pub(crate) const SCHEDULED_HTTP_REQUESTS: usize =
+    SCHEDULED_NOMINAL_HTTP_REQUESTS + SCHEDULED_HTTP_HEADROOM;
 
 // Fifteen minutes is a policy ceiling for rate-limit waits, not a measured
 // runtime target. The token variable is required; there is no anonymous mode.

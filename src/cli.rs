@@ -363,7 +363,7 @@ Commands:
                                         static HTTP URLs) in-process with no query server
   collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID>
                                         Emit a versioned static bundle from recorded tables or live search;
-                                        scheduled runs searches/so101-scheduled.json with PRIORA_GITHUB_TOKEN and a 264-request, 15-minute budget
+                                        scheduled runs searches/so101-scheduled.json with PRIORA_GITHUB_TOKEN and a 400-request, 15-minute budget
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, evaluation links, and

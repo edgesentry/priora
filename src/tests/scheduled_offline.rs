@@ -12,8 +12,8 @@ use crate::scheduled::{
     ScheduledQuery, SCHEDULED_GITHUB_REPOSITORIES_CEILING, SCHEDULED_GITHUB_REST_REQUESTS,
     SCHEDULED_GITHUB_SEARCHES, SCHEDULED_HF_API_REQUESTS, SCHEDULED_HF_DATASETS_CEILING,
     SCHEDULED_HF_DATASET_SEARCHES, SCHEDULED_HF_MODELS_CEILING, SCHEDULED_HF_MODEL_SEARCHES,
-    SCHEDULED_HF_RESOLVER_REQUESTS, SCHEDULED_HTTP_REQUESTS, SCHEDULED_RAW_REQUESTS,
-    SCHEDULED_WALL_CLOCK_BUDGET,
+    SCHEDULED_HF_RESOLVER_REQUESTS, SCHEDULED_HTTP_HEADROOM, SCHEDULED_HTTP_REQUESTS,
+    SCHEDULED_NOMINAL_HTTP_REQUESTS, SCHEDULED_RAW_REQUESTS, SCHEDULED_WALL_CLOCK_BUDGET,
 };
 use crate::scheduled_fetch::{
     install_scheduled_context, install_scheduled_response_hook, scheduled_curl_args,
@@ -197,7 +197,13 @@ fn full_cap_scheduled_run_issues_exactly_264_requests_with_github_only_tokens() 
     assert_eq!(raw, 35);
     assert_eq!(raw, SCHEDULED_RAW_REQUESTS);
     assert_eq!(requests.len(), 264);
-    assert_eq!(requests.len(), SCHEDULED_HTTP_REQUESTS);
+    assert_eq!(requests.len(), SCHEDULED_NOMINAL_HTTP_REQUESTS);
+    assert_eq!(
+        SCHEDULED_HTTP_REQUESTS,
+        SCHEDULED_NOMINAL_HTTP_REQUESTS + SCHEDULED_HTTP_HEADROOM
+    );
+    assert_eq!(SCHEDULED_HTTP_REQUESTS, 400);
+    assert!(requests.len() <= SCHEDULED_HTTP_REQUESTS);
     assert_eq!(rest + hf_api + resolver + raw, requests.len());
     for (url, sends_token) in requests.iter() {
         assert_eq!(
@@ -207,6 +213,30 @@ fn full_cap_scheduled_run_issues_exactly_264_requests_with_github_only_tokens() 
         );
     }
     assert_eq!(SCHEDULED_WALL_CLOCK_BUDGET, 900);
+}
+
+#[test]
+fn full_cap_scheduled_run_absorbs_redirect_hops_within_http_budget() {
+    let mut responses = full_cap_scheduled_responses();
+    let moved = "https://api.github.com/repos/TheRobotStudio/SO-ARM100/commits/moved";
+    let original = responses
+        .insert(
+            FIRST_URL.to_owned(),
+            redirect_to("/repos/TheRobotStudio/SO-ARM100/commits/moved"),
+        )
+        .expect("pinned first URL response");
+    responses.insert(moved.to_owned(), original);
+
+    let run = run_offline(
+        "full-cap-redirect",
+        responses,
+        "full-cap-redirect-token",
+        SCHEDULED_HTTP_REQUESTS,
+    );
+    run.result
+        .as_ref()
+        .expect("redirect hop should fit within SCHEDULED_HTTP_REQUESTS headroom");
+    assert_eq!(run.log.borrow().len(), SCHEDULED_NOMINAL_HTTP_REQUESTS + 1);
 }
 
 #[test]
