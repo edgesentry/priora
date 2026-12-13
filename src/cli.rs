@@ -212,8 +212,8 @@ Usage: priora ask-search <PARQUET_DIR>
 
 The positional form reads only the local nodes.parquet, edges.parquet, and conflicts.parquet; a \
 stray search-index.parquet is ignored. With no positional, resolve and verify the latest published \
-snapshot exactly like published `query`. --base-url overrides PRIORA_SNAPSHOT_BASE_URL (the \
-compiled-in default is a placeholder), and --cache-dir overrides PRIORA_CACHE_DIR. --offline uses \
+snapshot exactly like published `query`. --base-url overrides PRIORA_SNAPSHOT_BASE_URL (default \
+https://snapshots.edgesentry.io), and --cache-dir overrides PRIORA_CACHE_DIR. --offline uses \
 only the verified cache. Published options cannot be combined with PARQUET_DIR.
 
 When the latest pointer lists a compatible search-index.parquet, fetch it if needed, verify its \
@@ -235,8 +235,8 @@ With two positionals, query a local bundle directory (including a `live-search` 
 directory) without network access. With one positional, fetch and verify the latest published \
 data-format-major-1 snapshot, cache it, and query it; an online failure falls back to a verified \
 cache. --offline makes no network request and requires a usable cache. --base-url overrides \
-PRIORA_SNAPSHOT_BASE_URL; the compiled-in default https://priora-snapshots.invalid is a \
-placeholder and must be overridden. --cache-dir overrides PRIORA_CACHE_DIR, then \
+PRIORA_SNAPSHOT_BASE_URL (default https://snapshots.edgesentry.io). --cache-dir overrides \
+PRIORA_CACHE_DIR, then \
 $XDG_CACHE_HOME/priora, then $HOME/.cache/priora. --explain compiles without reading tables or \
 fetching. The published options cannot be used with the two-positional local form.
 
@@ -547,25 +547,11 @@ fn run_ask_search(args: &[String]) -> Result<String, String> {
         index += 1;
     }
     match positionals.as_slice() {
-        [] => {
-            let result = ask_search_published(PublishedOptions {
-                offline,
-                base_url,
-                cache_dir,
-            });
-            if !published_option
-                && result
-                    .as_ref()
-                    .err()
-                    .is_some_and(|error| error.contains("no published snapshot endpoint"))
-            {
-                Err(format!(
-                    "error: 'ask-search' needs exactly one argument: a Parquet directory\n\n{USAGE}"
-                ))
-            } else {
-                result
-            }
-        }
+        [] => ask_search_published(PublishedOptions {
+            offline,
+            base_url,
+            cache_dir,
+        }),
         [_] if published_option => Err(
             "error: --offline, --base-url and --cache-dir cannot be used with a positional Parquet directory; the one-positional ask-search is local-only\n"
                 .to_owned(),

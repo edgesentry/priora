@@ -800,13 +800,13 @@ fn the_in_process_compile_equals_each_golden_unlinked_intent() {
 
 #[test]
 fn live_search_and_ask_search_follow_the_arity_conventions() {
-    for command in ["live-search", "ask-search"] {
-        let error = run(&args(&[command]))
-            .err()
-            .unwrap_or_else(|| panic!("'{command}' with no argument should fail"));
-        assert!(error.contains("needs exactly one argument"), "{error}");
-        assert!(error.contains("Usage:"), "{error}");
+    let error = run(&args(&["live-search"]))
+        .err()
+        .unwrap_or_else(|| panic!("'live-search' with no argument should fail"));
+    assert!(error.contains("needs exactly one argument"), "{error}");
+    assert!(error.contains("Usage:"), "{error}");
 
+    for command in ["live-search", "ask-search"] {
         let error = run(&args(&[command, "a", "b"]))
             .err()
             .unwrap_or_else(|| panic!("'{command}' with two arguments should fail"));
