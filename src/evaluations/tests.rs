@@ -521,3 +521,62 @@ fn simulation_evaluation_emits_normalised_license_and_license_raw() {
         Some("License Apache-2.0.")
     );
 }
+
+#[test]
+fn evidence_report_includes_recorded_seed_and_score_with_absent_false() {
+    let mut rows = recorded();
+    let evaluation = rows
+        .0
+        .iter_mut()
+        .find(|row| column(row, "kind") == Some("SimulationEvaluation"))
+        .expect("evaluation");
+    set(evaluation, "seed", Some("seed-42"));
+    set(evaluation, "score", Some("0.87"));
+    let bundle = crate::bundle::Bundle {
+        snapshot_id: "latchbench-so101".to_owned(),
+        nodes: rows.0,
+        edges: rows.1,
+        conflicts: rows.2,
+    };
+    let out = super::report::ask_evaluations_report_from_bundle(
+        &bundle,
+        "gr00t-n1.7-latchbench-finetunes",
+        "SO-101",
+    )
+    .expect("report");
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+    let linked = &doc["linked_evaluations"][0];
+    assert_eq!(linked["seed"], "seed-42");
+    assert_eq!(linked["seed_absent"], false);
+    assert_eq!(linked["score"], "0.87");
+    assert_eq!(linked["score_absent"], false);
+}
+
+#[test]
+fn evidence_report_handles_partial_seed_present_score_absent() {
+    let mut rows = recorded();
+    let evaluation = rows
+        .0
+        .iter_mut()
+        .find(|row| column(row, "kind") == Some("SimulationEvaluation"))
+        .expect("evaluation");
+    set(evaluation, "seed", Some("seed-17"));
+    let bundle = crate::bundle::Bundle {
+        snapshot_id: "latchbench-so101".to_owned(),
+        nodes: rows.0,
+        edges: rows.1,
+        conflicts: rows.2,
+    };
+    let out = super::report::ask_evaluations_report_from_bundle(
+        &bundle,
+        "gr00t-n1.7-latchbench-finetunes",
+        "SO-101",
+    )
+    .expect("report");
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
+    let linked = &doc["linked_evaluations"][0];
+    assert_eq!(linked["seed"], "seed-17");
+    assert_eq!(linked["seed_absent"], false);
+    assert!(linked.get("score").is_none());
+    assert_eq!(linked["score_absent"], true);
+}

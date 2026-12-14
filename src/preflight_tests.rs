@@ -194,6 +194,10 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         include_str!("evaluations/collect.rs"),
     ),
     (
+        "evaluations/report.rs",
+        include_str!("evaluations/report.rs"),
+    ),
+    (
         "hardware_validations/mod.rs",
         include_str!("hardware_validations/mod.rs"),
     ),
@@ -1297,6 +1301,7 @@ fn offline_production_modules_cover_all_non_live_src_files() {
         "preflight_tests.rs",
         "conditions_tests.rs",
         "runtime_tests.rs",
+        "evaluations/tests.rs",
     ];
     for relative in production_src_rs_files() {
         if excluded.contains(&relative.as_str())

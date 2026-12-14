@@ -1,0 +1,58 @@
+{
+  "format": "priora-evaluation-evidence",
+  "format_version": "1",
+  "snapshot_id": "so101-evaluation-sources",
+  "model": "gr00t-n1.7-latchbench-finetunes",
+  "robot": "SO-101",
+  "linked_evaluations": [
+    {
+      "model": "gr00t-n1.7-latchbench-finetunes",
+      "evaluation": "latchbench-so101-rj45-insertion",
+      "environment": "isaaclab-so101",
+      "model_version": "GR00T N1.7 v0 and v1 fine-tunes",
+      "environment_version": "IsaacLab-Arena aa36f19 (Isaac Lab submodule bb0c8e1 , Isaac Sim 6.1.0.0) and isaaclab-so101 12a3ecc",
+      "license": "Apache-2.0",
+      "metric": "telemetry-vs-oracle gap-closure",
+      "seed_absent": true,
+      "score_absent": true,
+      "asserting_source": "https://github.com/UD-Y/latchbench/tree/2bcf73de934389b70f99f9b3f36f77a6e87aff90"
+    }
+  ],
+  "unlinked_sources": [
+    {
+      "id": "davidlinjiahao-so101-mujoco-pickplace",
+      "source_url": "https://huggingface.co/davidlinjiahao/lerobot_so101_base_sim_pickplace/tree/6ad4dcb49d9350ca0da352ab044c26f264bf13a7",
+      "missing_required_field": "environment_or_asset_version"
+    },
+    {
+      "id": "lerobot-so101-tabletop-mujoco",
+      "source_url": "https://huggingface.co/lerobot/so101-tabletop-mujoco/tree/e68145d8bd793c27fa2c13e31369a616895c5acb",
+      "missing_required_field": "model_version"
+    },
+    {
+      "id": "nvidia-so101-sim-evaluation",
+      "source_url": "https://docs.nvidia.com/learning/physical-ai/sim-to-real-so-101/latest/11-sim-evaluation.html",
+      "missing_required_field": "environment_or_asset_version"
+    },
+    {
+      "id": "so101-bench-arxiv",
+      "source_url": "https://arxiv.org/abs/2610.36420",
+      "missing_required_field": "model_version"
+    },
+    {
+      "id": "so101-bench-github",
+      "source_url": "https://github.com/5hadytru/so101_bench/tree/470e09e2b66658049e1248378f20ce39bd134ad6",
+      "missing_required_field": "robot-specific environment version"
+    },
+    {
+      "id": "so101-bench-leaderboard",
+      "source_url": "https://so101-bench.github.io/leaderboard/",
+      "missing_required_field": "model_version"
+    },
+    {
+      "id": "so101-bench-project",
+      "source_url": "https://so101-bench.github.io/",
+      "missing_required_field": "environment_or_asset_version"
+    }
+  ]
+}

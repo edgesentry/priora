@@ -9,6 +9,7 @@ use crate::embedded::{
 };
 use crate::parquet::TableRow;
 
+use super::report::require_evaluation_bundle;
 use super::{INTENT, OPENED_EVALUATION_SOURCE_KIND, UNLINKED_INTENT};
 
 pub(crate) struct CompiledUnlinkedEvaluationIntent {
@@ -211,6 +212,7 @@ pub(super) fn answer_rows(
 
 pub(crate) fn ask_evaluations(bundle_dir: &str) -> Result<String, String> {
     let bundle = load_bundle(bundle_dir)?;
+    require_evaluation_bundle(&bundle)?;
     let intent = compile_intent(INTENT)?;
     let mut out = answer_rows(&bundle.nodes, &bundle.edges, &bundle.snapshot_id, &intent)?;
     if bundle_lists_unlinked_sources(&bundle.nodes) {
