@@ -1,5 +1,5 @@
-use crate::ask::ask_parquet_dir;
-use crate::ask_search::ask_search_parquet_dir;
+use crate::ask::ask_parquet_dir_for_robot;
+use crate::ask_search::ask_search_parquet_dir_for_robot;
 use crate::bundle::bundle;
 use crate::collect_search::collect_search;
 use crate::compare::CompareFormat;
@@ -10,11 +10,11 @@ use crate::hardware_validations::{ask_hardware_validations, collect_hardware_val
 use crate::http_bundle::compare_bundle_sources;
 use crate::intent_compile::FILTER_OPERATORS_HELP;
 use crate::live::live_fetch_and_answer;
-use crate::preflight::{preflight_bundle_with_format, PreflightFormat};
+use crate::preflight::{preflight_bundle_with_options, PreflightFormat};
 use crate::publish_layout::publish_layout;
 use crate::publish_upload_plan::publish_upload_plan;
 use crate::published::{ask_search_published, published_snapshot_dir, PublishedOptions};
-use crate::query::{explain_parquet_dir, query_parquet_dir};
+use crate::query::{explain_parquet_dir_for_robot, query_parquet_dir_for_robot};
 use crate::rebuild::rebuild_snapshot;
 use crate::render::{emit_snapshot, list_snapshot};
 use crate::schema::{check_snapshot, print_committed_lineage_schema};
@@ -53,7 +53,7 @@ Traverse directions: out (from_class to to_class), in (to_class to from_class), 
 pub(crate) const PREFLIGHT_HELP: &str = "\
 priora preflight — join a bundle with a local overlay and print the join report
 
-Usage: priora preflight [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
+Usage: priora preflight [--robot <ROBOT_ID>] [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
 
 Reads BUNDLE_DIR's three Parquet tables and the overlay JSON in-process, with no network \
 and nothing written. The overlay format is priora-local-overlay format_version 1, whose \
@@ -238,8 +238,8 @@ non-evaluation bundles, or an unknown model or robot id.
 pub(crate) const ASK_SEARCH_HELP: &str = "\
 priora ask-search — answer the widened search on local tables or a published snapshot
 
-Usage: priora ask-search <PARQUET_DIR>
-       priora ask-search [--offline] [--base-url URL] [--cache-dir DIR]
+Usage: priora ask-search [--robot <ROBOT_ID>] <PARQUET_DIR>
+       priora ask-search [--offline] [--base-url URL] [--cache-dir DIR] [--robot <ROBOT_ID>]
 
 The positional form reads only the local nodes.parquet, edges.parquet, and conflicts.parquet; a \
 stray search-index.parquet is ignored. With no positional, resolve and verify the latest published \
@@ -258,9 +258,9 @@ optional skipped.parquet in the snapshot still appends the `Skipped during colle
 pub(crate) const QUERY_HELP: &str = "\
 priora query — compile a caller Intent and print JSON rows
 
-Usage: priora query <PARQUET_DIR> <INTENT.json>
-       priora query --explain <PARQUET_DIR> <INTENT.json>
-       priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
+Usage: priora query [--robot <ROBOT_ID>] <PARQUET_DIR> <INTENT.json>
+       priora query [--robot <ROBOT_ID>] --explain <PARQUET_DIR> <INTENT.json>
+       priora query [--robot <ROBOT_ID>] [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
 
 With two positionals, query a local bundle directory (including a `live-search` output \
 directory) without network access. With one positional, fetch and verify the latest published \
@@ -473,11 +473,28 @@ fn help_for(args: &[String]) -> String {
     usage_text()
 }
 
+fn set_robot_option<'a>(
+    slot: &mut Option<&'a str>,
+    value: &'a str,
+    help: &str,
+) -> Result<(), String> {
+    if value.is_empty() {
+        return Err(format!(
+            "error: '--robot' value must not be empty\n\n{help}"
+        ));
+    }
+    if slot.replace(value).is_some() {
+        return Err(format!("error: duplicate '--robot' option\n\n{help}"));
+    }
+    Ok(())
+}
+
 fn run_query(args: &[String]) -> Result<String, String> {
     let mut explain = false;
     let mut offline = false;
     let mut base_url = None;
     let mut cache_dir = None;
+    let mut robot_id = None;
     let mut published_option = false;
     let mut positionals = Vec::new();
     let mut index = 1;
@@ -487,6 +504,17 @@ fn run_query(args: &[String]) -> Result<String, String> {
             "--offline" => {
                 offline = true;
                 published_option = true;
+            }
+            "--robot" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    format!("error: '--robot' needs a value\n\n{}", query_help_text())
+                })?;
+                set_robot_option(&mut robot_id, value.as_str(), &query_help_text())?;
+            }
+            arg if arg.starts_with("--robot=") => {
+                let value = &arg["--robot=".len()..];
+                set_robot_option(&mut robot_id, value, &query_help_text())?;
             }
             "--base-url" | "--cache-dir" => {
                 let option = args[index].as_str();
@@ -515,14 +543,14 @@ fn run_query(args: &[String]) -> Result<String, String> {
     match positionals.as_slice() {
         [intent] => {
             if explain {
-                return explain_parquet_dir("", intent);
+                return explain_parquet_dir_for_robot("", intent, robot_id);
             }
             let dir = published_snapshot_dir(PublishedOptions {
                 offline,
                 base_url,
                 cache_dir,
             })?;
-            query_parquet_dir(&dir.to_string_lossy(), intent)
+            query_parquet_dir_for_robot(&dir.to_string_lossy(), intent, robot_id)
         }
         [dir, intent] => {
             if published_option {
@@ -532,9 +560,9 @@ fn run_query(args: &[String]) -> Result<String, String> {
                 );
             }
             if explain {
-                explain_parquet_dir(dir, intent)
+                explain_parquet_dir_for_robot(dir, intent, robot_id)
             } else {
-                query_parquet_dir(dir, intent)
+                query_parquet_dir_for_robot(dir, intent, robot_id)
             }
         }
         _ => Err(format!(
@@ -636,10 +664,45 @@ fn run_ask_evaluations(args: &[String]) -> Result<String, String> {
     }
 }
 
+fn run_ask(args: &[String]) -> Result<String, String> {
+    let mut robot_id = None;
+    let mut positionals = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--robot" => {
+                index += 1;
+                let value = args
+                    .get(index)
+                    .ok_or_else(|| format!("error: '--robot' needs a value\n\n{USAGE}"))?;
+                set_robot_option(&mut robot_id, value.as_str(), USAGE)?;
+            }
+            arg if arg.starts_with("--robot=") => {
+                let value = &arg["--robot=".len()..];
+                set_robot_option(&mut robot_id, value, USAGE)?;
+            }
+            option if option.starts_with('-') => {
+                return Err(format!(
+                    "error: unexpected ask option '{option}'\n\n{USAGE}"
+                ));
+            }
+            _ => positionals.push(args[index].as_str()),
+        }
+        index += 1;
+    }
+    let [dir] = positionals.as_slice() else {
+        return Err(format!(
+            "error: 'ask' needs exactly one argument: a Parquet directory\n\n{USAGE}"
+        ));
+    };
+    ask_parquet_dir_for_robot(dir, robot_id)
+}
+
 fn run_ask_search(args: &[String]) -> Result<String, String> {
     let mut offline = false;
     let mut base_url = None;
     let mut cache_dir = None;
+    let mut robot_id = None;
     let mut published_option = false;
     let mut positionals = Vec::new();
     let mut index = 1;
@@ -648,6 +711,17 @@ fn run_ask_search(args: &[String]) -> Result<String, String> {
             "--offline" => {
                 offline = true;
                 published_option = true;
+            }
+            "--robot" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| {
+                    format!("error: '--robot' needs a value\n\n{ASK_SEARCH_HELP}")
+                })?;
+                set_robot_option(&mut robot_id, value.as_str(), ASK_SEARCH_HELP)?;
+            }
+            arg if arg.starts_with("--robot=") => {
+                let value = &arg["--robot=".len()..];
+                set_robot_option(&mut robot_id, value, ASK_SEARCH_HELP)?;
             }
             "--base-url" | "--cache-dir" => {
                 let option = args[index].as_str();
@@ -672,16 +746,24 @@ fn run_ask_search(args: &[String]) -> Result<String, String> {
         index += 1;
     }
     match positionals.as_slice() {
-        [] => ask_search_published(PublishedOptions {
-            offline,
-            base_url,
-            cache_dir,
-        }),
+        [] => {
+            let options = PublishedOptions {
+                offline,
+                base_url,
+                cache_dir,
+            };
+            if robot_id.is_some() {
+                let dir = published_snapshot_dir(options)?;
+                ask_search_parquet_dir_for_robot(&dir.to_string_lossy(), robot_id)
+            } else {
+                ask_search_published(options)
+            }
+        }
         [_] if published_option => Err(
             "error: --offline, --base-url and --cache-dir cannot be used with a positional Parquet directory; the one-positional ask-search is local-only\n"
                 .to_owned(),
         ),
-        [dir] => ask_search_parquet_dir(dir),
+        [dir] => ask_search_parquet_dir_for_robot(dir, robot_id),
         _ => Err(format!(
             "error: 'ask-search' needs exactly one argument for the local form, or no positional for a published search\n\n{ASK_SEARCH_HELP}"
         )),
@@ -700,12 +782,26 @@ fn compare_format(value: &str) -> Result<CompareFormat, String> {
 
 fn run_preflight(args: &[String]) -> Result<String, String> {
     let mut format = PreflightFormat::Text;
+    let mut robot_id = None;
     let mut paths = Vec::new();
-    for argument in &args[1..] {
+    let mut index = 1;
+    while index < args.len() {
+        let argument = args[index].as_str();
         if argument == "--runtime-json" {
             format = PreflightFormat::RuntimeJson;
+            index += 1;
+        } else if argument == "--robot" {
+            let value = args
+                .get(index + 1)
+                .ok_or_else(|| format!("error: '--robot' needs a value\n\n{PREFLIGHT_HELP}"))?;
+            set_robot_option(&mut robot_id, value.as_str(), PREFLIGHT_HELP)?;
+            index += 2;
+        } else if let Some(value) = argument.strip_prefix("--robot=") {
+            set_robot_option(&mut robot_id, value, PREFLIGHT_HELP)?;
+            index += 1;
         } else {
             paths.push(argument);
+            index += 1;
         }
     }
     if paths.len() != 2 {
@@ -713,7 +809,7 @@ fn run_preflight(args: &[String]) -> Result<String, String> {
             "error: 'preflight' needs exactly two arguments: a bundle directory and an overlay JSON file\n\n{USAGE}"
         ));
     }
-    preflight_bundle_with_format(paths[0], paths[1], format)
+    preflight_bundle_with_options(paths[0], paths[1], format, robot_id)
 }
 
 fn run_compare(args: &[String]) -> Result<String, String> {
@@ -802,14 +898,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             live_fetch_and_answer(&args[1])
         }
-        Some("ask") => {
-            if args.len() != 2 {
-                return Err(format!(
-                    "error: 'ask' needs exactly one argument: a Parquet directory\n\n{USAGE}"
-                ));
-            }
-            ask_parquet_dir(&args[1])
-        }
+        Some("ask") => run_ask(args),
         Some("collect-latchbench") => {
             if args.len() != 3 {
                 return Err(format!(

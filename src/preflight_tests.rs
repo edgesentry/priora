@@ -25,7 +25,8 @@ fn run_preflight_on_joined(bundle: &crate::bundle::Bundle, overlay: &Overlay) ->
         join_bundle(&bundle.nodes, &bundle.edges, &groups, overlay, &robot_id).expect("join");
     let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");
     let (links, models) = run_intents(&mut conn, &intents).expect("intents run");
-    let evaluation_rows = query_evaluation_rows(&mut conn).expect("evaluations");
+    let evaluation_rows = query_evaluation_rows(&mut conn, crate::robot_profile::DEFAULT_ROBOT_ID)
+        .expect("evaluations");
     render_preflight(PreflightReport {
         snapshot_id: &bundle.snapshot_id,
         robot_id: &robot_id,
@@ -115,7 +116,8 @@ fn simulation_evaluation_on_local_overlay_environment_is_affected() {
 
     let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");
     let (links, models) = run_intents(&mut conn, &intents).expect("intents");
-    let evaluation_rows = query_evaluation_rows(&mut conn).expect("evaluations");
+    let evaluation_rows = query_evaluation_rows(&mut conn, crate::robot_profile::DEFAULT_ROBOT_ID)
+        .expect("evaluations");
     let out = render_preflight(PreflightReport {
         snapshot_id: &bundle.snapshot_id,
         robot_id: &robot_id,
@@ -216,6 +218,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ),
     ("query.rs", include_str!("query.rs")),
     ("rebuild.rs", include_str!("rebuild.rs")),
+    ("robot_profile.rs", include_str!("robot_profile.rs")),
     ("runtime.rs", include_str!("runtime.rs")),
     ("render.rs", include_str!("render.rs")),
     ("schema.rs", include_str!("schema.rs")),

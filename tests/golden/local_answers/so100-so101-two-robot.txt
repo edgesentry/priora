@@ -1,0 +1,44 @@
+== ask-search
+Linked to SO-101 (Ontographia intents on Relate):
+  describes robotstudio_so101  The Robot Studio SO101 Description (MJCF)
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md
+  uses      arash2060/so101-generalist-pretrain-v1  arash2060/so101-generalist-pretrain-v1 dataset
+    asserting_source: https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json
+Models derived from datasets linked to SO-101: none
+Unlinked but named SO-101:
+  lerobot/svla_so101_pickplace  lerobot/svla_so101_pickplace dataset
+Unresolved conflicts:
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so100 MJCF
+    status: unresolved
+    claim: 2222222222222222222222222222222222222222 (MJCF derivation step 1)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+    claim: 3333333333333333333333333333333333333333 (MJCF derivation step 2)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF
+    status: unresolved
+    claim: 4444444444444444444444444444444444444444 (MJCF derivation step 1)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md
+    claim: 5555555555555555555555555555555555555555 (MJCF derivation step 2)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md
+== query datasets_using_robot.json exit 0
+[{"id":"arash2060/so101-generalist-pretrain-v1","label":"arash2060/so101-generalist-pretrain-v1 dataset","source":"https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json","unresolved_conflict_ids":[]}]
+== query evaluations_on_robot_environment.json exit 0
+[]
+== query hardware_validations_on_robot.json exit 0
+[]
+== query models_derived_from_robot_datasets.json exit 0
+[]
+== query query_help_all_datasets.json exit 0
+[{"id":"arash2060/so101-generalist-pretrain-v1","label":"arash2060/so101-generalist-pretrain-v1 dataset","unresolved_conflict_ids":[]},{"id":"lerobot/svla_so101_pickplace","label":"lerobot/svla_so101_pickplace dataset","unresolved_conflict_ids":[]},{"id":"recorded/so100-pick-cube","label":"recorded/so100-pick-cube dataset","unresolved_conflict_ids":[]}]
+== query real_hardware_validation_absence_on_robot.json exit 0
+[]
+== query sim_assets_describing_robot.json exit 0
+[{"id":"robotstudio_so101","label":"The Robot Studio SO101 Description (MJCF)","source":"https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md","unresolved_conflict_ids":["menagerie-upstream-commit"]}]
+== query unlinked_datasets_with_conflict.json exit 0
+[]
+== query unlinked_opened_evaluation_sources.json exit 0
+[]
+== query unlinked_opened_hardware_validation_sources.json exit 0
+[]
+== query unlinked_sim_assets_with_conflict.json exit 0
+[{"id":"robotstudio_so100","label":"The Robot Studio SO100 Description (MJCF)","conflict_id":"menagerie-upstream-commit","conflict_subject":"upstream commit of mujoco_menagerie robotstudio_so100 MJCF","unresolved_conflict_ids":["menagerie-upstream-commit"]},{"id":"robotstudio_so100","label":"The Robot Studio SO100 Description (MJCF)","conflict_id":"menagerie-upstream-commit","conflict_subject":"upstream commit of mujoco_menagerie robotstudio_so100 MJCF","unresolved_conflict_ids":["menagerie-upstream-commit"]}]

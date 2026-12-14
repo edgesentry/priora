@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
+use crate::intent_compile::bind_intent_robot_id;
 use crate::parquet::{read_table, row_text, TableRow};
+use crate::robot_profile::DEFAULT_ROBOT_ID;
 use crate::traverse::cypher_ident;
 
 // ---- ask: the committed intents answered on the Parquet tables ----
@@ -107,7 +109,10 @@ fn relate_scalar_value(value: &serde_json::Value) -> Result<Value, String> {
 // Compile the committed intents in-process against the committed ontology.
 // The intents and the ontology are committed with the repository, resolved
 // relative to the manifest directory so the command runs from anywhere.
-fn compile_named_intents(names: &[&str]) -> Result<Vec<CompiledIntent>, String> {
+fn compile_named_intents_for_robot(
+    names: &[&str],
+    target_robot_id: &str,
+) -> Result<Vec<CompiledIntent>, String> {
     let ontology = load_committed_ontology()?;
     let engine = ontographia_core::engine::Engine::new(ontology);
     names
@@ -115,8 +120,9 @@ fn compile_named_intents(names: &[&str]) -> Result<Vec<CompiledIntent>, String> 
         .map(|name| {
             let path = committed_intent_path_label(name);
             let raw = committed_intent_json(name)?;
-            let intent: serde_json::Value = serde_json::from_str(raw)
+            let raw_intent: serde_json::Value = serde_json::from_str(raw)
                 .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
+            let (intent, _) = bind_intent_robot_id(&raw_intent, target_robot_id);
             // The intents' shape is fixed: a chain of traverse steps out from
             // the start class toward the Robot, the first binding its
             // relationship as `link` so its rows can return that edge's
@@ -242,16 +248,28 @@ fn compile_named_intents(names: &[&str]) -> Result<Vec<CompiledIntent>, String> 
         .collect()
 }
 
-// Compile one committed intent through exactly the same validation as `ask`.
-pub(crate) fn compile_intent(name: &str) -> Result<CompiledIntent, String> {
-    compile_named_intents(&[name])?
+// Compile one committed intent for a caller-supplied robot id.
+pub(crate) fn compile_intent_for_robot(
+    name: &str,
+    robot_id: &str,
+) -> Result<CompiledIntent, String> {
+    compile_named_intents_for_robot(&[name], robot_id)?
         .into_iter()
         .next()
         .ok_or_else(|| format!("error: intent '{name}' did not compile"))
 }
 
+// Compile one committed intent through exactly the same validation as `ask`.
+pub(crate) fn compile_intent(name: &str) -> Result<CompiledIntent, String> {
+    compile_intent_for_robot(name, DEFAULT_ROBOT_ID)
+}
+
+pub(crate) fn compile_intents_for_robot(robot_id: &str) -> Result<Vec<CompiledIntent>, String> {
+    compile_named_intents_for_robot(&INTENTS, robot_id)
+}
+
 pub(crate) fn compile_intents() -> Result<Vec<CompiledIntent>, String> {
-    compile_named_intents(&INTENTS)
+    compile_intents_for_robot(DEFAULT_ROBOT_ID)
 }
 
 // The conflicts table rendered in the `render_conflicts` style: one block
@@ -469,17 +487,26 @@ pub(crate) fn render_links_and_models(
     out
 }
 
-// `ask`: answer the committed intents on one Parquet directory, no network.
-pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
+// `ask`: answer the committed intents on one Parquet directory for a given robot id, no network.
+pub(crate) fn ask_parquet_dir_for_robot(
+    parquet_dir: &str,
+    robot_id: Option<&str>,
+) -> Result<String, String> {
     let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
     let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
     let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
 
     let mut conn = load_graph(&nodes, &edges)?;
-    let intents = compile_intents()?;
+    let target_robot = robot_id.unwrap_or(DEFAULT_ROBOT_ID);
+    let intents = compile_intents_for_robot(target_robot)?;
     let robot_id = pinned_robot_id(&intents)?;
     let (links, models) = run_intents(&mut conn, &intents)?;
     let mut out = render_links_and_models(&robot_id, &links, &models);
     out.push_str(&render_unresolved_conflicts(&conflicts)?);
     Ok(out)
+}
+
+// `ask`: answer the committed intents on one Parquet directory, no network.
+pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
+    ask_parquet_dir_for_robot(parquet_dir, None)
 }

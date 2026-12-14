@@ -3,14 +3,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use relate::{Connection, Value};
 
 use crate::ask::{
-    compile_intents, load_graph, pinned_robot_id, relate_value, render_links_and_models,
+    compile_intents_for_robot, load_graph, pinned_robot_id, relate_value, render_links_and_models,
     render_unresolved_conflicts, run_intents, LinkRow,
 };
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
+use crate::intent_compile::bind_intent_robot_id;
 use crate::parquet::{read_table, row_text, TableRow};
-use crate::rebuild::names_so101;
+use crate::robot_profile::{any_robot_named, matches_robot_name, DEFAULT_ROBOT_ID};
 use crate::skipped::{read_skipped_table, render_skipped_section, SkippedCandidate};
 use crate::traverse::cypher_ident;
 
@@ -63,7 +64,9 @@ fn intent_str(
 // one outbound dispute step to the disputed class, the unresolved-status
 // filter on the Conflict, a not_exists sub-pattern pinning the robot id its
 // linked counterpart pins, and the four return columns in the fixed order.
-pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, String> {
+pub(crate) fn compile_unlinked_intents_for_robot(
+    target_robot_id: &str,
+) -> Result<Vec<CompiledUnlinkedIntent>, String> {
     let ontology = load_committed_ontology()?;
     let engine = ontographia_core::engine::Engine::new(ontology);
     UNLINKED_INTENTS
@@ -71,8 +74,9 @@ pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, 
         .map(|name| {
             let path = committed_intent_path_label(name);
             let raw = committed_intent_json(name)?;
-            let intent: serde_json::Value = serde_json::from_str(raw)
+            let raw_intent: serde_json::Value = serde_json::from_str(raw)
                 .map_err(|error| format!("error: invalid intent '{path}': {error}"))?;
+            let (intent, _) = bind_intent_robot_id(&raw_intent, target_robot_id);
             let start = intent
                 .get("start")
                 .ok_or_else(|| format!("error: intent '{path}' names no start class"))?;
@@ -209,6 +213,11 @@ pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, 
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, String> {
+    compile_unlinked_intents_for_robot(DEFAULT_ROBOT_ID)
 }
 
 // One claim row recorded in the conflicts table.
@@ -352,7 +361,7 @@ pub(crate) fn load_conflicts(
             let source_url = column(node, "source_url").unwrap_or("");
             let relationship = match kind {
                 "SimulationAsset" => Some("disputes_asset"),
-                "Dataset" if names_so101(source_url, label) => Some("disputes_dataset"),
+                "Dataset" if any_robot_named(source_url, label) => Some("disputes_dataset"),
                 _ => None,
             }?;
             let source = group
@@ -502,7 +511,7 @@ fn plain_unlinked_named_nodes(
         let id = column(row, "id").unwrap_or("");
         let label = column(row, "label").unwrap_or("");
         let source_url = column(row, "source_url").unwrap_or("");
-        if !names_so101(source_url, label) {
+        if !matches_robot_name(robot_id, source_url, label) {
             continue;
         }
         if linked.contains(&(relation.to_owned(), id.to_owned())) || already.contains(id) {
@@ -528,6 +537,15 @@ fn collect_unlinked_rows(
     edges: &[TableRow],
     links: &[LinkRow],
 ) -> Result<Vec<UnlinkedRow>, String> {
+    let linked_to_other_robot: BTreeSet<&str> = edges
+        .iter()
+        .filter_map(|row| {
+            let relation = column(row, "relation")?;
+            let to = column(row, "to")?;
+            let from = column(row, "from")?;
+            (matches!(relation, "uses" | "describes") && to != robot_id).then_some(from)
+        })
+        .collect();
     let mut rows: Vec<UnlinkedRow> = Vec::new();
     for intent in intents {
         let returned = conn
@@ -540,6 +558,16 @@ fn collect_unlinked_rows(
             let label = row.get(1).and_then(Value::as_string).unwrap_or("");
             let conflict_id = row.get(2).and_then(Value::as_string).unwrap_or("");
             let subject = row.get(3).and_then(Value::as_string).unwrap_or("");
+            if linked_to_other_robot.contains(id) {
+                let source_url = nodes
+                    .iter()
+                    .find(|node| column(node, "id") == Some(id))
+                    .and_then(|node| column(node, "source_url"))
+                    .unwrap_or("");
+                if !matches_robot_name(robot_id, source_url, label) {
+                    continue;
+                }
+            }
             rows.push((
                 id.to_owned(),
                 label.to_owned(),
@@ -602,16 +630,17 @@ pub(crate) struct SearchSections {
 
 // Build the answer once so both the local renderer and the search index use
 // exactly the same intent execution, sorting, deduplication and plain rows.
-pub(crate) fn search_sections(
+pub(crate) fn search_sections_for_robot(
     nodes: &[TableRow],
     edges: &[TableRow],
     conflicts: &[TableRow],
+    target_robot_id: &str,
 ) -> Result<SearchSections, String> {
     let mut conn = load_graph(nodes, edges)?;
     let groups = load_conflicts(&mut conn, nodes, conflicts)?;
-    let intents = compile_intents()?;
+    let intents = compile_intents_for_robot(target_robot_id)?;
     let robot_id = pinned_robot_id(&intents)?;
-    let unlinked_intents = compile_unlinked_intents()?;
+    let unlinked_intents = compile_unlinked_intents_for_robot(target_robot_id)?;
     if unlinked_intents
         .iter()
         .any(|intent| intent.robot_id != robot_id)
@@ -638,6 +667,14 @@ pub(crate) fn search_sections(
     })
 }
 
+pub(crate) fn search_sections(
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
+) -> Result<SearchSections, String> {
+    search_sections_for_robot(nodes, edges, conflicts, DEFAULT_ROBOT_ID)
+}
+
 pub(crate) fn render_search_sections(
     sections: &SearchSections,
     conflicts: &[TableRow],
@@ -658,10 +695,18 @@ pub(crate) fn render_search_sections(
 // network — the earlier linked-asset question over the widened slice, then
 // the unlinked-but-named-SO-101 rows with the unresolved conflict that is
 // why, then every unresolved conflict the recording carries.
-pub(crate) fn ask_search_parquet_dir(parquet_dir: &str) -> Result<String, String> {
+pub(crate) fn ask_search_parquet_dir_for_robot(
+    parquet_dir: &str,
+    robot_id: Option<&str>,
+) -> Result<String, String> {
     let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
     let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
     let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
-    let sections = search_sections(&nodes, &edges, &conflicts)?;
+    let target_robot = robot_id.unwrap_or(DEFAULT_ROBOT_ID);
+    let sections = search_sections_for_robot(&nodes, &edges, &conflicts, target_robot)?;
     render_search_sections(&sections, &conflicts, &read_skipped_table(parquet_dir)?)
+}
+
+pub(crate) fn ask_search_parquet_dir(parquet_dir: &str) -> Result<String, String> {
+    ask_search_parquet_dir_for_robot(parquet_dir, None)
 }

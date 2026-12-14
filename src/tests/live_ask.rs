@@ -31,8 +31,12 @@ fn the_in_process_compile_equals_each_golden_compiled_intent() {
             env!("CARGO_MANIFEST_DIR")
         ))
         .unwrap_or_else(|error| panic!("intent '{name}' should be readable: {error}"));
-        let intent: serde_json::Value = serde_json::from_str(&raw)
+        let raw_intent: serde_json::Value = serde_json::from_str(&raw)
             .unwrap_or_else(|error| panic!("intent '{name}' should be valid JSON: {error}"));
+        let (intent, _) = crate::intent_compile::bind_intent_robot_id(
+            &raw_intent,
+            crate::robot_profile::DEFAULT_ROBOT_ID,
+        );
         let emitted = engine
             .build_from_json(&intent, ontographia_core::emit::Dialect::Cypher25)
             .unwrap_or_else(|error| panic!("intent '{name}' should compile: {error}"));

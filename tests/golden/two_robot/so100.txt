@@ -1,0 +1,51 @@
+== ask-search --robot SO-100
+Linked to SO-100 (Ontographia intents on Relate):
+  describes robotstudio_so100  The Robot Studio SO100 Description (MJCF)
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+  uses      lerobot/svla_so101_pickplace  lerobot/svla_so101_pickplace dataset
+    asserting_source: https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json
+  uses      recorded/so100-pick-cube  recorded/so100-pick-cube dataset
+    asserting_source: https://huggingface.co/datasets/recorded/so100-pick-cube/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/meta/info.json
+Models derived from datasets linked to SO-100: none
+Unlinked but named SO-100: none
+Unresolved conflicts:
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so100 MJCF
+    status: unresolved
+    claim: 2222222222222222222222222222222222222222 (MJCF derivation step 1)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+    claim: 3333333333333333333333333333333333333333 (MJCF derivation step 2)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF
+    status: unresolved
+    claim: 4444444444444444444444444444444444444444 (MJCF derivation step 1)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md
+    claim: 5555555555555555555555555555555555555555 (MJCF derivation step 2)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md
+== query --robot SO-100 datasets_using_robot.json
+[{"id":"lerobot/svla_so101_pickplace","label":"lerobot/svla_so101_pickplace dataset","source":"https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json","unresolved_conflict_ids":[]},{"id":"recorded/so100-pick-cube","label":"recorded/so100-pick-cube dataset","source":"https://huggingface.co/datasets/recorded/so100-pick-cube/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/meta/info.json","unresolved_conflict_ids":[]}]
+== query --robot SO-100 sim_assets_describing_robot.json
+[{"id":"robotstudio_so100","label":"The Robot Studio SO100 Description (MJCF)","source":"https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md","unresolved_conflict_ids":["menagerie-upstream-commit"]}]
+== preflight --robot SO-100
+Preflight so100-menagerie-pin-example on bundle so100-so101-two-robot for SO-100 (Ontographia intents on Relate; local only, nothing written)
+Local pin:
+  local:so100-menagerie-pin-example  pins robotstudio_so100 at 2222222222222222222222222222222222222222
+    pin source_url: https://github.com/TheRobotStudio/SO-ARM100/tree/2222222222222222222222222222222222222222
+Public assets linked to SO-100:
+  describes robotstudio_so100  The Robot Studio SO100 Description (MJCF)
+    asserting_source: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+  uses lerobot/svla_so101_pickplace  lerobot/svla_so101_pickplace dataset
+    asserting_source: https://huggingface.co/datasets/lerobot/svla_so101_pickplace/blob/f641879e22172be7e8161d5e6c1503c2d2feb657/meta/info.json
+  uses recorded/so100-pick-cube  recorded/so100-pick-cube dataset
+    asserting_source: https://huggingface.co/datasets/recorded/so100-pick-cube/blob/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/meta/info.json
+Public models derived from those datasets: none
+Affected public simulation evaluation links: none
+Public real-hardware validation links in the recorded bundle: none
+Unresolved public conflicts on affected assets:
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so100 MJCF
+    claim: 2222222222222222222222222222222222222222 (MJCF derivation step 1)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+      the pin commit equals this claim; the conflict stays unresolved
+    claim: 3333333333333333333333333333333333333333 (MJCF derivation step 2)
+      source_url: https://github.com/google-deepmind/mujoco_menagerie/blob/1111111111111111111111111111111111111111/robotstudio_so100/README.md
+Other unresolved public conflicts (not attached to an affected asset):
+  [menagerie-upstream-commit] upstream commit of mujoco_menagerie robotstudio_so101 MJCF

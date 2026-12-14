@@ -4,7 +4,7 @@ use relate::{Connection, Value};
 
 use crate::ask::load_graph;
 use crate::ask_search::{column, conflict_groups, disputed_node, load_conflicts};
-use crate::intent_compile::{compile_intent_file, explain_json};
+use crate::intent_compile::{compile_intent_file_for_robot, explain_json};
 use crate::parquet::{read_table, TableRow};
 use crate::schema::UNRESOLVED_CONFLICT_IDS_KEY;
 
@@ -164,15 +164,33 @@ fn run_compiled(
     ))
 }
 
-pub(crate) fn explain_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<String, String> {
+pub(crate) fn explain_parquet_dir_for_robot(
+    parquet_dir: &str,
+    intent_path: &str,
+    robot_id: Option<&str>,
+) -> Result<String, String> {
     let _ = parquet_dir;
-    let compiled = compile_intent_file(intent_path)?;
+    let compiled = compile_intent_file_for_robot(intent_path, robot_id)?;
     explain_json(&compiled)
 }
 
-pub(crate) fn query_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<String, String> {
-    let compiled = compile_intent_file(intent_path)?;
+#[cfg(test)]
+pub(crate) fn explain_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<String, String> {
+    explain_parquet_dir_for_robot(parquet_dir, intent_path, None)
+}
+
+pub(crate) fn query_parquet_dir_for_robot(
+    parquet_dir: &str,
+    intent_path: &str,
+    robot_id: Option<&str>,
+) -> Result<String, String> {
+    let compiled = compile_intent_file_for_robot(intent_path, robot_id)?;
     run_compiled(&compiled, parquet_dir)
+}
+
+#[cfg(test)]
+pub(crate) fn query_parquet_dir(parquet_dir: &str, intent_path: &str) -> Result<String, String> {
+    query_parquet_dir_for_robot(parquet_dir, intent_path, None)
 }
 
 #[cfg(test)]

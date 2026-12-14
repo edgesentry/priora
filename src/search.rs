@@ -8,7 +8,8 @@ use crate::live::{
     PINNED_REPOSITORY_IDS,
 };
 use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table};
-use crate::rebuild::{names_so101_text, rebuild_document};
+use crate::rebuild::rebuild_document;
+use crate::robot_profile::any_robot_named_in_text;
 use crate::skipped::{dataset_skip, repository_skip, write_skipped_table, SkippedCandidate};
 
 // ---- live-search: the named committed public search widening the slice ----
@@ -291,7 +292,7 @@ pub(crate) fn asset_admission(readme: &str) -> Admission {
     };
     // The shared name matcher, so a spelling the dataset rule accepts can
     // never differ from the one a repository README admits on.
-    if names_so101_text(readme) {
+    if any_robot_named_in_text(readme) {
         Admission::Asset(format)
     } else {
         Admission::NoName
