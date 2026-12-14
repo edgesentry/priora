@@ -3,7 +3,9 @@ use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::bundle;
 use crate::collect_search::collect_search;
 use crate::compare::CompareFormat;
-use crate::evaluations::{ask_evaluations, collect_evaluations, collect_latchbench};
+use crate::evaluations::{
+    ask_evaluations, ask_evaluations_report, collect_evaluations, collect_latchbench,
+};
 use crate::hardware_validations::{ask_hardware_validations, collect_hardware_validations};
 use crate::http_bundle::compare_bundle_sources;
 use crate::intent_compile::FILTER_OPERATORS_HELP;
@@ -204,6 +206,35 @@ breaking-major transition without moving a frozen major's latest pointer. Invali
 checksums, and argument counts exit 2 without printing a plan.
 ";
 
+pub(crate) const ASK_EVALUATIONS_HELP: &str = "\
+priora ask-evaluations — answer recorded simulation evaluations from an evaluation bundle
+
+Usage: priora ask-evaluations <BUNDLE_DIR>
+       priora ask-evaluations --json --model <MODEL_ID> --robot <ROBOT_ID> <BUNDLE_DIR>
+
+Reads an evaluation bundle produced by `collect-evaluations` or `collect-latchbench` with no \
+network access and without rerunning benchmarks. A search-only bundle (no SimulationEvaluation \
+or OpenedEvaluationSource nodes) fails closed with exit 2 rather than reporting empty evidence.
+
+With no flags, prints the existing text report for linked evaluations and unlinked opened \
+evaluation sources.
+
+With `--json`, both `--model <MODEL_ID>` and `--robot <ROBOT_ID>` are required (`--model=<ID>` \
+and `--robot=<ID>` are also accepted; flags may appear before or after BUNDLE_DIR). Prints one \
+deterministic JSON object (format `priora-evaluation-evidence`, format_version `1`):
+  format, format_version, snapshot_id, model, robot
+  linked_evaluations: array of evaluations linked to the named model and robot, each with \
+`model`, `evaluation`, `environment`, `model_version`, `environment_version`, `license` (when \
+recorded), `metric`, `seed_absent`, `seed` (only when a string was recorded), `score_absent`, \
+`score` (only when a string was recorded), and `asserting_source`.
+  unlinked_sources: robot-scoped array of unlinked opened evaluation sources in the bundle (not \
+attributed to the named model), each with `id`, `source_url`, and `missing_required_field`.
+
+Exit codes: 0 for a valid evaluation bundle and known model/robot pair (including when \
+`linked_evaluations` is empty and `unlinked_sources` is non-empty); 2 for invalid arguments, \
+non-evaluation bundles, or an unknown model or robot id.
+";
+
 pub(crate) const ASK_SEARCH_HELP: &str = "\
 priora ask-search — answer the widened search on local tables or a published snapshot
 
@@ -297,7 +328,7 @@ Usage: priora [OPTIONS]
        priora collect-latchbench <RECORDS.json> <OUT_DIR>
        priora collect-evaluations <RECORDS.json> <OUT_DIR>
        priora collect-hardware-validations <RECORDS.json> <OUT_DIR>
-       priora ask-evaluations <BUNDLE_DIR>
+       priora ask-evaluations [--json --model <MODEL_ID> --robot <ROBOT_ID>] <BUNDLE_DIR>
        priora ask-hardware-validations <BUNDLE_DIR>
        priora live-search <OUT_DIR>
        priora ask-search <PARQUET_DIR>
@@ -336,7 +367,8 @@ Commands:
   collect-hardware-validations <RECORDS.json> <OUT_DIR>
                                         Collect opened hardware validation sources;
                                         link only when a record asserts model and hardware
-  ask-evaluations <BUNDLE_DIR>          Answer the committed simulation evaluation intent
+  ask-evaluations [--json --model <MODEL_ID> --robot <ROBOT_ID>] <BUNDLE_DIR>
+                                        Answer recorded simulation evaluations (see ask-evaluations --help)
   ask-hardware-validations <BUNDLE_DIR> Answer real-hardware validation and absence intents
   live-search <OUT_DIR>                 Fetch metadata only, live and unauthenticated, per the
                                         named committed public search, widening the pinned
@@ -433,6 +465,7 @@ fn help_for(args: &[String]) -> String {
             Some("publish-layout") => return PUBLISH_LAYOUT_HELP.to_owned(),
             Some("publish-upload-plan") => return PUBLISH_UPLOAD_PLAN_HELP.to_owned(),
             Some("query") => return query_help_text(),
+            Some("ask-evaluations") => return ASK_EVALUATIONS_HELP.to_owned(),
             Some("ask-search") => return ASK_SEARCH_HELP.to_owned(),
             _ => {}
         }
@@ -508,6 +541,98 @@ fn run_query(args: &[String]) -> Result<String, String> {
             "error: 'query' needs a Parquet directory and an intent JSON file for a local query, or exactly one intent JSON file for a published query\n\n{}",
             query_help_text()
         )),
+    }
+}
+
+fn run_ask_evaluations(args: &[String]) -> Result<String, String> {
+    let mut json = false;
+    let mut model: Option<&str> = None;
+    let mut robot: Option<&str> = None;
+    let mut positionals = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--json" {
+            json = true;
+            index += 1;
+        } else if arg == "--model" || arg == "--robot" {
+            let value = args
+                .get(index + 1)
+                .ok_or_else(|| format!("error: '{arg}' needs a value\n\n{ASK_EVALUATIONS_HELP}"))?;
+            if value.is_empty() {
+                return Err(format!(
+                    "error: '{arg}' value must not be empty\n\n{ASK_EVALUATIONS_HELP}"
+                ));
+            }
+            let slot = if arg == "--model" {
+                &mut model
+            } else {
+                &mut robot
+            };
+            if slot.replace(value.as_str()).is_some() {
+                return Err(format!(
+                    "error: duplicate '{arg}' option\n\n{ASK_EVALUATIONS_HELP}"
+                ));
+            }
+            index += 2;
+        } else if let Some(value) = arg.strip_prefix("--model=") {
+            if value.is_empty() {
+                return Err(format!(
+                    "error: '--model' value must not be empty\n\n{ASK_EVALUATIONS_HELP}"
+                ));
+            }
+            if model.replace(value).is_some() {
+                return Err(format!(
+                    "error: duplicate '--model' option\n\n{ASK_EVALUATIONS_HELP}"
+                ));
+            }
+            index += 1;
+        } else if let Some(value) = arg.strip_prefix("--robot=") {
+            if value.is_empty() {
+                return Err(format!(
+                    "error: '--robot' value must not be empty\n\n{ASK_EVALUATIONS_HELP}"
+                ));
+            }
+            if robot.replace(value).is_some() {
+                return Err(format!(
+                    "error: duplicate '--robot' option\n\n{ASK_EVALUATIONS_HELP}"
+                ));
+            }
+            index += 1;
+        } else if arg.starts_with('-') {
+            return Err(format!(
+                "error: unexpected ask-evaluations option '{arg}'\n\n{ASK_EVALUATIONS_HELP}"
+            ));
+        } else {
+            positionals.push(arg);
+            index += 1;
+        }
+    }
+
+    let [bundle_dir] = positionals.as_slice() else {
+        return Err(format!(
+            "error: 'ask-evaluations' needs exactly one argument: a bundle directory\n\n{ASK_EVALUATIONS_HELP}"
+        ));
+    };
+
+    if json {
+        let model_id = model.ok_or_else(|| {
+            format!(
+                "error: 'ask-evaluations --json' requires '--model <MODEL_ID>' and '--robot <ROBOT_ID>'\n\n{ASK_EVALUATIONS_HELP}"
+            )
+        })?;
+        let robot_id = robot.ok_or_else(|| {
+            format!(
+                "error: 'ask-evaluations --json' requires '--model <MODEL_ID>' and '--robot <ROBOT_ID>'\n\n{ASK_EVALUATIONS_HELP}"
+            )
+        })?;
+        ask_evaluations_report(bundle_dir, model_id, robot_id)
+    } else if model.is_some() || robot.is_some() {
+        Err(format!(
+            "error: '--model' and '--robot' require '--json'\n\n{ASK_EVALUATIONS_HELP}"
+        ))
+    } else {
+        ask_evaluations(bundle_dir)
     }
 }
 
@@ -701,14 +826,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             }
             collect_evaluations(&args[1], &args[2])
         }
-        Some("ask-evaluations") => {
-            if args.len() != 2 {
-                return Err(format!(
-                    "error: 'ask-evaluations' needs exactly one argument: a bundle directory\n\n{USAGE}"
-                ));
-            }
-            ask_evaluations(&args[1])
-        }
+        Some("ask-evaluations") => run_ask_evaluations(args),
         Some("collect-hardware-validations") => {
             if args.len() != 3 {
                 return Err(format!(
