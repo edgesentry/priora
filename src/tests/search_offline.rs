@@ -6,7 +6,8 @@ use crate::cli::run;
 use crate::json::{text, Json};
 use crate::live::{fetch_hook_installed, install_fetch_hook, pins_manifest, TempDirGuard};
 use crate::parquet::{conflicts_table, edges_table, nodes_table, write_table};
-use crate::rebuild::{names_so101, rebuild_document};
+use crate::rebuild::rebuild_document;
+use crate::robot_profile::matches_robot_name;
 use crate::search::{
     dataset_pins, github_repositories_search_url, live_search_fetch_and_answer,
     load_committed_search, repo_pins, FetchOutcome, FetchedRepo, GITHUB_REST_REQUESTS_CEILING,
@@ -257,7 +258,7 @@ fn a_readme_named_asset_without_the_spelling_still_gets_its_dispute_edge() {
     let source_url = text(&entry, "source_url", "entry").expect("source_url");
     let label = text(&entry, "label", "entry").expect("label");
     assert!(
-        !names_so101(source_url, label),
+        !matches_robot_name("SO-101", source_url, label),
         "the premise: neither '{source_url}' nor '{label}' names SO-101"
     );
     let mut fetched = vec![entry];
@@ -357,7 +358,7 @@ fn a_hyphenated_so_101_dataset_gets_its_conflict_and_dispute_edge() {
     let source_url = text(&entry, "source_url", "entry").expect("source_url");
     let label = text(&entry, "label", "entry").expect("label");
     assert!(
-        names_so101(source_url, label),
+        matches_robot_name("SO-101", source_url, label),
         "the hyphenated spelling must name SO-101: '{source_url}' / '{label}'"
     );
 

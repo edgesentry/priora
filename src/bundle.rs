@@ -6,7 +6,7 @@ use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{read_table, TableRow};
-use crate::rebuild::names_so101_text;
+use crate::robot_profile::matches_resolved_robot;
 use crate::schema::check_texts;
 use crate::skipped::SKIPPED_FILE;
 
@@ -117,15 +117,17 @@ fn node_recorded_urls(row: &TableRow) -> Vec<String> {
         .collect()
 }
 
-// A robot-type conflict blocks a `uses` edge unless a declared claim resolved it to SO-101.
-fn robot_type_disputed(conflicts: &[TableRow], subject: &str) -> bool {
+// A robot-type conflict blocks a `uses` edge unless a declared claim resolved it
+// to the target robot profile.
+fn robot_type_disputed(conflicts: &[TableRow], subject: &str, target_robot: &str) -> bool {
     conflicts
         .iter()
         .filter(|row| column_text(row, "subject") == Some(subject))
         .any(|row| {
-            let resolved_to_so101 = column_text(row, "status") == Some("resolved")
-                && column_text(row, "resolved_value").is_some_and(names_so101_text);
-            !resolved_to_so101
+            let resolved_to_target = column_text(row, "status") == Some("resolved")
+                && column_text(row, "resolved_value")
+                    .is_some_and(|value| matches_resolved_robot(target_robot, value));
+            !resolved_to_target
         })
 }
 
@@ -212,7 +214,7 @@ pub(crate) fn validate_bundle_rows(
                 let subject = format!("robot type of {from}");
                 if !declared {
                     Some("asserting_source does not equal the from-node's info_json_url")
-                } else if robot_type_disputed(conflicts, &subject) {
+                } else if robot_type_disputed(conflicts, &subject, to) {
                     Some("the from-node's robot type is disputed")
                 } else {
                     None
@@ -623,6 +625,7 @@ mod tests {
             "latchbench-so101",
             "so101-evaluation-sources",
             "so101-hardware-validations",
+            "so100-so101-two-robot",
         ] {
             let rows = rows(name);
             assert_eq!(

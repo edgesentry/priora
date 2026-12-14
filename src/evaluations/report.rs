@@ -1,6 +1,4 @@
-use relate::Value;
-
-use crate::ask::{compile_intent, load_graph};
+use crate::ask::{compile_intent_for_robot, load_graph};
 use crate::bundle::{load_bundle, Bundle};
 use crate::parquet::TableRow;
 
@@ -169,19 +167,11 @@ pub(super) fn ask_evaluations_report_from_bundle(
         ));
     }
 
-    let intent = compile_intent(INTENT)?;
-    let mut params = intent.params.clone();
-    let robot_param_key = params
-        .iter()
-        .find_map(|(key, value)| {
-            (value.as_string() == Some(intent.robot_id.as_str())).then(|| key.clone())
-        })
-        .ok_or_else(|| "error: evaluation intent has no bound robot id parameter\n".to_owned())?;
-    params.insert(robot_param_key, Value::String(robot_id.into()));
+    let intent = compile_intent_for_robot(INTENT, robot_id)?;
 
     let mut graph = load_graph(&bundle.nodes, &bundle.edges)?;
     let returned = graph
-        .query_with_params(&intent.query, params)
+        .query_with_params(&intent.query, intent.params.clone())
         .map_err(|error| format!("error: the evaluation intent query failed: {error}\n"))?;
     let columns = &returned.header.columns;
 

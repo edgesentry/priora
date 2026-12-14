@@ -27,7 +27,7 @@
       "alias": "robot",
       "property": "id",
       "op": "eq",
-      "value": "SO-101"
+      "value": "$robot_id"
     }
   ],
   "return": [

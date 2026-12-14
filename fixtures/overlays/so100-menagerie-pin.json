@@ -1,0 +1,10 @@
+{
+  "format": "priora-local-overlay",
+  "format_version": "1",
+  "overlay_id": "so100-menagerie-pin-example",
+  "pin": {
+    "asset": "robotstudio_so100",
+    "commit": "2222222222222222222222222222222222222222",
+    "source_url": "https://github.com/TheRobotStudio/SO-ARM100/tree/2222222222222222222222222222222222222222"
+  }
+}

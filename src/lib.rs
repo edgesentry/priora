@@ -27,6 +27,7 @@ pub use publish_layout::search_index;
 pub mod query;
 pub mod rebuild;
 pub mod render;
+pub mod robot_profile;
 pub mod runtime;
 pub mod scheduled;
 pub mod scheduled_fetch;

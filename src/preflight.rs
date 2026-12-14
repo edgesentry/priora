@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::fs;
 
 use crate::ask::{
-    compile_intent, compile_intents, load_graph, pinned_robot_id, run_intents, LinkRow, ModelRow,
+    compile_intent_for_robot, compile_intents_for_robot, load_graph, pinned_robot_id, run_intents,
+    LinkRow, ModelRow,
 };
 use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup};
 use crate::bundle::load_bundle;
@@ -13,6 +14,7 @@ use crate::conditions::{render_section, Conditions, DatasetScope};
 use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
+use crate::robot_profile::DEFAULT_ROBOT_ID;
 use crate::runtime::{
     read_runtime, render_runtime_json, render_runtime_section, runtime_rows, ReportHeader, Runtime,
 };
@@ -340,8 +342,11 @@ fn row_text_by_column<'a>(row: &'a [Value], columns: &[String], name: &str) -> &
     row.get(index).and_then(Value::as_string).unwrap_or("")
 }
 
-fn query_evaluation_rows(conn: &mut Connection) -> Result<Vec<EvaluationRow>, String> {
-    let intent = compile_intent(EVALUATION_INTENT)?;
+fn query_evaluation_rows(
+    conn: &mut Connection,
+    robot_id: &str,
+) -> Result<Vec<EvaluationRow>, String> {
+    let intent = compile_intent_for_robot(EVALUATION_INTENT, robot_id)?;
     let returned = conn
         .query_with_params(&intent.query, intent.params.clone())
         .map_err(|error| format!("error: the evaluation intent query failed: {error}"))?;
@@ -620,17 +625,19 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
 
 #[cfg(test)]
 pub(crate) fn preflight_bundle(bundle_dir: &str, overlay_path: &str) -> Result<String, String> {
-    preflight_bundle_with_format(bundle_dir, overlay_path, PreflightFormat::Text)
+    preflight_bundle_with_options(bundle_dir, overlay_path, PreflightFormat::Text, None)
 }
 
-pub(crate) fn preflight_bundle_with_format(
+pub(crate) fn preflight_bundle_with_options(
     bundle_dir: &str,
     overlay_path: &str,
     format: PreflightFormat,
+    robot_id: Option<&str>,
 ) -> Result<String, String> {
     let bundle = load_bundle(bundle_dir)?;
     let overlay = read_overlay(overlay_path)?;
-    let intents = compile_intents()?;
+    let target_robot = robot_id.unwrap_or(DEFAULT_ROBOT_ID);
+    let intents = compile_intents_for_robot(target_robot)?;
     let robot_id = pinned_robot_id(&intents)?;
     let groups = conflict_groups(&bundle.conflicts)?;
 
@@ -639,7 +646,7 @@ pub(crate) fn preflight_bundle_with_format(
 
     let mut conn = load_graph(&joined_nodes, &joined_edges)?;
     let (links, models) = run_intents(&mut conn, &intents)?;
-    let evaluation_rows = query_evaluation_rows(&mut conn)?;
+    let evaluation_rows = query_evaluation_rows(&mut conn, &robot_id)?;
 
     if format == PreflightFormat::RuntimeJson {
         let runtime = overlay.runtime.as_ref().ok_or_else(|| {

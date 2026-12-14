@@ -42,15 +42,17 @@ pub(crate) const SCHEDULED_HF_API_REQUESTS: usize = 4
 pub(crate) const SCHEDULED_HF_RESOLVER_REQUESTS: usize =
     7 + 2 * SCHEDULED_HF_DATASETS_CEILING + SCHEDULED_HF_MODELS_CEILING;
 pub(crate) const SCHEDULED_RAW_REQUESTS: usize = 3 + 2 * SCHEDULED_GITHUB_REPOSITORIES_CEILING;
-pub(crate) const SCHEDULED_NOMINAL_HTTP_REQUESTS: usize = SCHEDULED_GITHUB_REST_REQUESTS
+pub const SCHEDULED_NOMINAL_HTTP_REQUESTS: usize = SCHEDULED_GITHUB_REST_REQUESTS
     + SCHEDULED_HF_API_REQUESTS
     + SCHEDULED_HF_RESOLVER_REQUESTS
     + SCHEDULED_RAW_REQUESTS;
 // Headroom for same-host HTTP redirects and transient/rate-limit retries so a
 // full-cap run does not abort on the first redirect hop or retry.
 pub(crate) const SCHEDULED_HTTP_HEADROOM: usize = 136;
-pub(crate) const SCHEDULED_HTTP_REQUESTS: usize =
+pub const SCHEDULED_HTTP_REQUESTS: usize =
     SCHEDULED_NOMINAL_HTTP_REQUESTS + SCHEDULED_HTTP_HEADROOM;
+/// Named request cap for the scheduled search definition (`searches/so101-scheduled.json`).
+pub const SCHEDULED_REQUEST_CAP: usize = SCHEDULED_HTTP_REQUESTS;
 
 // Fifteen minutes is a policy ceiling for rate-limit waits, not a measured
 // runtime target. The token variable is required; there is no anonymous mode.
@@ -67,6 +69,7 @@ pub(crate) struct ScheduledQuery {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ScheduledDefinition {
+    pub(crate) request_cap: usize,
     pub(crate) hf_datasets: Vec<ScheduledQuery>,
     pub(crate) hf_models: Vec<ScheduledQuery>,
     pub(crate) github_repositories: Vec<ScheduledQuery>,
@@ -144,6 +147,33 @@ fn read_queries(
     Ok(queries)
 }
 
+fn read_request_cap(doc: &Json, path: &str) -> Result<usize, String> {
+    let raw = doc.get("request_cap").ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no 'request_cap'")
+    })?;
+    let Json::Num(number) = raw else {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a 'request_cap' that is not a number"
+        ));
+    };
+    let value = number.parse::<usize>().map_err(|_| {
+        format!(
+            "error: scheduled search definition '{path}' names a 'request_cap' of {number}, which is not a whole number"
+        )
+    })?;
+    if value == 0 {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a 'request_cap' of 0; a positive cap is required"
+        ));
+    }
+    if value > SCHEDULED_REQUEST_CAP {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a 'request_cap' of {value}, over the hard ceiling of {SCHEDULED_REQUEST_CAP}"
+        ));
+    }
+    Ok(value)
+}
+
 // Every entry is validated and every ceiling refuses overflow; no value is
 // clamped to make an over-budget definition appear valid.
 pub(crate) fn load_scheduled_definition(
@@ -153,6 +183,7 @@ pub(crate) fn load_scheduled_definition(
     let doc = Parser::new(text)
         .parse()
         .map_err(|error| format!("error: invalid scheduled search definition '{path}': {error}"))?;
+    let request_cap = read_request_cap(&doc, path)?;
     let hf = doc.get("huggingface").ok_or_else(|| {
         format!("error: scheduled search definition '{path}' names no 'huggingface' search")
     })?;
@@ -160,6 +191,7 @@ pub(crate) fn load_scheduled_definition(
         format!("error: scheduled search definition '{path}' names no 'github' search")
     })?;
     Ok(ScheduledDefinition {
+        request_cap,
         hf_datasets: read_queries(
             hf,
             "datasets",

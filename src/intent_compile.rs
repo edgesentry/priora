@@ -8,6 +8,7 @@ use relate::Value;
 
 use crate::ask::relate_param_value;
 use crate::embedded::load_committed_ontology;
+use crate::robot_profile::{DEFAULT_ROBOT_ID, ROBOT_ID_PARAM};
 use crate::schema::{looks_like_datetime, UNRESOLVED_CONFLICT_IDS_KEY};
 
 pub(crate) const FILTER_OPERATORS_HELP: &str = "\
@@ -231,15 +232,78 @@ fn collect_rel_aliases(intent: &Intent) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn compile_intent_value(
+fn replace_robot_id_in_filter_array(filters: &mut [serde_json::Value], robot_id: &str) -> bool {
+    let mut replaced = false;
+    for filter in filters {
+        let Some(value) = filter.get_mut("value") else {
+            continue;
+        };
+        if value.as_str() == Some(ROBOT_ID_PARAM) {
+            *value = serde_json::Value::String(robot_id.to_owned());
+            replaced = true;
+        } else if let Some(items) = value.as_array_mut() {
+            for item in items {
+                if item.as_str() == Some(ROBOT_ID_PARAM) {
+                    *item = serde_json::Value::String(robot_id.to_owned());
+                    replaced = true;
+                }
+            }
+        }
+    }
+    replaced
+}
+
+/// Substitute `$robot_id` placeholders in an Intent JSON with `robot_id`.
+/// Returns the bound Intent JSON and whether any placeholder was replaced.
+pub(crate) fn bind_intent_robot_id(
+    intent_json: &serde_json::Value,
+    robot_id: &str,
+) -> (serde_json::Value, bool) {
+    let mut bound = intent_json.clone();
+    let mut replaced = false;
+    if let Some(filters) = bound
+        .get_mut("filter")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        if replace_robot_id_in_filter_array(filters, robot_id) {
+            replaced = true;
+        }
+    }
+    if let Some(not_exists) = bound
+        .get_mut("not_exists")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for sub in not_exists {
+            if let Some(filters) = sub
+                .get_mut("filter")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                if replace_robot_id_in_filter_array(filters, robot_id) {
+                    replaced = true;
+                }
+            }
+        }
+    }
+    (bound, replaced)
+}
+
+pub(crate) fn compile_intent_value_for_robot(
     intent_path: &str,
     intent_json: &serde_json::Value,
+    robot_id: Option<&str>,
 ) -> Result<CompiledQuery, String> {
+    let target_robot = robot_id.unwrap_or(DEFAULT_ROBOT_ID);
+    let (bound_json, replaced) = bind_intent_robot_id(intent_json, target_robot);
+    if robot_id.is_some() && !replaced {
+        return Err(format!(
+            "error: '--robot' was supplied, but intent '{intent_path}' has no '{ROBOT_ID_PARAM}' parameter"
+        ));
+    }
     let ontology = load_committed_ontology()?;
-    let intent: Intent = serde_json::from_value(intent_json.clone()).map_err(|error| {
+    let intent: Intent = serde_json::from_value(bound_json.clone()).map_err(|error| {
         format!("error: invalid intent '{intent_path}': {error}\n{FILTER_OPERATORS_HELP}")
     })?;
-    validate_return_as_names(intent_path, intent_json)?;
+    validate_return_as_names(intent_path, &bound_json)?;
     validate_filters_in_json(
         &ontology,
         intent_path,
@@ -248,15 +312,18 @@ pub(crate) fn compile_intent_value(
     )?;
     let validated = validate_intent(&ontology, intent)
         .map_err(|error| intent_compile_error(intent_path, &error))?;
-    emit_compiled(intent_path, intent_json, &ontology, validated)
+    emit_compiled(intent_path, &bound_json, &ontology, validated)
 }
 
-pub(crate) fn compile_intent_file(intent_path: &str) -> Result<CompiledQuery, String> {
+pub(crate) fn compile_intent_file_for_robot(
+    intent_path: &str,
+    robot_id: Option<&str>,
+) -> Result<CompiledQuery, String> {
     let raw = std::fs::read_to_string(intent_path)
         .map_err(|error| format!("error: cannot read intent '{intent_path}': {error}"))?;
     let intent_json: serde_json::Value = serde_json::from_str(&raw)
         .map_err(|error| format!("error: invalid intent '{intent_path}': {error}"))?;
-    compile_intent_value(intent_path, &intent_json)
+    compile_intent_value_for_robot(intent_path, &intent_json, robot_id)
 }
 
 fn emit_compiled(

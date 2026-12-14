@@ -6,6 +6,9 @@ use crate::front_matter::{
     push_license_fields,
 };
 use crate::json::{obj, serialize_snapshot, string_value, text, Json, Parser};
+use crate::robot_profile::{
+    matching_name_profiles, profile_by_id, profile_for_robot_type, RobotProfile,
+};
 
 // ---- rebuild: the snapshot reconstructed from pinned public metadata ----
 //
@@ -20,30 +23,31 @@ use crate::json::{obj, serialize_snapshot, string_value, text, Json, Parser};
 // extracted from those pinned bytes, so a changed pin changes the rebuild and
 // a missing one fails it.
 
-// The robot the pinned assertions attach their edges to. Both edge rules
-// below say which robot that is; the manifest must list it as a Robot node,
-// because the rebuild never invents one.
-const SO101_ROBOT_ID: &str = "SO-101";
-
-// The Robot the manifest lists, to which source-stated assertions attach.
+// The Robots the manifest lists, to which source-stated assertions attach.
+// The manifest must list at least one Robot node, because rebuild never invents one.
 struct PinnedRobot<'a> {
     id: &'a str,
 }
 
-fn manifest_robot(entries: &[Json]) -> Result<PinnedRobot<'_>, String> {
+fn manifest_robots(entries: &[Json]) -> Result<Vec<PinnedRobot<'_>>, String> {
+    let mut robots = Vec::new();
     for entry in entries {
         let Some(id) = entry.get("id").and_then(Json::as_str) else {
             continue;
         };
-        if id != SO101_ROBOT_ID || entry.get("kind").and_then(Json::as_str) != Some("Robot") {
+        if entry.get("kind").and_then(Json::as_str) != Some("Robot") {
             continue;
         }
         text(entry, "source_url", &format!("Robot '{id}'"))?;
-        return Ok(PinnedRobot { id });
+        robots.push(PinnedRobot { id });
     }
-    Err(format!(
-        "error: the manifest lists no Robot '{SO101_ROBOT_ID}' for the pinned assertions to attach to"
-    ))
+    if robots.is_empty() {
+        return Err(
+            "error: the manifest lists no Robot node for the pinned assertions to attach to"
+                .to_owned(),
+        );
+    }
+    Ok(robots)
 }
 
 // The repository a GitHub tree URL points at, the `owner/name` a README link
@@ -65,8 +69,7 @@ fn github_repo_name(source_url: &str) -> &str {
 }
 
 // The `owner/name` a Hugging Face dataset URL points at, as the repository
-// name a robot-type conflict's subject carries: `lerobot/svla_so101_pickplace`
-// for the dataset 1 pin.
+// name a robot-type conflict's subject carries.
 fn dataset_repo_name(source_url: &str) -> &str {
     match source_url.rsplit_once("/datasets/") {
         Some((_, name)) => name.trim_end_matches('/'),
@@ -101,29 +104,33 @@ fn manifest_datasets(entries: &[Json]) -> Result<Vec<PinnedDataset>, String> {
     Ok(datasets)
 }
 
-// Does a text name SO-101 in either of its spellings, `so101` or
-// `so-101`, case folded? One matcher serves every rule that reads a
-// name — the dataset rule below, the repository admission rule, and the
-// dispute-edge rule — so the spellings cannot drift apart again.
-pub(crate) fn names_so101_text(text: &str) -> bool {
-    let lowered = text.to_lowercase();
-    lowered.contains("so101") || lowered.contains("so-101")
-}
-
-// One README line states the asset describes SO-101 when it carries the whole
-// word "description" and either robot-name spelling, both case-insensitively.
-fn states_so101_description(line: &str) -> bool {
+// One README line states the asset describes a robot when it carries the whole
+// word "description" and any of that robot profile's name spellings.
+fn states_robot_description(line: &str, profile: &RobotProfile) -> bool {
     line.split(|character: char| !character.is_ascii_alphanumeric())
         .any(|word| word.eq_ignore_ascii_case("description"))
-        && names_so101_text(line)
+        && profile.names_text(line)
 }
 
-// Does the dataset's own name — repository URL or label — say so101, in
-// either spelling? The same rule the conflict recording uses, so a
-// dispute edge the widened answer follows only ever reaches a node whose
-// own name says so101.
-pub(crate) fn names_so101(source_url: &str, label: &str) -> bool {
-    names_so101_text(source_url) || names_so101_text(label)
+fn overview_commit_for_robots<'a>(
+    readme: &'a str,
+    robots: &[PinnedRobot<'_>],
+) -> (Option<&'a str>, Option<&'static str>) {
+    let mut first_model_file = None;
+    for robot in robots {
+        let Some(profile) = profile_by_id(robot.id) else {
+            continue;
+        };
+        for model_file in profile.overview_model_files {
+            if first_model_file.is_none() {
+                first_model_file = Some(*model_file);
+            }
+            if let Some(commit) = overview_commit(readme, model_file) {
+                return (Some(commit), Some(*model_file));
+            }
+        }
+    }
+    (None, first_model_file)
 }
 
 // One pinned file, read out of the pins directory exactly as committed.
@@ -136,11 +143,11 @@ fn read_pin(pins_dir: &str, relative: &str) -> Result<String, String> {
 // A Dataset node from its manifest entry plus the pinned card and info.json.
 // The license is normalised to SPDX from the card's front-matter value
 // (with the raw upstream value kept in license_raw) and the
-// codebase_version the info.json's own string; a robot_type of
-// so101_follower asserts a `uses` edge to the Robot, a robot_type of
-// so100_follower asserts nothing, and a so100_follower on a dataset whose
-// own name says so101 — in either spelling — is the recorded
-// disagreement, not an assertion. A manifest entry without a `card` reads
+// codebase_version the info.json's own string; a declared robot_type that
+// matches a configured robot profile asserts a `uses` edge to that Robot when
+// the manifest lists it, while a dataset whose own name implies a different
+// configured robot profile records a `dataset-robot-type` disagreement rather
+// than inventing an assertion. A manifest entry without a `card` reads
 // no license: the recorded properties stay what the pinned files alone
 // assert. The scene conditions the info.json states (fps with its raw
 // number text and typed numeric column, camera keys, action and state
@@ -150,7 +157,7 @@ fn rebuild_dataset(
     pins_dir: &str,
     entry: &Json,
     name: &str,
-    robot: &PinnedRobot<'_>,
+    robots: &[PinnedRobot<'_>],
     edges: &mut Vec<Json>,
     conflicts: &mut Vec<Json>,
 ) -> Result<Json, String> {
@@ -193,33 +200,44 @@ fn rebuild_dataset(
     }
 
     if let Some(robot_type) = info.get("robot_type").and_then(Json::as_str) {
-        if robot_type == "so101_follower" {
-            edges.push(obj(vec![
-                ("from", string_value(id)),
-                ("to", string_value(robot.id)),
-                ("relation", string_value("uses")),
-                ("asserting_source", string_value(info_json_url)),
-            ]));
+        let declared_profile = profile_for_robot_type(robot_type);
+        if let Some(profile) = declared_profile {
+            if let Some(robot) = robots.iter().find(|robot| robot.id == profile.id) {
+                edges.push(obj(vec![
+                    ("from", string_value(id)),
+                    ("to", string_value(robot.id)),
+                    ("relation", string_value("uses")),
+                    ("asserting_source", string_value(info_json_url)),
+                ]));
+            }
         }
-        if robot_type == "so100_follower" && names_so101(source_url, label) {
-            conflicts.push(conflict_json(
-                "dataset-robot-type",
-                &format!("robot type of {}", dataset_repo_name(source_url)),
-                &[
-                    ConflictClaim {
-                        value: "SO-101 (repository name implies SO-101)".to_owned(),
-                        source_url: source_url.to_owned(),
-                        evidence_kind: ClaimEvidenceKind::InferredFromName,
-                    },
-                    ConflictClaim {
-                        value: format!(
-                            "{robot_type} (meta/info.json declares robot_type {robot_type})"
-                        ),
-                        source_url: info_json_url.to_owned(),
-                        evidence_kind: ClaimEvidenceKind::DeclaredStructuredField,
-                    },
-                ],
-            ));
+        if declared_profile.is_some() {
+            for named_profile in matching_name_profiles(source_url, label) {
+                if declared_profile.is_some_and(|profile| profile.id == named_profile.id) {
+                    continue;
+                }
+                conflicts.push(conflict_json(
+                    "dataset-robot-type",
+                    &format!("robot type of {}", dataset_repo_name(source_url)),
+                    &[
+                        ConflictClaim {
+                            value: format!(
+                                "{} (repository name implies {})",
+                                named_profile.id, named_profile.id
+                            ),
+                            source_url: source_url.to_owned(),
+                            evidence_kind: ClaimEvidenceKind::InferredFromName,
+                        },
+                        ConflictClaim {
+                            value: format!(
+                                "{robot_type} (meta/info.json declares robot_type {robot_type})"
+                            ),
+                            source_url: info_json_url.to_owned(),
+                            evidence_kind: ClaimEvidenceKind::DeclaredStructuredField,
+                        },
+                    ],
+                ));
+            }
         }
     }
     Ok(obj(fields))
@@ -298,13 +316,14 @@ fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, Strin
 // derivation source is the upstream commit; two different derivation source
 // citations are the recorded disagreement, neither picked as a winner. One
 // citation form without the other fails the rebuild. A README line containing
-// the whole word "description" and SO-101/SO101 asserts `describes` in prose,
-// recorded on the node and grounded in the README URL the manifest records.
+// the whole word "description" and a robot profile's name spelling asserts
+// `describes` in prose, recorded on the node and grounded in the README URL
+// the manifest records.
 fn rebuild_simulation_asset(
     pins_dir: &str,
     entry: &Json,
     name: &str,
-    robot: &PinnedRobot<'_>,
+    robots: &[PinnedRobot<'_>],
     edges: &mut Vec<Json>,
     conflicts: &mut Vec<Json>,
 ) -> Result<Json, String> {
@@ -323,8 +342,8 @@ fn rebuild_simulation_asset(
     }
     // The same kind of source-stated evidence the Menagerie rule reads: the
     // README states the asset's format — MJCF first, then URDF — and the
-    // search admits a repository only on that evidence plus a name for
-    // SO-101, so both spellings can appear on a widened slice.
+    // search admits a repository only on that evidence plus a configured robot
+    // profile name, so both spellings can appear on a widened slice.
     let stated_format = if readme.contains("MJCF") {
         Some("MJCF")
     } else if readme.contains("URDF") {
@@ -345,19 +364,32 @@ fn rebuild_simulation_asset(
         fields.push(("format", string_value(asset_format)));
     }
 
-    if readme.lines().any(states_so101_description) {
-        let readme_url = text(entry, "readme_url", name)?;
-        fields.push((
-            "describes_evidence_kind",
-            string_value(ClaimEvidenceKind::StatedInProse.as_str()),
-        ));
-        fields.push(("describes_asserting_source", string_value(readme_url)));
-        edges.push(obj(vec![
-            ("from", string_value(id)),
-            ("to", string_value(robot.id)),
-            ("relation", string_value("describes")),
-            ("asserting_source", string_value(readme_url)),
-        ]));
+    for robot in robots {
+        let Some(profile) = profile_by_id(robot.id) else {
+            continue;
+        };
+        if readme
+            .lines()
+            .any(|line| states_robot_description(line, profile))
+        {
+            let readme_url = text(entry, "readme_url", name)?;
+            if !fields
+                .iter()
+                .any(|(key, _)| *key == "describes_evidence_kind")
+            {
+                fields.push((
+                    "describes_evidence_kind",
+                    string_value(ClaimEvidenceKind::StatedInProse.as_str()),
+                ));
+                fields.push(("describes_asserting_source", string_value(readme_url)));
+            }
+            edges.push(obj(vec![
+                ("from", string_value(id)),
+                ("to", string_value(robot.id)),
+                ("relation", string_value("describes")),
+                ("asserting_source", string_value(readme_url)),
+            ]));
+        }
     }
 
     // The Overview link and derivation citations describe different commits.
@@ -366,7 +398,7 @@ fn rebuild_simulation_asset(
     // disagreement. A README that cites neither marker (a search-fetched
     // URDF asset's page, say) asserts neither property; one marker without
     // the other is exactly the missing citation that fails the rebuild.
-    let overview = overview_commit(&readme, "so101_new_calib.xml");
+    let (overview, expected_model_file) = overview_commit_for_robots(&readme, robots);
     let derivations = derivation_commits(&readme);
     match (overview, derivations.as_slice()) {
         (None, []) => {}
@@ -376,17 +408,15 @@ fn rebuild_simulation_asset(
             ));
         }
         (None, _) => {
+            let model_file = expected_model_file.unwrap_or("model XML");
             return Err(format!(
-                "error: {name}'s pinned README does not link 'so101_new_calib.xml' at an upstream commit"
-            ))
+                "error: {name}'s pinned README does not link '{model_file}' at an upstream commit"
+            ));
         }
         (Some(overview), derivations) => {
             let readme_url = text(entry, "readme_url", name)?;
             fields.push(("overview_commit", string_value(overview)));
-            fields.push((
-                "overview_commit_asserting_source",
-                string_value(readme_url),
-            ));
+            fields.push(("overview_commit_asserting_source", string_value(readme_url)));
 
             let mut unique = Vec::new();
             for commit in derivations {
@@ -396,10 +426,7 @@ fn rebuild_simulation_asset(
             }
             if let [upstream] = unique.as_slice() {
                 fields.push(("upstream_commit", string_value(upstream)));
-                fields.push((
-                    "upstream_commit_asserting_source",
-                    string_value(readme_url),
-                ));
+                fields.push(("upstream_commit_asserting_source", string_value(readme_url)));
             } else {
                 let subject = match stated_format {
                     Some(asset_format) => format!(
@@ -458,7 +485,7 @@ pub(crate) fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
         .ok_or_else(|| {
             format!("error: pins manifest '{manifest_path}' is missing a 'nodes' array")
         })?;
-    let robot = manifest_robot(entries)?;
+    let robots = manifest_robots(entries)?;
     let datasets = manifest_datasets(entries)?;
 
     let mut nodes: Vec<Json> = Vec::new();
@@ -471,7 +498,7 @@ pub(crate) fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
         };
         let node = match text(entry, "kind", &name)? {
             "Dataset" => {
-                rebuild_dataset(pins_dir, entry, &name, &robot, &mut edges, &mut conflicts)?
+                rebuild_dataset(pins_dir, entry, &name, &robots, &mut edges, &mut conflicts)?
             }
             "Model" => rebuild_model(pins_dir, entry, &name, &datasets, &mut edges)?,
             "Robot" => rebuild_robot(pins_dir, entry, &name)?,
@@ -479,7 +506,7 @@ pub(crate) fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
                 pins_dir,
                 entry,
                 &name,
-                &robot,
+                &robots,
                 &mut edges,
                 &mut conflicts,
             )?,

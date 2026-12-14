@@ -13,7 +13,8 @@ use crate::scheduled::{
     SCHEDULED_GITHUB_SEARCHES, SCHEDULED_HF_API_REQUESTS, SCHEDULED_HF_DATASETS_CEILING,
     SCHEDULED_HF_DATASET_SEARCHES, SCHEDULED_HF_MODELS_CEILING, SCHEDULED_HF_MODEL_SEARCHES,
     SCHEDULED_HF_RESOLVER_REQUESTS, SCHEDULED_HTTP_HEADROOM, SCHEDULED_HTTP_REQUESTS,
-    SCHEDULED_NOMINAL_HTTP_REQUESTS, SCHEDULED_RAW_REQUESTS, SCHEDULED_WALL_CLOCK_BUDGET,
+    SCHEDULED_NOMINAL_HTTP_REQUESTS, SCHEDULED_RAW_REQUESTS, SCHEDULED_REQUEST_CAP,
+    SCHEDULED_WALL_CLOCK_BUDGET,
 };
 use crate::scheduled_fetch::{
     install_scheduled_context, install_scheduled_response_hook, scheduled_curl_args,
@@ -716,4 +717,45 @@ fn private_repository_results_are_dropped_without_naming_them() {
             "{file}"
         );
     }
+}
+
+#[test]
+fn scheduled_definition_names_its_request_cap_and_holds_recorded_full_cap_run() {
+    let definition = load_committed_scheduled().expect("committed scheduled definition");
+    assert_eq!(definition.request_cap, SCHEDULED_REQUEST_CAP);
+    assert_eq!(SCHEDULED_REQUEST_CAP, SCHEDULED_HTTP_REQUESTS);
+
+    let mut missing_cap: serde_json::Value =
+        serde_json::from_str(SEARCH_SO101_SCHEDULED_JSON).expect("scheduled JSON");
+    missing_cap
+        .as_object_mut()
+        .expect("object root")
+        .remove("request_cap");
+    let err = load_scheduled_definition(&missing_cap.to_string(), "missing-cap")
+        .expect_err("missing request_cap must be refused");
+    assert!(err.contains("request_cap"), "{err}");
+
+    let mut over_cap: serde_json::Value =
+        serde_json::from_str(SEARCH_SO101_SCHEDULED_JSON).expect("scheduled JSON");
+    over_cap["request_cap"] = serde_json::json!(SCHEDULED_REQUEST_CAP + 1);
+    let err = load_scheduled_definition(&over_cap.to_string(), "over-cap")
+        .expect_err("over-ceiling request_cap must be refused");
+    assert!(
+        err.contains(&SCHEDULED_REQUEST_CAP.to_string()),
+        "error must name the cap constant: {err}"
+    );
+
+    let run = run_offline(
+        "named-request-cap",
+        full_cap_scheduled_responses(),
+        "cap-token",
+        definition.request_cap,
+    );
+    run.result.as_ref().expect("full-cap run within named cap");
+    let total = run.log.borrow().len();
+    assert_eq!(total, SCHEDULED_NOMINAL_HTTP_REQUESTS);
+    assert!(
+        total <= SCHEDULED_REQUEST_CAP,
+        "full-cap run made {total} requests, over SCHEDULED_REQUEST_CAP ({SCHEDULED_REQUEST_CAP})"
+    );
 }
