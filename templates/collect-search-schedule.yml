@@ -2,7 +2,7 @@
 # in your fork or downstream deployment repo (paths: paste under `.github/workflows/`).
 # Automated agents must not edit files under `.github/workflows/`.
 #
-# Scheduled refresh of searches/so101-scheduled.json (#43, #46), bounded to 400
+# Scheduled refresh of searches/so101-scheduled.json (#43, #46, #194), bounded to 950
 # HTTP requests and 15 minutes and requiring the configured token secret, then
 # uploads the bundle directory as an artifact.
 # Publication always emits a dry-run plan. Only an explicit manual upload request

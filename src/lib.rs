@@ -2,6 +2,7 @@
 
 pub mod ask;
 pub mod ask_search;
+pub mod attribution;
 pub mod bundle;
 pub mod cli;
 pub mod collect_search;

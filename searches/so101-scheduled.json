@@ -1,6 +1,7 @@
 {
-  "request_cap": 400,
+  "request_cap": 950,
   "huggingface": {
+    "request_cap": 780,
     "datasets": [
       {
         "query": "so101",
@@ -9,16 +10,25 @@
       {
         "query": "so100",
         "limit": 15
+      },
+      {
+        "query": "lerobot",
+        "limit": 80
       }
     ],
     "models": [
       {
         "query": "so101",
         "limit": 15
+      },
+      {
+        "query": "lerobot",
+        "limit": 40
       }
     ]
   },
   "github": {
+    "request_cap": 80,
     "repositories": [
       {
         "query": "so101 urdf in:name,description,readme",
@@ -29,5 +39,10 @@
         "limit": 8
       }
     ]
+  },
+  "mujoco_menagerie": {
+    "request_cap": 90,
+    "repository": "google-deepmind/mujoco_menagerie",
+    "limit": 30
   }
 }

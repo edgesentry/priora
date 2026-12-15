@@ -181,6 +181,7 @@ fn golden_matches_committed_expected_output() {
 const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("ask.rs", include_str!("ask.rs")),
     ("ask_search.rs", include_str!("ask_search.rs")),
+    ("attribution.rs", include_str!("attribution.rs")),
     ("bundle.rs", include_str!("bundle.rs")),
     ("cli.rs", include_str!("cli.rs")),
     ("collect_search.rs", include_str!("collect_search.rs")),

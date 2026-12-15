@@ -3,6 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
 use crate::bundle::{load_bundle, validate_snapshot_id, TABLES};
 use crate::embedded::{SCHEMA_JSON, SNAPSHOT_COMPAT_JSON};
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
@@ -27,7 +28,7 @@ fn staging_name(snapshot_id: &str) -> String {
 struct Table {
     name: &'static str,
     bytes: Vec<u8>,
-    rows: usize,
+    rows: Option<usize>,
 }
 
 struct OutputFile {
@@ -46,7 +47,9 @@ fn checksum(bytes: &[u8], rows: Option<usize>) -> Json {
 fn table_checksum(table: &Table, include_rows: bool) -> Json {
     let mut fields = vec![("sha256", string_value(&hex_digest(&table.bytes)))];
     if include_rows {
-        fields.push(("rows", Json::Num(table.rows.to_string())));
+        if let Some(rows) = table.rows {
+            fields.push(("rows", Json::Num(rows.to_string())));
+        }
     }
     if table.name == INDEX_FILE {
         fields.push(("format", string_value(INDEX_FORMAT)));
@@ -287,12 +290,16 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
         let path = Path::new(bundle_dir).join(name);
         let bytes = fs::read(&path)
             .map_err(|error| format!("error: cannot read table '{}': {error}\n", path.display()))?;
-        tables.push(Table { name, bytes, rows });
+        tables.push(Table {
+            name,
+            bytes,
+            rows: Some(rows),
+        });
     }
     tables.push(Table {
         name: INDEX_FILE,
         bytes: index_bytes,
-        rows: index_rows.len(),
+        rows: Some(index_rows.len()),
     });
     if skipped_path.is_file() {
         let bytes = fs::read(&skipped_path).map_err(|error| {
@@ -304,7 +311,23 @@ pub(crate) fn publish_layout(bundle_dir: &str, out_dir: &str) -> Result<String, 
         tables.push(Table {
             name: SKIPPED_FILE,
             bytes,
-            rows: skipped.len(),
+            rows: Some(skipped.len()),
+        });
+    }
+    let attribution_path = Path::new(bundle_dir).join(ATTRIBUTION_FILE);
+    if attribution_path.is_file() {
+        let bytes = fs::read(&attribution_path).map_err(|error| {
+            format!(
+                "error: cannot read '{}': {error}\n",
+                attribution_path.display()
+            )
+        })?;
+        validate_attribution_bytes(&bytes, &attribution_path.display().to_string())
+            .map_err(|error| format!("{error}\n"))?;
+        tables.push(Table {
+            name: ATTRIBUTION_FILE,
+            bytes,
+            rows: None,
         });
     }
     let (snapshot_manifest, pointer) = manifests(&bundle.snapshot_id, &tables)?;
@@ -695,7 +718,7 @@ mod tests {
             .map(|(index, name)| Table {
                 name,
                 bytes: vec![index as u8; index + 1],
-                rows: index,
+                rows: Some(index),
             })
             .collect::<Vec<_>>();
         let (snapshot, pointer) = manifests("unit-snapshot", &tables).expect("manifests");

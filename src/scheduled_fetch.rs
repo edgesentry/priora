@@ -17,11 +17,73 @@ use crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET;
 const MAX_ATTEMPTS: usize = 3;
 static NEXT_CURL_TEMP: AtomicUsize = AtomicUsize::new(0);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ScheduledSource {
+    HuggingFace,
+    GitHub,
+    MujocoMenagerie,
+}
+
+impl ScheduledSource {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::HuggingFace => "huggingface",
+            Self::GitHub => "github",
+            Self::MujocoMenagerie => "mujoco_menagerie",
+        }
+    }
+
+    pub(crate) fn for_url(url: &str) -> Self {
+        if url_host(url) == Some("huggingface.co") {
+            Self::HuggingFace
+        } else if url.contains("/google-deepmind/mujoco_menagerie/")
+            && !url.contains("robotstudio_so101")
+        {
+            Self::MujocoMenagerie
+        } else {
+            Self::GitHub
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SourceBudgets {
+    pub(crate) huggingface: usize,
+    pub(crate) github: usize,
+    pub(crate) mujoco_menagerie: usize,
+}
+
+impl SourceBudgets {
+    pub(crate) const fn scheduled_default() -> Self {
+        Self {
+            huggingface: crate::scheduled::SCHEDULED_HF_REQUEST_CAP,
+            github: crate::scheduled::SCHEDULED_GITHUB_REQUEST_CAP,
+            mujoco_menagerie: crate::scheduled::SCHEDULED_MENAGERIE_REQUEST_CAP,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn uniform(budget: usize) -> Self {
+        Self {
+            huggingface: budget,
+            github: budget,
+            mujoco_menagerie: budget,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScheduledResponse {
     pub(crate) status: u16,
     pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: String,
+    pub(crate) raw_bytes: Option<Vec<u8>>,
+}
+
+impl ScheduledResponse {
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.raw_bytes.unwrap_or_else(|| self.body.into_bytes())
+    }
 }
 
 type Now = Box<dyn Fn() -> u64>;
@@ -31,6 +93,10 @@ pub(crate) struct ScheduledContext {
     token: String,
     request_budget: usize,
     requests: usize,
+    source_budgets: SourceBudgets,
+    hf_requests: usize,
+    github_requests: usize,
+    menagerie_requests: usize,
     started_at: u64,
     now: Now,
     sleep: Sleeper,
@@ -53,6 +119,10 @@ impl ScheduledContext {
             token,
             request_budget: crate::scheduled::SCHEDULED_HTTP_REQUESTS,
             requests: 0,
+            source_budgets: SourceBudgets::scheduled_default(),
+            hf_requests: 0,
+            github_requests: 0,
+            menagerie_requests: 0,
             started_at: now,
             now: Box::new(unix_seconds),
             sleep: Box::new(|seconds| std::thread::sleep(Duration::from_secs(seconds))),
@@ -70,11 +140,34 @@ impl ScheduledContext {
         now: impl Fn() -> u64 + 'static,
         sleep: impl Fn(u64) + 'static,
     ) -> Self {
+        Self::for_test_with_source_caps(
+            token,
+            request_budget,
+            SourceBudgets::uniform(request_budget),
+            retrieved_at,
+            now,
+            sleep,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_with_source_caps(
+        token: &str,
+        request_budget: usize,
+        source_budgets: SourceBudgets,
+        retrieved_at: &str,
+        now: impl Fn() -> u64 + 'static,
+        sleep: impl Fn(u64) + 'static,
+    ) -> Self {
         let started_at = now();
         Self {
             token: token.to_owned(),
             request_budget,
             requests: 0,
+            source_budgets,
+            hf_requests: 0,
+            github_requests: 0,
+            menagerie_requests: 0,
             started_at,
             now: Box::new(now),
             sleep: Box::new(sleep),
@@ -274,14 +367,17 @@ fn curl_fetch(url: &str, token: &str) -> Result<ScheduledResponse, String> {
         .map_err(|_| format!("error: curl returned an invalid HTTP status for '{url}'"))?;
     let header_text = fs::read_to_string(&headers_path)
         .map_err(|error| format!("error: cannot read curl headers for '{url}': {error}"))?;
-    let body = fs::read(&body_path)
+    let body_bytes = fs::read(&body_path)
         .map_err(|error| format!("error: cannot read curl body for '{url}': {error}"))?;
-    let body = String::from_utf8(body)
-        .map_err(|_| format!("error: '{url}' returned bytes that are not UTF-8"))?;
+    let (body, raw_bytes) = match String::from_utf8(body_bytes) {
+        Ok(text) => (text, None),
+        Err(error) => (String::new(), Some(error.into_bytes())),
+    };
     Ok(ScheduledResponse {
         status,
         headers: parse_headers(&header_text),
         body,
+        raw_bytes,
     })
 }
 
@@ -297,12 +393,12 @@ fn transport(url: &str, token: &str) -> Result<ScheduledResponse, String> {
     curl_fetch(url, token)
 }
 
-fn begin_attempt() -> Result<String, String> {
+fn begin_attempt(url: &str) -> Result<String, String> {
     SCHEDULED_CONTEXT.with(|slot| {
         let mut slot = slot.borrow_mut();
         let context = slot
             .as_mut()
-            .expect("scheduled_fetch_text checks the context before fetching");
+            .expect("scheduled_fetch checks the context before fetching");
         if let Some(error) = &context.fatal_error {
             return Err(error.clone());
         }
@@ -314,7 +410,29 @@ fn begin_attempt() -> Result<String, String> {
             context.fatal_error = Some(error.clone());
             return Err(error);
         }
+        let source = ScheduledSource::for_url(url);
+        let (source_count, source_budget) = match source {
+            ScheduledSource::HuggingFace => {
+                (&mut context.hf_requests, context.source_budgets.huggingface)
+            }
+            ScheduledSource::GitHub => {
+                (&mut context.github_requests, context.source_budgets.github)
+            }
+            ScheduledSource::MujocoMenagerie => (
+                &mut context.menagerie_requests,
+                context.source_budgets.mujoco_menagerie,
+            ),
+        };
+        if *source_count == source_budget {
+            let error = format!(
+                "error: scheduled collection exceeds its {source_budget}-request {} HTTP budget",
+                source.as_str()
+            );
+            context.fatal_error = Some(error.clone());
+            return Err(error);
+        }
         context.requests += 1;
+        *source_count += 1;
         Ok(context.token.clone())
     })
 }
@@ -427,19 +545,32 @@ fn redirect_target(url: &str, response: &ScheduledResponse) -> Result<String, St
     Ok(target)
 }
 
+fn response_contains_token(response: &ScheduledResponse, token: &str) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    if response.body.contains(token) {
+        return true;
+    }
+    response.raw_bytes.as_deref().is_some_and(|bytes| {
+        let needle = token.as_bytes();
+        !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle)
+    })
+}
+
 // One logical fetch. Every HTTP attempt, redirect hops included, is counted
 // against the request budget; curl itself never follows a redirect.
-fn fetch_scheduled(first_url: &str) -> Result<String, String> {
+fn fetch_scheduled_response(first_url: &str) -> Result<ScheduledResponse, String> {
     let mut current = first_url.to_owned();
     let mut hops = 0;
     let mut attempt = 0;
     loop {
         let url = current.as_str();
         attempt += 1;
-        let token = begin_attempt()?;
+        let token = begin_attempt(url)?;
         let response = transport(url, &token).map_err(|error| redact_token(error, &token))?;
         remember_headers(&response.headers);
-        if !token.is_empty() && response.body.contains(&token) {
+        if response_contains_token(&response, &token) {
             let error = format!(
                 "error: '{url}' returned the scheduled credential; refusing to use that response"
             );
@@ -447,7 +578,7 @@ fn fetch_scheduled(first_url: &str) -> Result<String, String> {
             return Err(error);
         }
         if (200..300).contains(&response.status) {
-            return Ok(response.body);
+            return Ok(response);
         }
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             hops += 1;
@@ -477,9 +608,28 @@ fn fetch_scheduled(first_url: &str) -> Result<String, String> {
     }
 }
 
+fn fetch_scheduled(first_url: &str) -> Result<String, String> {
+    let response = fetch_scheduled_response(first_url)?;
+    if let Some(bytes) = response.raw_bytes {
+        String::from_utf8(bytes)
+            .map_err(|_| format!("error: '{first_url}' returned bytes that are not UTF-8"))
+    } else {
+        Ok(response.body)
+    }
+}
+
+fn fetch_scheduled_bytes(first_url: &str) -> Result<Vec<u8>, String> {
+    Ok(fetch_scheduled_response(first_url)?.into_bytes())
+}
+
 pub(crate) fn scheduled_fetch_text(url: &str) -> Option<Result<String, String>> {
     let installed = SCHEDULED_CONTEXT.with(|slot| slot.borrow().is_some());
     installed.then(|| fetch_scheduled(url))
+}
+
+pub(crate) fn scheduled_fetch_bytes(url: &str) -> Option<Result<Vec<u8>, String>> {
+    let installed = SCHEDULED_CONTEXT.with(|slot| slot.borrow().is_some());
+    installed.then(|| fetch_scheduled_bytes(url))
 }
 
 pub(crate) fn scheduled_redact_error(error: String) -> String {

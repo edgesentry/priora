@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, DirEntry};
 use std::path::{Path, PathBuf};
 
+use crate::attribution::ATTRIBUTION_FILE;
 use crate::bundle::TABLES;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::search_index::INDEX_FILE;
@@ -332,7 +333,7 @@ fn snapshot_objects(
             }
         }
         let actual = actual.iter().map(name).collect::<Result<Vec<_>, _>>()?;
-        for optional in [SKIPPED_FILE, INDEX_FILE] {
+        for optional in [SKIPPED_FILE, INDEX_FILE, ATTRIBUTION_FILE] {
             let present = actual.iter().any(|file| file == optional);
             let listed = listed_checksum(&manifest, optional, &manifest_path)?.is_some();
             if present != listed {

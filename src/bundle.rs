@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
 use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
@@ -575,6 +576,19 @@ pub(crate) fn bundle(
                 destination.display()
             )
         })?;
+    }
+    let attribution_source = bundle_path(parquet_dir, ATTRIBUTION_FILE);
+    if attribution_source.is_file() {
+        let bytes = fs::read(&attribution_source).map_err(|error| {
+            format!(
+                "error: cannot read '{}': {error}",
+                attribution_source.display()
+            )
+        })?;
+        validate_attribution_bytes(&bytes, &attribution_source.display().to_string())?;
+        let destination = bundle_path(bundle_dir, ATTRIBUTION_FILE);
+        fs::write(&destination, bytes)
+            .map_err(|error| format!("error: cannot write '{}': {error}", destination.display()))?;
     }
     let counts = [nodes.len(), edges.len(), conflicts.len()];
     fs::write(

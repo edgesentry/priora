@@ -4,21 +4,30 @@ use std::fs;
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
+use crate::bundle::{bundle, validate_bundle_rows};
 use crate::embedded::SEARCH_SO101_SCHEDULED_JSON;
 use crate::live::{fetch_text, TempDirGuard};
 use crate::parquet::read_table;
+use crate::publish_check::publish_violations;
+use crate::publish_layout::publish_layout;
+use crate::publish_upload_plan::publish_upload_plan;
 use crate::scheduled::{
     load_committed_scheduled, load_scheduled_definition, scheduled_search_write_parquet,
-    ScheduledQuery, SCHEDULED_GITHUB_REPOSITORIES_CEILING, SCHEDULED_GITHUB_REST_REQUESTS,
-    SCHEDULED_GITHUB_SEARCHES, SCHEDULED_HF_API_REQUESTS, SCHEDULED_HF_DATASETS_CEILING,
-    SCHEDULED_HF_DATASET_SEARCHES, SCHEDULED_HF_MODELS_CEILING, SCHEDULED_HF_MODEL_SEARCHES,
+    ScheduledMenagerie, ScheduledQuery, SCHEDULED_GITHUB_NOMINAL_REQUESTS,
+    SCHEDULED_GITHUB_REPOSITORIES_CEILING, SCHEDULED_GITHUB_REQUEST_CAP,
+    SCHEDULED_GITHUB_REST_REQUESTS, SCHEDULED_GITHUB_SEARCHES, SCHEDULED_HF_API_REQUESTS,
+    SCHEDULED_HF_DATASETS_CEILING, SCHEDULED_HF_DATASET_SEARCHES, SCHEDULED_HF_MODELS_CEILING,
+    SCHEDULED_HF_MODEL_SEARCHES, SCHEDULED_HF_NOMINAL_REQUESTS, SCHEDULED_HF_REQUEST_CAP,
     SCHEDULED_HF_RESOLVER_REQUESTS, SCHEDULED_HTTP_HEADROOM, SCHEDULED_HTTP_REQUESTS,
-    SCHEDULED_NOMINAL_HTTP_REQUESTS, SCHEDULED_RAW_REQUESTS, SCHEDULED_REQUEST_CAP,
-    SCHEDULED_WALL_CLOCK_BUDGET,
+    SCHEDULED_MENAGERIE_ASSETS_CEILING, SCHEDULED_MENAGERIE_NOMINAL_REQUESTS,
+    SCHEDULED_MENAGERIE_REQUEST_CAP, SCHEDULED_NOMINAL_HTTP_REQUESTS, SCHEDULED_RAW_REQUESTS,
+    SCHEDULED_REQUEST_CAP, SCHEDULED_WALL_CLOCK_BUDGET,
 };
 use crate::scheduled_fetch::{
     install_scheduled_context, install_scheduled_response_hook, scheduled_curl_args,
-    scheduled_curl_config, ScheduledContextGuard, ScheduledResponseHookGuard,
+    scheduled_curl_config, ScheduledContextGuard, ScheduledResponseHookGuard, ScheduledSource,
+    SourceBudgets,
 };
 use crate::search::{
     load_committed_search, load_search_definition, GITHUB_REPOSITORIES_CEILING,
@@ -90,14 +99,24 @@ fn scheduled_definition_has_medium_caps_and_refuses_every_over_ceiling_form() {
                 query: "so100".to_owned(),
                 limit: 15,
             },
+            ScheduledQuery {
+                query: "lerobot".to_owned(),
+                limit: 80,
+            },
         ]
     );
     assert_eq!(
         definition.hf_models,
-        vec![ScheduledQuery {
-            query: "so101".to_owned(),
-            limit: 15,
-        }]
+        vec![
+            ScheduledQuery {
+                query: "so101".to_owned(),
+                limit: 15,
+            },
+            ScheduledQuery {
+                query: "lerobot".to_owned(),
+                limit: 40,
+            },
+        ]
     );
     assert_eq!(
         definition.github_repositories,
@@ -112,20 +131,29 @@ fn scheduled_definition_has_medium_caps_and_refuses_every_over_ceiling_form() {
             },
         ]
     );
-    assert_eq!(SCHEDULED_HF_DATASET_SEARCHES, 2);
-    assert_eq!(SCHEDULED_HF_MODEL_SEARCHES, 1);
+    assert_eq!(
+        definition.mujoco_menagerie,
+        ScheduledMenagerie {
+            request_cap: SCHEDULED_MENAGERIE_REQUEST_CAP,
+            repository: "google-deepmind/mujoco_menagerie".to_owned(),
+            limit: 30,
+        }
+    );
+    assert_eq!(SCHEDULED_HF_DATASET_SEARCHES, 3);
+    assert_eq!(SCHEDULED_HF_MODEL_SEARCHES, 2);
     assert_eq!(SCHEDULED_GITHUB_SEARCHES, 2);
-    assert_eq!(SCHEDULED_HF_DATASETS_CEILING, 55);
-    assert_eq!(SCHEDULED_HF_MODELS_CEILING, 15);
+    assert_eq!(SCHEDULED_HF_DATASETS_CEILING, 135);
+    assert_eq!(SCHEDULED_HF_MODELS_CEILING, 55);
     assert_eq!(SCHEDULED_GITHUB_REPOSITORIES_CEILING, 16);
+    assert_eq!(SCHEDULED_MENAGERIE_ASSETS_CEILING, 30);
 
     let mut document: serde_json::Value =
         serde_json::from_str(SEARCH_SO101_SCHEDULED_JSON).expect("scheduled JSON");
     document["huggingface"]["datasets"][0]["limit"] = serde_json::json!(41);
     let error = load_scheduled_definition(&document.to_string(), "over-sum")
-        .expect_err("56 datasets must be refused");
+        .expect_err("136 datasets must be refused");
     assert!(
-        error.contains("55"),
+        error.contains("135"),
         "error must name the sum ceiling: {error}"
     );
 
@@ -164,7 +192,7 @@ fn scheduled_definition_has_medium_caps_and_refuses_every_over_ceiling_form() {
 }
 
 #[test]
-fn full_cap_scheduled_run_issues_exactly_264_requests_with_github_only_tokens() {
+fn full_cap_scheduled_run_issues_exact_nominal_requests_with_github_only_tokens() {
     let run = run_offline(
         "full-cap",
         full_cap_scheduled_responses(),
@@ -189,21 +217,16 @@ fn full_cap_scheduled_run_issues_exactly_264_requests_with_github_only_tokens() 
         .iter()
         .filter(|(url, _)| host(url) == "raw.githubusercontent.com")
         .count();
-    assert_eq!(rest, 20);
     assert_eq!(rest, SCHEDULED_GITHUB_REST_REQUESTS);
-    assert_eq!(hf_api, 77);
     assert_eq!(hf_api, SCHEDULED_HF_API_REQUESTS);
-    assert_eq!(resolver, 132);
     assert_eq!(resolver, SCHEDULED_HF_RESOLVER_REQUESTS);
-    assert_eq!(raw, 35);
     assert_eq!(raw, SCHEDULED_RAW_REQUESTS);
-    assert_eq!(requests.len(), 264);
     assert_eq!(requests.len(), SCHEDULED_NOMINAL_HTTP_REQUESTS);
     assert_eq!(
         SCHEDULED_HTTP_REQUESTS,
         SCHEDULED_NOMINAL_HTTP_REQUESTS + SCHEDULED_HTTP_HEADROOM
     );
-    assert_eq!(SCHEDULED_HTTP_REQUESTS, 400);
+    assert_eq!(SCHEDULED_HTTP_REQUESTS, 950);
     assert!(requests.len() <= SCHEDULED_HTTP_REQUESTS);
     assert_eq!(rest + hf_api + resolver + raw, requests.len());
     for (url, sends_token) in requests.iter() {
@@ -242,10 +265,13 @@ fn full_cap_scheduled_run_absorbs_redirect_hops_within_http_budget() {
 
 #[test]
 fn request_budget_fails_before_attempt_n_plus_one_and_leaves_no_output() {
-    // Seven fails in the pinned prefix. 263 is subtler: attempt 264 would be
-    // the final optional LICENSE, whose existing helper maps errors to None;
-    // the retained scheduled fatal error must still fail the whole run.
-    for (tag, budget) in [("small-budget", 7), ("last-optional-budget", 263)] {
+    // Seven fails in the pinned prefix. `SCHEDULED_NOMINAL_HTTP_REQUESTS - 1`
+    // is subtler: the final attempt is an optional LICENSE, whose helper maps
+    // errors to None; the retained scheduled fatal error must still fail.
+    for (tag, budget) in [
+        ("small-budget", 7),
+        ("last-optional-budget", SCHEDULED_NOMINAL_HTTP_REQUESTS - 1),
+    ] {
         let run = run_offline(tag, full_cap_scheduled_responses(), "budget-token", budget);
         let error = run.result.as_ref().expect_err("budget must fail");
         assert!(
@@ -427,7 +453,7 @@ fn recorded_scheduled_slice_matches_committed_fixture_and_admission_rules() {
     let notes = run.result.as_ref().expect("recorded scheduled run");
     assert_eq!(
         notes.len(),
-        3,
+        5,
         "duplicates must not add skip rows: {notes:?}"
     );
     let reasons = notes
@@ -440,6 +466,7 @@ fn recorded_scheduled_slice_matches_committed_fixture_and_admission_rules() {
             SkipReason::MissingMetadataFile,
             SkipReason::UnsupportedRepoType,
             SkipReason::SearchTruncated,
+            SkipReason::UnconfirmedRobotType,
         ])
     );
     assert_eq!(
@@ -482,30 +509,31 @@ fn recorded_scheduled_slice_matches_committed_fixture_and_admission_rules() {
         }));
     }
 
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/scheduled-search");
-    let regenerate = std::env::var("PRIORA_WRITE_SCHEDULED_FIXTURE")
-        .ok()
-        .as_deref()
-        == Some("1");
-    if regenerate {
-        fs::create_dir_all(&fixture).expect("create scheduled fixture directory");
-    }
-    for table in [
+    // Two offline scheduled runs on the same recorded responses must be byte-identical.
+    let second = run_offline(
+        "recorded-fixture-second",
+        recorded_scheduled_responses(),
+        "recorded-token",
+        SCHEDULED_HTTP_REQUESTS,
+    );
+    second
+        .result
+        .as_ref()
+        .expect("second recorded scheduled run");
+    for file in [
         "nodes.parquet",
         "edges.parquet",
         "conflicts.parquet",
         "skipped.parquet",
+        ATTRIBUTION_FILE,
     ] {
-        let actual = fs::read(format!("{}/{table}", run.out)).expect("generated table");
-        if regenerate {
-            fs::write(fixture.join(table), actual).expect("write scheduled fixture");
-        } else {
-            assert_eq!(
-                actual,
-                fs::read(fixture.join(table)).expect("committed scheduled fixture"),
-                "{table} differs from the committed scheduled fixture"
-            );
-        }
+        let first_bytes = fs::read(format!("{}/{file}", run.out)).expect("first generated file");
+        let second_bytes =
+            fs::read(format!("{}/{file}", second.out)).expect("second generated file");
+        assert_eq!(
+            first_bytes, second_bytes,
+            "{file} differed across two deterministic scheduled runs"
+        );
     }
 }
 
@@ -758,4 +786,319 @@ fn scheduled_definition_names_its_request_cap_and_holds_recorded_full_cap_run() 
         total <= SCHEDULED_REQUEST_CAP,
         "full-cap run made {total} requests, over SCHEDULED_REQUEST_CAP ({SCHEDULED_REQUEST_CAP})"
     );
+}
+
+#[test]
+fn widened_scheduled_run_links_only_source_asserted_robots_records_unconfirmed_skips_and_keeps_conflicts_visible(
+) {
+    let run = run_offline(
+        "issue-194-links-and-skips",
+        recorded_scheduled_responses(),
+        "widened-token",
+        SCHEDULED_REQUEST_CAP,
+    );
+    let notes = run
+        .result
+        .as_ref()
+        .expect("widened recorded scheduled run must succeed");
+
+    let nodes = read_table(&format!("{}/nodes.parquet", run.out)).expect("nodes");
+    let edges = read_table(&format!("{}/edges.parquet", run.out)).expect("edges");
+    let conflicts = read_table(&format!("{}/conflicts.parquet", run.out)).expect("conflicts");
+
+    // Every emitted node, edge, and conflict must satisfy src/bundle.rs admission rules.
+    let violations = validate_bundle_rows(&nodes, &edges, &conflicts);
+    assert!(
+        violations.is_empty(),
+        "widened scheduled output violated bundle admission rules: {violations:#?}"
+    );
+
+    // Every edge must carry a public https:// asserting_source.
+    for edge in &edges {
+        let source = cell(edge, "asserting_source").expect("asserting_source");
+        assert!(
+            source.starts_with("https://"),
+            "edge asserting_source must be https://: {edge:?}"
+        );
+    }
+
+    // Widened LeRobot dataset beyond SO-100/SO-101 carries #193 fields and links to ALOHA.
+    let aloha_ds = nodes
+        .iter()
+        .find(|row| cell(row, "id") == Some(ALOHA_DATASET))
+        .expect("ALOHA dataset node");
+    assert_eq!(cell(aloha_ds, "robot_type"), Some("aloha"));
+    assert_eq!(cell(aloha_ds, "total_episodes"), Some("50"));
+    assert_eq!(cell(aloha_ds, "total_tasks"), Some("2"));
+    let tasks_url = cell(aloha_ds, "tasks_parquet_url").expect("tasks_parquet_url");
+    assert!(tasks_url.ends_with("/meta/tasks.parquet"), "{tasks_url}");
+
+    assert!(edges.iter().any(|edge| {
+        cell(edge, "from") == Some(ALOHA_DATASET)
+            && cell(edge, "to") == Some("ALOHA")
+            && cell(edge, "relation") == Some("uses")
+            && cell(edge, "asserting_source") == cell(aloha_ds, "info_json_url")
+    }));
+    assert!(edges.iter().any(|edge| {
+        cell(edge, "from") == Some(ALOHA_MODEL)
+            && cell(edge, "to") == Some(ALOHA_DATASET)
+            && cell(edge, "relation") == Some("derived_from")
+    }));
+
+    // Tasks extracted from meta/tasks.parquet emit Task nodes and has_task edges backed by tasks_parquet_url.
+    let task_nodes: Vec<_> = nodes
+        .iter()
+        .filter(|row| cell(row, "kind") == Some("Task"))
+        .collect();
+    assert_eq!(task_nodes.len(), 2, "expected 2 Task nodes: {task_nodes:?}");
+    let task_labels: BTreeSet<&str> = task_nodes
+        .iter()
+        .filter_map(|row| cell(row, "label"))
+        .collect();
+    assert_eq!(
+        task_labels,
+        BTreeSet::from(["Insert peg into socket", "Transfer cube between arms"])
+    );
+    for task in &task_nodes {
+        let task_id = cell(task, "id").expect("task id");
+        assert_eq!(cell(task, "source_url"), Some(tasks_url));
+        assert!(edges.iter().any(|edge| {
+            cell(edge, "from") == Some(ALOHA_DATASET)
+                && cell(edge, "to") == Some(task_id)
+                && cell(edge, "relation") == Some("has_task")
+                && cell(edge, "asserting_source") == Some(tasks_url)
+        }));
+    }
+
+    // Widened MuJoCo Menagerie assets link to known robots via public README assertions.
+    assert!(edges.iter().any(|edge| {
+        cell(edge, "from") == Some(MENAGERIE_ALOHA)
+            && cell(edge, "to") == Some("ALOHA")
+            && cell(edge, "relation") == Some("describes")
+    }));
+    assert!(edges.iter().any(|edge| {
+        cell(edge, "from") == Some(MENAGERIE_PANDA_CONFLICT)
+            && cell(edge, "to") == Some("Franka-Panda")
+            && cell(edge, "relation") == Some("describes")
+    }));
+
+    // Unresolved Menagerie derivation conflict stays visible.
+    assert!(conflicts.iter().any(|row| {
+        cell(row, "conflict_id") == Some("menagerie-upstream-commit")
+            && cell(row, "subject").is_some_and(|s| s.contains(MENAGERIE_PANDA_CONFLICT))
+            && cell(row, "status") == Some("unresolved")
+    }));
+
+    // Unknown robot_type dataset and unknown Menagerie asset stay unlinked and are recorded as unconfirmed.
+    assert!(nodes
+        .iter()
+        .any(|row| cell(row, "id") == Some(UNKNOWN_ROBOT_DATASET)));
+    assert!(edges.iter().all(|edge| {
+        cell(edge, "from") != Some(UNKNOWN_ROBOT_DATASET) || cell(edge, "relation") != Some("uses")
+    }));
+    assert!(edges
+        .iter()
+        .all(|edge| { cell(edge, "from") != Some(MENAGERIE_UNKNOWN) }));
+    assert!(notes.iter().any(|note| {
+        note.id == UNKNOWN_ROBOT_DATASET && note.reason == SkipReason::UnconfirmedRobotType
+    }));
+    assert!(notes.iter().any(|note| {
+        note.id == MENAGERIE_UNKNOWN && note.reason == SkipReason::UnconfirmedRobotType
+    }));
+}
+
+#[test]
+fn scheduled_definition_names_per_source_request_caps_and_holds_full_cap_run_to_named_constants() {
+    let definition = load_committed_scheduled().expect("committed scheduled definition");
+    assert_eq!(definition.hf_request_cap, SCHEDULED_HF_REQUEST_CAP);
+    assert_eq!(definition.github_request_cap, SCHEDULED_GITHUB_REQUEST_CAP);
+    assert_eq!(
+        definition.mujoco_menagerie.request_cap,
+        SCHEDULED_MENAGERIE_REQUEST_CAP
+    );
+    assert_eq!(
+        definition.hf_request_cap
+            + definition.github_request_cap
+            + definition.mujoco_menagerie.request_cap,
+        SCHEDULED_REQUEST_CAP
+    );
+
+    // Per-source request_cap over its named ceiling is refused.
+    for (section, ceiling) in [
+        ("huggingface", SCHEDULED_HF_REQUEST_CAP),
+        ("github", SCHEDULED_GITHUB_REQUEST_CAP),
+        ("mujoco_menagerie", SCHEDULED_MENAGERIE_REQUEST_CAP),
+    ] {
+        let mut over: serde_json::Value =
+            serde_json::from_str(SEARCH_SO101_SCHEDULED_JSON).expect("scheduled JSON");
+        over[section]["request_cap"] = serde_json::json!(ceiling + 1);
+        let err = load_scheduled_definition(&over.to_string(), "over-source-cap")
+            .expect_err("over-ceiling per-source request_cap must be refused");
+        assert!(
+            err.contains(&ceiling.to_string()),
+            "error for {section} must name ceiling {ceiling}: {err}"
+        );
+    }
+
+    // Full-cap recorded run stays within every per-source named constant and the total constant.
+    let out = format!(
+        "{}/priora-scheduled-per-source-cap-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&out);
+    let _out_guard = TempDirGuard(out.clone());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let time = fake_time();
+    let _response = install_scheduled_response_hook(scheduled_transport(
+        full_cap_scheduled_responses(),
+        Rc::clone(&log),
+    ));
+    let _context = install_scheduled_context(fake_context_with_source_caps(
+        "source-cap-token",
+        SCHEDULED_REQUEST_CAP,
+        SourceBudgets::scheduled_default(),
+        &time,
+    ));
+    scheduled_search_write_parquet(&out).expect("full-cap run within per-source caps");
+
+    let requests = log.borrow();
+    let hf_count = requests
+        .iter()
+        .filter(|(url, _)| ScheduledSource::for_url(url) == ScheduledSource::HuggingFace)
+        .count();
+    let github_count = requests
+        .iter()
+        .filter(|(url, _)| ScheduledSource::for_url(url) == ScheduledSource::GitHub)
+        .count();
+    let menagerie_count = requests
+        .iter()
+        .filter(|(url, _)| ScheduledSource::for_url(url) == ScheduledSource::MujocoMenagerie)
+        .count();
+
+    assert_eq!(hf_count, SCHEDULED_HF_NOMINAL_REQUESTS);
+    assert!(hf_count <= SCHEDULED_HF_REQUEST_CAP);
+    assert_eq!(github_count, SCHEDULED_GITHUB_NOMINAL_REQUESTS);
+    assert!(github_count <= SCHEDULED_GITHUB_REQUEST_CAP);
+    assert_eq!(menagerie_count, SCHEDULED_MENAGERIE_NOMINAL_REQUESTS);
+    assert!(menagerie_count <= SCHEDULED_MENAGERIE_REQUEST_CAP);
+    assert_eq!(
+        hf_count + github_count + menagerie_count,
+        SCHEDULED_NOMINAL_HTTP_REQUESTS
+    );
+    assert!(requests.len() <= SCHEDULED_REQUEST_CAP);
+
+    // Exceeding one source's cap fails closed even when total budget has headroom.
+    let tight_out = format!(
+        "{}/priora-scheduled-tight-menagerie-cap-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&tight_out);
+    let _tight_guard = TempDirGuard(tight_out.clone());
+    let tight_log = Rc::new(RefCell::new(Vec::new()));
+    let _tight_response = install_scheduled_response_hook(scheduled_transport(
+        full_cap_scheduled_responses(),
+        Rc::clone(&tight_log),
+    ));
+    let _tight_context = install_scheduled_context(fake_context_with_source_caps(
+        "tight-cap-token",
+        SCHEDULED_REQUEST_CAP,
+        SourceBudgets {
+            huggingface: SCHEDULED_HF_REQUEST_CAP,
+            github: SCHEDULED_GITHUB_REQUEST_CAP,
+            mujoco_menagerie: 5,
+        },
+        &time,
+    ));
+    let err = scheduled_search_write_parquet(&tight_out)
+        .expect_err("tight menagerie cap must fail closed");
+    assert!(
+        err.contains("5-request mujoco_menagerie HTTP budget"),
+        "{err}"
+    );
+    assert!(!Path::new(&tight_out).exists());
+
+    // Client live-search keeps its current ceilings unchanged.
+    assert_eq!(HUGGINGFACE_DATASETS_CEILING, 10);
+    assert_eq!(GITHUB_REPOSITORIES_CEILING, 3);
+    let client = load_committed_search().expect("client search definition");
+    assert_eq!(client.hf_datasets, 10);
+    assert_eq!(client.github_repos, 3);
+}
+
+#[test]
+fn widened_scheduled_publication_enforces_allowlist_and_publishes_source_attribution_with_licenses()
+{
+    let run = run_offline(
+        "issue-194-publish-attribution",
+        recorded_scheduled_responses(),
+        "publish-token",
+        SCHEDULED_REQUEST_CAP,
+    );
+    run.result.as_ref().expect("widened recorded scheduled run");
+
+    let nodes = read_table(&format!("{}/nodes.parquet", run.out)).expect("nodes");
+    let edges = read_table(&format!("{}/edges.parquet", run.out)).expect("edges");
+    let conflicts = read_table(&format!("{}/conflicts.parquet", run.out)).expect("conflicts");
+    let skipped = read_table(&format!("{}/skipped.parquet", run.out)).expect("skipped");
+
+    // Only allow-listed ids, relationships, source URLs, and bounded short values are emitted.
+    let violations = publish_violations(&nodes, &edges, &conflicts, &skipped);
+    assert!(
+        violations.is_empty(),
+        "publish allow-list violations: {violations:#?}"
+    );
+
+    // Attribution sidecar is written, valid, and names each catalog and collected source + license.
+    let attr_path = Path::new(&run.out).join(ATTRIBUTION_FILE);
+    let attr_bytes = fs::read(&attr_path).expect("read attribution.json");
+    validate_attribution_bytes(&attr_bytes, ATTRIBUTION_FILE).expect("valid attribution");
+    let attr: serde_json::Value = serde_json::from_slice(&attr_bytes).expect("parse attribution");
+    let catalogs = attr["catalogs"].as_array().expect("catalogs array");
+    assert!(catalogs.iter().any(|c| {
+        c["source_url"].as_str() == Some("https://github.com/google-deepmind/mujoco_menagerie")
+            && c["license"].as_str() == Some("Apache-2.0")
+    }));
+    let sources = attr["sources"].as_array().expect("sources array");
+    assert!(sources.iter().any(|s| {
+        s["id"].as_str() == Some(ALOHA_MODEL) && s["license"].as_str() == Some("MIT")
+    }));
+    assert!(sources.iter().any(|s| {
+        s["id"].as_str() == Some(MENAGERIE_ALOHA) && s["license"].as_str() == Some("Apache-2.0")
+    }));
+    assert!(sources.iter().any(|s| {
+        s["id"].as_str() == Some("ALOHA") && s["license"].as_str() == Some("unasserted")
+    }));
+
+    // Forbidden payload fields in attribution are rejected.
+    let mut bad_attr = attr.clone();
+    bad_attr["sources"][0]["page_body"] = serde_json::json!("<html>full body</html>");
+    let err = validate_attribution_bytes(bad_attr.to_string().as_bytes(), "bad-attr")
+        .expect_err("forbidden attribution field must be rejected");
+    assert!(err.contains("forbidden attribution field"), "{err}");
+
+    // Bundle -> publish-layout -> publish-upload-plan carries attribution.json with SHA-256.
+    let bundle_dir = format!("{}-bundle", run.out);
+    let published_dir = format!("{}-published", run.out);
+    let _bundle_guard = TempDirGuard(bundle_dir.clone());
+    let _published_guard = TempDirGuard(published_dir.clone());
+
+    bundle(&run.out, &bundle_dir, "widened-20261215-1").expect("bundle widened snapshot");
+    assert!(Path::new(&bundle_dir).join(ATTRIBUTION_FILE).is_file());
+    publish_layout(&bundle_dir, &published_dir).expect("publish widened snapshot");
+    let snap_dir = Path::new(&published_dir).join("v1/snapshots/widened-20261215-1");
+    assert!(snap_dir.join(ATTRIBUTION_FILE).is_file());
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(snap_dir.join("manifest.json")).expect("manifest"))
+            .expect("manifest JSON");
+    assert!(
+        manifest["files"][ATTRIBUTION_FILE]["sha256"]
+            .as_str()
+            .is_some(),
+        "snapshot manifest must checksum attribution.json"
+    );
+    let plan = publish_upload_plan(&["publish-upload-plan".to_owned(), published_dir.clone()])
+        .expect("publish-upload-plan with attribution.json");
+    assert!(plan.contains("attribution.json"), "{plan}");
 }

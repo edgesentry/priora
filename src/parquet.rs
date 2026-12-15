@@ -818,3 +818,55 @@ pub(crate) fn read_table_column_names_bytes(
         format!("error: cannot read staged parquet '{source}': path is not UTF-8")
     })?)
 }
+
+/// Read `(task_index, task_label)` entries from a LeRobot `meta/tasks.parquet` file.
+///
+/// Accepts either an explicit `task` string column or pandas's `__index_level_0__`
+/// string index column, paired with an optional integer `task_index` column.
+pub(crate) fn read_tasks_parquet(path: &str) -> Result<Vec<(usize, String)>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("error: cannot open tasks parquet '{path}': {error}"))?;
+    let reader = SerializedFileReader::new(file)
+        .map_err(|error| format!("error: invalid tasks parquet '{path}': {error}"))?;
+    let rows = reader
+        .get_row_iter(None)
+        .map_err(|error| format!("error: cannot read rows from tasks parquet '{path}': {error}"))?;
+    let mut tasks: BTreeMap<usize, String> = BTreeMap::new();
+    for (row_idx, row) in rows.enumerate() {
+        let row =
+            row.map_err(|error| format!("error: invalid row in tasks parquet '{path}': {error}"))?;
+        let mut task_col: Option<&str> = None;
+        let mut index_level_col: Option<&str> = None;
+        let mut task_index: Option<usize> = None;
+        for (name, field) in row.get_column_iter() {
+            match (name.as_str(), field) {
+                ("task", Field::Str(value)) => task_col = Some(value.as_str()),
+                ("__index_level_0__", Field::Str(value)) => index_level_col = Some(value.as_str()),
+                ("task_index", Field::Long(n)) if *n >= 0 => {
+                    task_index = usize::try_from(*n).ok();
+                }
+                ("task_index", Field::Int(n)) if *n >= 0 => {
+                    task_index = usize::try_from(*n).ok();
+                }
+                ("task_index", Field::ULong(n)) => {
+                    task_index = usize::try_from(*n).ok();
+                }
+                ("task_index", Field::UInt(n)) => {
+                    task_index = usize::try_from(*n).ok();
+                }
+                _ => {}
+            }
+        }
+        let Some(raw_label) = task_col.or(index_level_col) else {
+            continue;
+        };
+        let trimmed = raw_label.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let bounded: String = trimmed.chars().take(256).collect();
+        let idx = task_index.unwrap_or(row_idx);
+        tasks.entry(idx).or_insert(bounded);
+    }
+    Ok(tasks.into_iter().collect())
+}

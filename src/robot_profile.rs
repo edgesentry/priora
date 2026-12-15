@@ -10,11 +10,15 @@ pub const DEFAULT_ROBOT_ID: &str = "SO-101";
 /// Parameter placeholder used in committed Intent JSON filters for `robot.id`.
 pub const ROBOT_ID_PARAM: &str = "$robot_id";
 
-/// Matching rules for one robot family.
+/// Matching rules for one robot family, grounded in a public upstream source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RobotProfile {
     /// Canonical `Robot.id` in the lineage graph.
     pub id: &'static str,
+    /// Short human-readable label for a materialized `Robot` node.
+    pub label: &'static str,
+    /// Public upstream source URL asserting this robot's identity and naming.
+    pub source_url: &'static str,
     /// Case-folded substrings that name this robot in URLs, labels, or READMEs.
     pub name_tokens: &'static [&'static str],
     /// Structured `meta/info.json` `robot_type` values that assert `uses` -> `id`.
@@ -54,19 +58,99 @@ impl RobotProfile {
     }
 }
 
-/// All configured robot profiles.
+/// All configured robot profiles, each grounded in a public upstream source.
 pub const ROBOT_PROFILES: &[RobotProfile] = &[
     RobotProfile {
         id: "SO-100",
+        label: "SO-100 follower arm (SO-ARM100 open hardware repository)",
+        source_url: "https://github.com/TheRobotStudio/SO-ARM100",
         name_tokens: &["so100", "so-100"],
         declared_robot_types: &["so100_follower"],
         overview_model_files: &["so100.xml"],
     },
     RobotProfile {
         id: "SO-101",
+        label: "SO-101 follower arm (SO-ARM100 open hardware repository)",
+        source_url: "https://github.com/TheRobotStudio/SO-ARM100",
         name_tokens: &["so101", "so-101"],
         declared_robot_types: &["so101_follower"],
         overview_model_files: &["so101_new_calib.xml"],
+    },
+    RobotProfile {
+        id: "ALOHA",
+        label: "ALOHA bimanual manipulator (MuJoCo Menagerie / LeRobot)",
+        source_url: "https://github.com/google-deepmind/mujoco_menagerie/tree/main/aloha",
+        name_tokens: &["aloha"],
+        declared_robot_types: &["aloha", "aloha_stationary", "aloha_mobile"],
+        overview_model_files: &["aloha.xml"],
+    },
+    RobotProfile {
+        id: "Koch-v1.1",
+        label: "Koch v1.1 low-cost robot arm (LeRobot / MuJoCo Menagerie)",
+        source_url: "https://github.com/jess-moss/koch-v1-1",
+        name_tokens: &[
+            "koch_v1_1",
+            "koch-v1.1",
+            "koch_follower",
+            "low_cost_robot_arm",
+        ],
+        declared_robot_types: &["koch_follower", "koch"],
+        overview_model_files: &["low_cost_robot_arm.xml"],
+    },
+    RobotProfile {
+        id: "Franka-Panda",
+        label: "Franka Emika Panda arm (MuJoCo Menagerie)",
+        source_url:
+            "https://github.com/google-deepmind/mujoco_menagerie/tree/main/franka_emika_panda",
+        name_tokens: &[
+            "franka_emika_panda",
+            "franka_panda",
+            "franka-panda",
+            "franka emika panda",
+        ],
+        declared_robot_types: &["franka", "panda", "franka_panda"],
+        overview_model_files: &["panda.xml"],
+    },
+    RobotProfile {
+        id: "UR5e",
+        label: "Universal Robots UR5e arm (MuJoCo Menagerie)",
+        source_url:
+            "https://github.com/google-deepmind/mujoco_menagerie/tree/main/universal_robots_ur5e",
+        name_tokens: &["universal_robots_ur5e", "ur5e"],
+        declared_robot_types: &["ur5e"],
+        overview_model_files: &["ur5e.xml"],
+    },
+    RobotProfile {
+        id: "Unitree-G1",
+        label: "Unitree G1 humanoid (MuJoCo Menagerie / LeRobot)",
+        source_url: "https://github.com/google-deepmind/mujoco_menagerie/tree/main/unitree_g1",
+        name_tokens: &["unitree_g1", "unitree-g1", "unitree g1"],
+        declared_robot_types: &["unitree_g1", "g1"],
+        overview_model_files: &["g1.xml"],
+    },
+    RobotProfile {
+        id: "Unitree-Go2",
+        label: "Unitree Go2 quadruped (MuJoCo Menagerie)",
+        source_url: "https://github.com/google-deepmind/mujoco_menagerie/tree/main/unitree_go2",
+        name_tokens: &["unitree_go2", "unitree-go2", "unitree go2"],
+        declared_robot_types: &["unitree_go2", "go2"],
+        overview_model_files: &["go2.xml"],
+    },
+    RobotProfile {
+        id: "LeKiwi",
+        label: "LeKiwi mobile manipulator (LeRobot)",
+        source_url: "https://github.com/SIGRobotics-UIUC/LeKiwi",
+        name_tokens: &["lekiwi"],
+        declared_robot_types: &["lekiwi", "lekiwi_client"],
+        overview_model_files: &[],
+    },
+    RobotProfile {
+        id: "HopeJR",
+        label: "HopeJR robot arm and hand (LeRobot)",
+        source_url: "https://github.com/huggingface/lerobot/tree/main/src/lerobot/robots/hope_jr",
+        name_tokens: &["hope_jr", "hope-jr", "hopejr"],
+        declared_robot_types: &["hope_jr_arm", "hope_jr_hand"],
+        overview_model_files: &[],
     },
 ];
 
@@ -142,7 +226,21 @@ mod tests {
 
         assert_eq!(profile_for_robot_type("so100_follower"), Some(so100));
         assert_eq!(profile_for_robot_type("so101_follower"), Some(so101));
-        assert_eq!(profile_for_robot_type("aloha"), None);
+        assert_eq!(profile_for_robot_type("aloha"), profile_by_id("ALOHA"));
+        assert_eq!(profile_for_robot_type("unknown_custom_arm"), None);
+
+        for profile in ROBOT_PROFILES {
+            assert!(
+                profile.source_url.starts_with("https://"),
+                "profile '{}' must name a public https:// source_url",
+                profile.id
+            );
+            assert!(
+                !profile.label.is_empty(),
+                "profile '{}' must carry a non-empty label",
+                profile.id
+            );
+        }
 
         assert!(matches_resolved_robot(
             "SO-100",
