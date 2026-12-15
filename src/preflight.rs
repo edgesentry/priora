@@ -679,3 +679,7 @@ pub(crate) fn preflight_bundle_with_options(
 #[cfg(test)]
 #[path = "preflight_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/proptest_overlay.rs"]
+mod proptest_overlay;
