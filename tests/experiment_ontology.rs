@@ -8,16 +8,13 @@ use std::process::{Command, Output};
 
 use ontographia_adapters::load_ontology_from_path;
 use ontographia_core::com::{Datatype, RelDirection};
-use priora::parquet::{table_with_production_columns_named, write_table, TableRow};
+use priora::parquet::{
+    table_with_named_columns, table_with_production_columns_named, write_table, TableRow,
+};
 use priora::sha256::hex_digest;
 use serde_json::Value;
 
 const MANIFEST: &str = env!("CARGO_MANIFEST_DIR");
-
-/// Pre-Issue-#193 `schema.json` SHA-256 (at base commit `1fa50c0`), used to verify that
-/// existing published v1 snapshots carrying an older `schema_version` still load cleanly.
-const PRE_193_SCHEMA_SHA256: &str =
-    "82cf3662a795b3421a47076e5c57d887f097c3fab57e9342c1a3752f57eb1238";
 
 struct TempDir(PathBuf);
 
@@ -133,10 +130,13 @@ fn experiment_ontology_declares_dataset_fields_task_class_and_has_task_in_linkml
     assert_eq!(has_task.from_class.as_deref(), Some("Dataset"));
     assert_eq!(has_task.to_class.as_deref(), Some("Task"));
     assert_eq!(has_task.direction, RelDirection::Out);
-    assert_eq!(has_task.properties.len(), 1);
+    assert_eq!(has_task.properties.len(), 2);
     assert_eq!(has_task.properties[0].name, "asserting_source");
     assert_eq!(has_task.properties[0].datatype, Datatype::Iri);
     assert!(has_task.properties[0].required);
+    assert_eq!(has_task.properties[1].name, "retrieved_at");
+    assert_eq!(has_task.properties[1].datatype, Datatype::DateTime);
+    assert!(has_task.properties[1].required);
 
     // `priora schema` must expose all experiment fields, Task, has_task, and asserting-source notes.
     let stdout = success(priora(&["schema"]));
@@ -158,6 +158,7 @@ fn experiment_ontology_declares_dataset_fields_task_class_and_has_task_in_linkml
     assert_eq!(has_task_schema["from_class"], "Dataset");
     assert_eq!(has_task_schema["to_class"], "Task");
     assert_eq!(has_task_schema["properties"]["asserting_source"], "iri");
+    assert_eq!(has_task_schema["properties"]["retrieved_at"], "datetime");
 
     let notes = &schema["property_notes"];
     for field in ["robot_type", "total_episodes", "total_tasks"] {
@@ -251,12 +252,14 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
             ("to", Some("task:pick-cube")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_large_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ]),
         row(&[
             ("from", Some("org/aloha_pick")),
             ("to", Some("task:place-bin")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_large_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ]),
         // Shared Task node linked from a second dataset using that dataset's own tasks_parquet_url.
         row(&[
@@ -264,6 +267,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
             ("to", Some("task:pick-cube")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_small_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ]),
     ];
 
@@ -287,7 +291,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
     write_parquet_table(
         &input,
         "edges.parquet",
-        &["from", "to", "relation", "asserting_source"],
+        &["from", "to", "relation", "asserting_source", "retrieved_at"],
         &edges,
     );
     write_parquet_table(
@@ -445,7 +449,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
     write_parquet_table(
         &bad_info_dir,
         "edges.parquet",
-        &["from", "to", "relation", "asserting_source"],
+        &["from", "to", "relation", "asserting_source", "retrieved_at"],
         &[],
     );
     write_parquet_table(
@@ -486,6 +490,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
         ("to", Some("task:pick-cube")),
         ("relation", Some("has_task")),
         ("asserting_source", Some(ds_large_info)),
+        ("retrieved_at", Some("2026-12-15T00:00:00Z")),
     ])];
     write_parquet_table(
         &bad_task_dir,
@@ -507,7 +512,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
     write_parquet_table(
         &bad_task_dir,
         "edges.parquet",
-        &["from", "to", "relation", "asserting_source"],
+        &["from", "to", "relation", "asserting_source", "retrieved_at"],
         &bad_task_edges,
     );
     write_parquet_table(
@@ -544,34 +549,49 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
 }
 
 #[test]
-fn existing_v1_published_snapshot_with_prior_schema_hash_still_loads_and_queries() {
-    let current_schema_sha = hex_digest(
-        &fs::read(Path::new(MANIFEST).join("schema.json")).expect("read committed schema.json"),
-    );
-    assert_ne!(
-        current_schema_sha, PRE_193_SCHEMA_SHA256,
-        "schema.json must reflect the Issue #193 ontology additions so v1 cross-schema loading is exercised"
-    );
-
-    let temp = TempDir::new("v1-compat");
+fn published_snapshot_edges_without_retrieved_at_are_rejected() {
+    let temp = TempDir::new("edges-without-retrieved-at");
     let cache = temp.0.join("cache");
     copy_dir_recursive(
         &Path::new(MANIFEST).join("tests/golden/publish_layout"),
         &cache,
     );
-    let bundle_src = Path::new(MANIFEST).join("fixtures/bundles/so101-search");
     let snapshot_dst = cache.join("v1/snapshots/so101-search");
-    for table in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
+    let bundle_src = Path::new(MANIFEST).join("fixtures/bundles/so101-search");
+    for table in ["nodes.parquet", "conflicts.parquet"] {
         fs::copy(bundle_src.join(table), snapshot_dst.join(table)).expect("copy v1 table");
     }
 
-    // Stamp both manifests with the pre-193 v1 schema hash and keep checksums consistent.
-    let prior_schema_version = format!("schema-sha256:{PRE_193_SCHEMA_SHA256}");
-    let snapshot_manifest_path = cache.join("v1/snapshots/so101-search/manifest.json");
+    let legacy_edge = row(&[
+        ("from", Some("org/so101_test")),
+        ("to", Some("SO-101")),
+        ("relation", Some("uses")),
+        (
+            "asserting_source",
+            Some("https://huggingface.co/datasets/org/so101_test"),
+        ),
+    ]);
+    let legacy_edges = table_with_named_columns(
+        &["from", "to", "relation", "asserting_source"],
+        &[legacy_edge],
+    );
+    write_table(
+        snapshot_dst
+            .join("edges.parquet")
+            .to_str()
+            .expect("UTF-8 path"),
+        &legacy_edges,
+    )
+    .expect("write legacy edges");
+    let edge_bytes = fs::read(snapshot_dst.join("edges.parquet")).expect("read legacy edges");
+    let edge_sha = hex_digest(&edge_bytes);
+
+    let snapshot_manifest_path = snapshot_dst.join("manifest.json");
     let mut snapshot_manifest: Value =
         serde_json::from_slice(&fs::read(&snapshot_manifest_path).expect("snapshot manifest"))
             .expect("parse snapshot manifest");
-    snapshot_manifest["schema_version"] = Value::String(prior_schema_version.clone());
+    snapshot_manifest["files"]["edges.parquet"]["sha256"] = Value::String(edge_sha.clone());
+    snapshot_manifest["files"]["edges.parquet"]["rows"] = Value::from(1_u64);
     let snapshot_manifest_bytes = format!(
         "{}\n",
         serde_json::to_string_pretty(&snapshot_manifest).expect("json")
@@ -583,7 +603,7 @@ fn existing_v1_published_snapshot_with_prior_schema_hash_still_loads_and_queries
     let mut pointer: Value =
         serde_json::from_slice(&fs::read(&pointer_src).expect("pointer manifest"))
             .expect("parse pointer");
-    pointer["schema_version"] = Value::String(prior_schema_version);
+    pointer["files"]["edges.parquet"]["sha256"] = Value::String(edge_sha);
     pointer["files"]["manifest.json"]["sha256"] =
         Value::String(hex_digest(&snapshot_manifest_bytes));
     let pointer_bytes = format!(
@@ -601,28 +621,18 @@ fn existing_v1_published_snapshot_with_prior_schema_hash_still_loads_and_queries
         "--offline",
         intent.to_str().expect("intent"),
     ]);
-    assert_eq!(
+    assert_ne!(
         output.status.code(),
         Some(0),
-        "existing v1 snapshot must load; stderr:\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "an edge table without retrieved_at must not load"
     );
     assert!(
-        output.stderr.is_empty(),
-        "offline load of existing v1 snapshot must succeed cleanly; stderr:\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        output.stdout.is_empty(),
+        "rejected snapshot must not print rows: {}",
+        String::from_utf8_lossy(&output.stdout)
     );
-    let rows: Vec<Value> = serde_json::from_slice(&output.stdout).expect("query JSON rows");
-    assert!(
-        !rows.is_empty(),
-        "existing v1 snapshot must still return linked datasets"
-    );
-    assert!(
-        rows.iter().all(|row| row["source"]
-            .as_str()
-            .is_some_and(|s| s.starts_with("https://"))),
-        "every returned row from existing v1 snapshot must keep its asserting_source"
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("edge retrieved_at"), "{stderr}");
 }
 
 #[test]
@@ -639,7 +649,7 @@ fn existing_small_snapshot_fixtures_and_goldens_stay_byte_identical() {
     let pinned_files = [
         (
             "fixtures/snapshot.json",
-            "be3068080e7057d5eba07d8997ed25be4b71d976beb7e4dd6321fe71c77e5a1d",
+            "353f551c6177523f03827caa5c303fd94cb1e2d70735e71d0b54f164679c8009",
         ),
         (
             "fixtures/live/nodes.parquet",
@@ -647,7 +657,7 @@ fn existing_small_snapshot_fixtures_and_goldens_stay_byte_identical() {
         ),
         (
             "fixtures/live/edges.parquet",
-            "7c57587b3ef88076eaeedf36da5a0a620086acd951029c4a7d640e2bcf9edeed",
+            "eed804e21f1c7412dae029bb7eeaa050ed41126f7dfc4e49bf6cd4978e1449a7",
         ),
         (
             "fixtures/live/conflicts.parquet",
@@ -740,7 +750,7 @@ fn info_json_url_must_be_parseable_https_url_with_host_and_path() {
         write_parquet_table(
             &dir,
             "edges.parquet",
-            &["from", "to", "relation", "asserting_source"],
+            &["from", "to", "relation", "asserting_source", "retrieved_at"],
             &[],
         );
         write_parquet_table(
@@ -848,7 +858,7 @@ fn has_task_edge_must_cite_linking_datasets_own_tasks_parquet_url_while_shared_t
         write_parquet_table(
             dir,
             "edges.parquet",
-            &["from", "to", "relation", "asserting_source"],
+            &["from", "to", "relation", "asserting_source", "retrieved_at"],
             edges,
         );
         write_parquet_table(
@@ -879,12 +889,14 @@ fn has_task_edge_must_cite_linking_datasets_own_tasks_parquet_url_while_shared_t
                 ("to", Some("task:pick-cube")),
                 ("relation", Some("has_task")),
                 ("asserting_source", Some(ds_large_tasks)),
+                ("retrieved_at", Some("2026-12-15T00:00:00Z")),
             ]),
             row(&[
                 ("from", Some("org/so101_stack")),
                 ("to", Some("task:pick-cube")),
                 ("relation", Some("has_task")),
                 ("asserting_source", Some(ds_small_tasks)),
+                ("retrieved_at", Some("2026-12-15T00:00:00Z")),
             ]),
         ],
     );
@@ -908,6 +920,7 @@ fn has_task_edge_must_cite_linking_datasets_own_tasks_parquet_url_while_shared_t
             ("to", Some("task:pick-cube")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_large_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ])],
     );
     let refused = priora(&[

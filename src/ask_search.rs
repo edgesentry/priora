@@ -10,7 +10,7 @@ use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
 use crate::intent_compile::bind_intent_robot_id;
-use crate::parquet::{read_table, row_text, TableRow};
+use crate::parquet::{read_edge_table, read_table, row_text, TableRow};
 use crate::robot_profile::{any_robot_named, matches_robot_name, DEFAULT_ROBOT_ID};
 use crate::skipped::{read_skipped_table, render_skipped_section, SkippedCandidate};
 use crate::traverse::cypher_ident;
@@ -344,7 +344,9 @@ pub(crate) fn disputed_node<'a>(
 // found, under the rule that admitted it (a SimulationAsset was admitted
 // by README evidence, a Dataset by its own SO-101 name, in either
 // spelling) — the dispute relationship from the conflict to that node,
-// carrying as its asserting_source the URL of the claim that disagrees.
+// carrying as its asserting_source the URL of the claim that disagrees and
+// as its retrieved_at the recorded fetch time of the node carrying that URL.
+// If no node carries that URL, loading fails rather than borrowing a time.
 // Nothing here records a new claim, resolves a conflict, or hides one:
 // every conflict stays in the table, while only unresolved conflicts print
 // in the unresolved-conflicts section, whatever this edge does.
@@ -356,28 +358,53 @@ pub(crate) fn load_conflicts(
     let groups = conflict_groups(rows)?;
     for group in &groups {
         let disputed = disputed_node(nodes, group);
-        let dispute_edge = disputed.and_then(|(node, kind)| {
-            let label = column(node, "label").unwrap_or("");
-            let source_url = column(node, "source_url").unwrap_or("");
-            let relationship = match kind {
-                "SimulationAsset" => Some("disputes_asset"),
-                "Dataset" if any_robot_named(source_url, label) => Some("disputes_dataset"),
-                _ => None,
-            }?;
-            let source = group
-                .claims
-                .iter()
-                .rev()
-                .find(|claim| Some(claim.source_url.as_str()) != column(node, "source_url"))
-                .map(|claim| claim.source_url.clone())
-                .or_else(|| group.claims.last().map(|claim| claim.source_url.clone()))?;
-            Some((
-                kind.to_owned(),
-                relationship.to_owned(),
-                column(node, "id").unwrap_or("").to_owned(),
-                source,
-            ))
-        });
+        let dispute_edge = disputed
+            .and_then(|(node, kind)| {
+                let label = column(node, "label").unwrap_or("");
+                let source_url = column(node, "source_url").unwrap_or("");
+                let relationship = match kind {
+                    "SimulationAsset" => Some("disputes_asset"),
+                    "Dataset" if any_robot_named(source_url, label) => Some("disputes_dataset"),
+                    _ => None,
+                }?;
+                let source = group
+                    .claims
+                    .iter()
+                    .rev()
+                    .find(|claim| Some(claim.source_url.as_str()) != column(node, "source_url"))
+                    .map(|claim| claim.source_url.clone())
+                    .or_else(|| group.claims.last().map(|claim| claim.source_url.clone()))?;
+                Some((
+                    kind.to_owned(),
+                    relationship.to_owned(),
+                    column(node, "id").unwrap_or("").to_owned(),
+                    source,
+                ))
+            })
+            .map(|(kind, relationship, node_id, source)| {
+                let Some(retrieved_at) = nodes
+                    .iter()
+                    .find(|candidate| {
+                        candidate
+                            .iter()
+                            .any(|(_, value)| value.as_deref() == Some(source.as_str()))
+                    })
+                    .and_then(|candidate| column(candidate, "retrieved_at"))
+                else {
+                    return Err(format!(
+                        "error: conflict '{}' subject '{}': no node carries dispute asserting_source '{}'",
+                        group.id, group.subject, source
+                    ));
+                };
+                Ok((
+                    kind,
+                    relationship,
+                    node_id,
+                    source,
+                    retrieved_at.to_owned(),
+                ))
+            })
+            .transpose()?;
 
         for claim in &group.claims {
             let mut props = BTreeMap::from([
@@ -432,12 +459,14 @@ pub(crate) fn load_conflicts(
                     )
                 })?;
 
-            let Some((kind, relationship, node_id, edge_source)) = dispute_edge.as_ref() else {
+            let Some((kind, relationship, node_id, edge_source, retrieved_at)) =
+                dispute_edge.as_ref()
+            else {
                 continue;
             };
             let query = format!(
                 "MATCH (c:Conflict {{id: $cid, subject: $subj, claim_value: $claim_val, claim_source_url: $claim_src}}), \
-                 (n:{} {{id: $node}}) CREATE (c)-[:{} {{asserting_source: $src}}]->(n)",
+                 (n:{} {{id: $node}}) CREATE (c)-[:{} {{asserting_source: $src, retrieved_at: $retrieved_at}}]->(n)",
                 cypher_ident(kind),
                 cypher_ident(relationship)
             );
@@ -457,6 +486,10 @@ pub(crate) fn load_conflicts(
                 ),
                 ("node".to_owned(), Value::String(node_id.as_str().into())),
                 ("src".to_owned(), Value::String(edge_source.as_str().into())),
+                (
+                    "retrieved_at".to_owned(),
+                    Value::String(retrieved_at.as_str().into()),
+                ),
             ]);
             conn.query_with_params(&query, params).map_err(|error| {
                 format!(
@@ -700,7 +733,7 @@ pub(crate) fn ask_search_parquet_dir_for_robot(
     robot_id: Option<&str>,
 ) -> Result<String, String> {
     let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
-    let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
+    let edges = read_edge_table(&format!("{parquet_dir}/edges.parquet"))?;
     let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
     let target_robot = robot_id.unwrap_or(DEFAULT_ROBOT_ID);
     let sections = search_sections_for_robot(&nodes, &edges, &conflicts, target_robot)?;
@@ -709,4 +742,99 @@ pub(crate) fn ask_search_parquet_dir_for_robot(
 
 pub(crate) fn ask_search_parquet_dir(parquet_dir: &str) -> Result<String, String> {
     ask_search_parquet_dir_for_robot(parquet_dir, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_conflicts;
+    use crate::ask::load_graph;
+    use crate::parquet::TableRow;
+
+    const DATASET_URL: &str = "https://huggingface.co/datasets/org/so101_test";
+    const INFO_URL: &str = "https://huggingface.co/datasets/org/so101_test/resolve/main/info.json";
+    const EXTERNAL_CLAIM_URL: &str = "https://example.com/unrecorded-so101-claim";
+    const RETRIEVED: &str = "2026-12-01T10:38:30Z";
+
+    fn row(fields: &[(&str, &str)]) -> TableRow {
+        fields
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
+            .collect()
+    }
+
+    fn dataset_node() -> TableRow {
+        row(&[
+            ("id", "org/so101_test"),
+            ("kind", "Dataset"),
+            ("label", "SO-101 test dataset"),
+            ("source_url", DATASET_URL),
+            ("info_json_url", INFO_URL),
+            ("retrieved_at", RETRIEVED),
+        ])
+    }
+
+    fn conflict_row(claim_value: &str, claim_source_url: &str) -> TableRow {
+        row(&[
+            ("conflict_id", "robot-type"),
+            ("subject", "robot type of org/so101_test"),
+            ("status", "unresolved"),
+            ("claim_value", claim_value),
+            ("claim_source_url", claim_source_url),
+        ])
+    }
+
+    fn dispute_edge_count(conn: &mut relate::Connection) -> i64 {
+        let returned = conn
+            .query_with_params(
+                "MATCH ()-[r:disputes_dataset]->() RETURN count(r) AS edges",
+                std::collections::BTreeMap::new(),
+            )
+            .expect("count dispute edges");
+        returned.rows[0][0].as_int().expect("edge count")
+    }
+
+    #[test]
+    fn dispute_edge_uses_url_owning_node_retrieved_at() {
+        let nodes = vec![dataset_node()];
+        let claims = vec![
+            conflict_row("inferred-so101", DATASET_URL),
+            conflict_row("declared-so101", INFO_URL),
+        ];
+        let mut conn = load_graph(&nodes, &[]).expect("load graph");
+        load_conflicts(&mut conn, &nodes, &claims).expect("load conflicts");
+
+        let returned = conn
+            .query_with_params(
+                "MATCH ()-[r:disputes_dataset]->() RETURN r.retrieved_at AS retrieved_at",
+                std::collections::BTreeMap::new(),
+            )
+            .expect("read dispute edge");
+        assert_eq!(returned.rows.len(), 2);
+        assert!(
+            returned
+                .rows
+                .iter()
+                .all(|row| row[0].as_string() == Some(RETRIEVED)),
+            "every dispute edge must carry the URL-owning node's retrieved_at"
+        );
+    }
+
+    #[test]
+    fn dispute_edge_without_url_owning_node_is_rejected() {
+        let nodes = vec![dataset_node()];
+        let claims = vec![
+            conflict_row("inferred-so101", DATASET_URL),
+            conflict_row("declared-so101", EXTERNAL_CLAIM_URL),
+        ];
+        let mut conn = load_graph(&nodes, &[]).expect("load graph");
+        let error = match load_conflicts(&mut conn, &nodes, &claims) {
+            Ok(_) => panic!("conflict without a URL-owning node must be rejected"),
+            Err(error) => error,
+        };
+
+        assert!(error.contains("conflict 'robot-type'"), "{error}");
+        assert!(error.contains(EXTERNAL_CLAIM_URL), "{error}");
+        assert!(error.contains("dispute asserting_source"), "{error}");
+        assert_eq!(dispute_edge_count(&mut conn), 0);
+    }
 }

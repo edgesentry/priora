@@ -106,12 +106,14 @@ fn simulation_evaluation_on_local_overlay_environment_is_affected() {
         ("to".to_owned(), Some(evaluation.to_owned())),
         ("relation".to_owned(), Some("evaluated_in".to_owned())),
         ("asserting_source".to_owned(), Some(source.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ]);
     joined_edges.push(vec![
         ("from".to_owned(), Some(evaluation.to_owned())),
         ("to".to_owned(), Some(local_id.clone())),
         ("relation".to_owned(), Some("run_on".to_owned())),
         ("asserting_source".to_owned(), Some(source.to_owned())),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ]);
 
     let mut conn = load_graph(&joined_nodes, &joined_edges).expect("graph");

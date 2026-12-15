@@ -127,13 +127,19 @@ fn schema_json_lists_asserting_source_on_uses_relationship() {
         .and_then(|rels| rels.get("uses"))
         .and_then(Value::as_object)
         .expect("uses relationship");
+    let properties = uses
+        .get("properties")
+        .and_then(Value::as_object)
+        .expect("uses edge properties");
     assert_eq!(
-        uses.get("properties")
-            .and_then(Value::as_object)
-            .and_then(|props| props.get("asserting_source"))
-            .and_then(Value::as_str),
+        properties.get("asserting_source").and_then(Value::as_str),
         Some("iri"),
         "uses must list asserting_source as an edge property"
+    );
+    assert_eq!(
+        properties.get("retrieved_at").and_then(Value::as_str),
+        Some("datetime"),
+        "uses must list retrieved_at as an edge property"
     );
 }
 

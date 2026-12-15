@@ -121,9 +121,9 @@ fn expected_node(id: &str, kind: &str, label: &str, properties: &[(&str, &str)])
 }
 
 fn expected_edge(from: &str, to: &str, relation: &str) -> Row {
-    ["from", "to", "relation", "asserting_source"]
+    ["from", "to", "relation", "asserting_source", "retrieved_at"]
         .into_iter()
-        .zip([from, to, relation, S])
+        .zip([from, to, relation, S, R])
         .map(|(name, value)| (name.to_owned(), Some(value.to_owned())))
         .collect()
 }

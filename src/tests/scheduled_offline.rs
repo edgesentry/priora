@@ -537,6 +537,40 @@ fn recorded_scheduled_slice_matches_committed_fixture_and_admission_rules() {
     }
 }
 
+#[test]
+fn widened_scheduled_edges_carry_asserting_fetch_retrieved_at() {
+    let run = run_offline(
+        "edge-retrieved-at",
+        recorded_scheduled_responses(),
+        "edge-retrieved-token",
+        SCHEDULED_REQUEST_CAP,
+    );
+    run.result.as_ref().expect("widened recorded scheduled run");
+    let nodes = read_table(&format!("{}/nodes.parquet", run.out)).expect("nodes");
+    let edges = read_table(&format!("{}/edges.parquet", run.out)).expect("edges");
+    assert!(!edges.is_empty(), "widened scheduled run must emit edges");
+    for edge in &edges {
+        let from = cell(edge, "from").expect("edge from");
+        let origin = nodes
+            .iter()
+            .find(|node| cell(node, "id") == Some(from))
+            .unwrap_or_else(|| panic!("edge origin '{from}' must be recorded"));
+        assert_eq!(
+            cell(edge, "retrieved_at"),
+            cell(origin, "retrieved_at"),
+            "edge retrieved_at must equal its origin node's retrieved_at: {edge:?}"
+        );
+    }
+    for relation in ["has_task", "uses", "derived_from", "describes"] {
+        assert!(
+            edges
+                .iter()
+                .any(|edge| cell(edge, "relation") == Some(relation)),
+            "widened scheduled run must emit at least one {relation} edge"
+        );
+    }
+}
+
 fn hook_log() -> RequestLog {
     Rc::new(RefCell::new(Vec::new()))
 }

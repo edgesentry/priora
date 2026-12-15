@@ -21,8 +21,8 @@ use crate::json::{text, Json};
 // `live` writes what it fetched as three flat Parquet tables and `ask` reads
 // them back: nodes (id, kind, and every property column the nodes carry, all
 // nullable strings except the one typed numeric column), edges (from, to,
-// relation, asserting_source), and conflicts (one row per claim: conflict_id,
-// subject, status, claim_value, claim_source_url, so no claim is lost). Rows
+// relation, asserting_source, retrieved_at), and conflicts (one row per claim:
+// conflict_id, subject, status, claim_value, claim_source_url, so no claim is lost). Rows
 // are sorted before writing and the writer adds no clock, so the same fetched
 // data writes the same bytes.
 
@@ -213,14 +213,14 @@ pub(crate) fn nodes_table(doc: &Json) -> Result<Table, String> {
     Ok(Table { columns })
 }
 
-// The snapshot's edges as a table, rows sorted by from, to, relation, and
-// asserting_source.
+// The snapshot's edges as a table, rows sorted by from, to, relation,
+// asserting_source, and retrieved_at.
 pub(crate) fn edges_table(doc: &Json) -> Result<Table, String> {
     let edges = doc
         .get("edges")
         .and_then(Json::as_arr)
         .ok_or("error: the snapshot is missing an 'edges' array")?;
-    let mut rows: Vec<[String; 4]> = Vec::new();
+    let mut rows: Vec<[String; 5]> = Vec::new();
     for (index, edge) in edges.iter().enumerate() {
         let name = format!("edge {}", index + 1);
         rows.push([
@@ -228,10 +228,11 @@ pub(crate) fn edges_table(doc: &Json) -> Result<Table, String> {
             text(edge, "to", &name)?.to_owned(),
             text(edge, "relation", &name)?.to_owned(),
             text(edge, "asserting_source", &name)?.to_owned(),
+            text(edge, "retrieved_at", &name)?.to_owned(),
         ]);
     }
     rows.sort();
-    let columns = ["from", "to", "relation", "asserting_source"]
+    let columns = ["from", "to", "relation", "asserting_source", "retrieved_at"]
         .into_iter()
         .enumerate()
         .map(|(position, name)| {
@@ -537,8 +538,8 @@ fn read_table_file(file: fs::File, source: &str) -> Result<(Vec<TableRow>, Vec<S
 
 // Column names and row order the production writers use: nodes are id, kind,
 // then every other property name sorted, rows sorted by id then kind; edges
-// are from, to, relation, asserting_source, rows sorted on those four
-// strings; conflicts use the fixed nine-column claim layout, rows sorted;
+// are from, to, relation, asserting_source, retrieved_at, rows sorted on
+// those five strings; conflicts use the fixed nine-column claim layout, rows sorted;
 // skipped uses id, source_url, reason, rows sorted by id then reason.
 pub fn table_with_production_columns_named(
     file_name: &str,
@@ -625,7 +626,7 @@ fn production_column_order(kind: &str, present: &[String]) -> Result<Vec<String>
         }
         "edges" => {
             let mut names = Vec::new();
-            for name in ["from", "to", "relation", "asserting_source"] {
+            for name in ["from", "to", "relation", "asserting_source", "retrieved_at"] {
                 if has(name) {
                     names.push(name.to_owned());
                 }
@@ -635,7 +636,7 @@ fn production_column_order(kind: &str, present: &[String]) -> Result<Vec<String>
                 .filter(|name| {
                     !matches!(
                         name.as_str(),
-                        "from" | "to" | "relation" | "asserting_source"
+                        "from" | "to" | "relation" | "asserting_source" | "retrieved_at"
                     )
                 })
                 .cloned()
@@ -724,6 +725,7 @@ fn sort_rows_for_production(kind: &str, rows: &mut [TableRow]) {
                 .then_with(|| {
                     row_cell(left, "asserting_source").cmp(&row_cell(right, "asserting_source"))
                 })
+                .then_with(|| row_cell(left, "retrieved_at").cmp(&row_cell(right, "retrieved_at")))
         }),
         "skipped" => rows.sort_by(|left, right| {
             row_cell(left, "id")
@@ -758,6 +760,21 @@ pub fn read_table(path: &str) -> Result<Vec<TableRow>, String> {
     let file = fs::File::open(path)
         .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
     read_table_file(file, path).map(|(rows, _)| rows)
+}
+
+// Read the edge table for graph loading. Unlike a bundle inspection, graph
+// loading has no legacy edge schema: even an empty table must carry the
+// required column, because its absence means edge fetch provenance was not recorded.
+pub(crate) fn read_edge_table(path: &str) -> Result<Vec<TableRow>, String> {
+    let file = fs::File::open(path)
+        .map_err(|error| format!("error: cannot read parquet '{path}': {error}"))?;
+    let (rows, columns) = read_table_file(file, path)?;
+    if !columns.iter().any(|column| column == "retrieved_at") {
+        return Err(format!(
+            "error: '{path}' is missing the required edge retrieved_at column"
+        ));
+    }
+    Ok(rows)
 }
 
 // Column names in file schema order, including tables that have no rows.

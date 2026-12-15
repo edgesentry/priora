@@ -1,8 +1,10 @@
 use std::fs;
 
+use crate::json::Parser;
 use crate::live::TempDirGuard;
 use crate::parquet::{
-    read_table, read_table_column_names, table_with_production_columns_named, write_table,
+    edges_table, read_edge_table, read_table, read_table_column_names, table_rows,
+    table_with_production_columns_named, write_table, TableRow,
 };
 
 #[test]
@@ -109,6 +111,56 @@ fn explicit_snappy_read_fixture_matches_slash_and_backslash_relative_paths() {
     )));
 }
 
+#[test]
+fn edges_table_rejects_edge_json_without_retrieved_at() {
+    let doc = Parser::new(
+        r#"{"edges":[{"from":"a","to":"b","relation":"uses","asserting_source":"https://example.com/source"}]}"#,
+    )
+    .parse()
+    .expect("edge JSON");
+    let error = match edges_table(&doc) {
+        Ok(_) => panic!("an edge JSON without retrieved_at must be rejected"),
+        Err(error) => error,
+    };
+    assert!(error.contains("edge 1"), "{error}");
+    assert!(error.contains("retrieved_at"), "{error}");
+}
+
+fn edge_row(retrieved_at: &str) -> TableRow {
+    [
+        ("from", "a"),
+        ("to", "b"),
+        ("relation", "uses"),
+        ("asserting_source", "https://example.com/source"),
+        ("retrieved_at", retrieved_at),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), Some(value.to_owned())))
+    .collect()
+}
+
+#[test]
+fn production_edge_sort_includes_retrieved_at() {
+    let rows = vec![
+        edge_row("2026-12-01T10:38:31Z"),
+        edge_row("2026-12-01T10:38:30Z"),
+    ];
+    let present = ["from", "to", "relation", "asserting_source", "retrieved_at"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let table = table_with_production_columns_named("edges.parquet", &present, &rows)
+        .expect("production edge table");
+    let sorted = table_rows(&table);
+    assert_eq!(
+        sorted[0]
+            .iter()
+            .find(|(key, _)| key == "retrieved_at")
+            .and_then(|(_, value)| value.as_deref()),
+        Some("2026-12-01T10:38:30Z")
+    );
+}
+
 fn visit_parquet_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in fs::read_dir(dir).expect("read fixtures") {
         let entry = entry.expect("entry");
@@ -119,4 +171,23 @@ fn visit_parquet_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>)
             out.push(path);
         }
     }
+}
+
+#[test]
+fn read_edge_table_rejects_an_empty_table_without_the_retrieved_at_column() {
+    let scratch = format!(
+        "{}/priora-empty-legacy-edges-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _guard = TempDirGuard(scratch.clone());
+    fs::create_dir_all(&scratch).expect("create scratch");
+    let path = format!("{scratch}/edges.parquet");
+    let table = crate::parquet::table_with_named_columns(
+        &["from", "to", "relation", "asserting_source"],
+        &[],
+    );
+    write_table(&path, &table).expect("write column-less edges");
+    let error = read_edge_table(&path).expect_err("an edges table without retrieved_at must fail");
+    assert!(error.contains("retrieved_at"), "{error}");
 }

@@ -14,14 +14,14 @@
       "source": "v1/snapshots/so101-search/edges.parquet",
       "key": "v1/snapshots/so101-search/edges.parquet",
       "content_type": "application/vnd.apache.parquet",
-      "sha256": "ba2b4e8e685501c3d2dcdd66a400f4c13551074b388283abb8fe4eb7534cd1fc",
-      "bytes": 2289
+      "sha256": "5c1e7d0a648820d5d68cc1a17b38e45936e8d3adf2de0a41fafc8e41d941a137",
+      "bytes": 2576
     },
     {
       "source": "v1/snapshots/so101-search/manifest.json",
       "key": "v1/snapshots/so101-search/manifest.json",
       "content_type": "application/json",
-      "sha256": "bc1aa2d20600f48ad177c53b72060b1b13b2b7dff89beb81a825276ea2ce8d71",
+      "sha256": "4c7e7a0b6a46b48f65c2f95551c4ffbd2c54bca003b78d4d8ffe5da5f22bf128",
       "bytes": 854
     },
     {
@@ -42,7 +42,7 @@
       "source": "v1/latest/manifest.json",
       "key": "v1/latest/manifest.json",
       "content_type": "application/json",
-      "sha256": "093f787dbde532c620fffeb29e6704edd6b9e9b0c39647dfb98400995abf6663",
+      "sha256": "486bb638e54c8d133177cc6a4246a03715d5f51947430c8770f75598fa7b8e7b",
       "bytes": 950
     }
   ]

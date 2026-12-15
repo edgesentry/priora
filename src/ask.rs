@@ -5,8 +5,9 @@ use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
 use crate::intent_compile::bind_intent_robot_id;
-use crate::parquet::{is_typed_integer_column, read_table, row_text, TableRow};
+use crate::parquet::{is_typed_integer_column, read_edge_table, read_table, row_text, TableRow};
 use crate::robot_profile::DEFAULT_ROBOT_ID;
+use crate::schema::{is_utc_second_datetime, UTC_SECOND_DATETIME_RULE};
 use crate::traverse::cypher_ident;
 
 // ---- ask: the committed intents answered on the Parquet tables ----
@@ -308,6 +309,16 @@ pub(crate) fn render_unresolved_conflicts(rows: &[TableRow]) -> Result<String, S
     Ok(out)
 }
 
+fn edge_retrieved_at<'a>(row: &'a TableRow, name: &str) -> Result<&'a str, String> {
+    let retrieved_at = row_text(row, "retrieved_at", name)?;
+    if !is_utc_second_datetime(retrieved_at) {
+        return Err(format!(
+            "error: {name} retrieved_at {UTC_SECOND_DATETIME_RULE}"
+        ));
+    }
+    Ok(retrieved_at)
+}
+
 // Load the nodes and edges tables into a fresh in-memory Relate graph, the
 // same way `traverse` loads a snapshot: one parameter-bound CREATE per node
 // (the kind as the label, `id` included since the ontology models it and
@@ -365,15 +376,20 @@ pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Conne
         let to = row_text(row, "to", &name)?;
         let relation = row_text(row, "relation", &name)?;
         let source = row_text(row, "asserting_source", &name)?;
+        let retrieved_at = edge_retrieved_at(row, &name)?;
         let query = format!(
             "MATCH (a {{id: $from}}), (b {{id: $to}}) \
-             CREATE (a)-[:{} {{asserting_source: $src}}]->(b)",
+             CREATE (a)-[:{} {{asserting_source: $src, retrieved_at: $retrieved_at}}]->(b)",
             cypher_ident(relation)
         );
         let params = BTreeMap::from([
             ("from".to_owned(), Value::String(from.into())),
             ("to".to_owned(), Value::String(to.into())),
             ("src".to_owned(), Value::String(source.into())),
+            (
+                "retrieved_at".to_owned(),
+                Value::String(retrieved_at.into()),
+            ),
         ]);
         conn.query_with_params(&query, params)
             .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
@@ -501,7 +517,7 @@ pub(crate) fn ask_parquet_dir_for_robot(
     robot_id: Option<&str>,
 ) -> Result<String, String> {
     let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
-    let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
+    let edges = read_edge_table(&format!("{parquet_dir}/edges.parquet"))?;
     let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
 
     let mut conn = load_graph(&nodes, &edges)?;
@@ -517,4 +533,45 @@ pub(crate) fn ask_parquet_dir_for_robot(
 // `ask`: answer the committed intents on one Parquet directory, no network.
 pub(crate) fn ask_parquet_dir(parquet_dir: &str) -> Result<String, String> {
     ask_parquet_dir_for_robot(parquet_dir, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_graph;
+    use crate::parquet::TableRow;
+
+    fn edge_with_retrieved_at(retrieved_at: Option<&str>) -> TableRow {
+        let mut row: TableRow = [
+            ("from", Some("org/so101_test")),
+            ("to", Some("SO-101")),
+            ("relation", Some("uses")),
+            (
+                "asserting_source",
+                Some("https://huggingface.co/datasets/org/so101_test"),
+            ),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.map(str::to_owned)))
+        .collect();
+        if let Some(retrieved_at) = retrieved_at {
+            row.push(("retrieved_at".to_owned(), Some(retrieved_at.to_owned())));
+        }
+        row
+    }
+
+    #[test]
+    fn graph_loading_rejects_missing_empty_or_non_z_edge_retrieved_at() {
+        for edge in [
+            edge_with_retrieved_at(None),
+            edge_with_retrieved_at(Some("")),
+            edge_with_retrieved_at(Some("2026-12-01T10:38:30+00:00")),
+        ] {
+            let error = match load_graph(&[], &[edge]) {
+                Ok(_) => panic!("an edge without valid retrieved_at must not load"),
+                Err(error) => error,
+            };
+            assert!(error.contains("edge 1"), "{error}");
+            assert!(error.contains("retrieved_at"), "{error}");
+        }
+    }
 }

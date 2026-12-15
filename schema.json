@@ -158,47 +158,91 @@
   "relationship_types": {
     "derived_from": {
       "from_class": "Model",
-      "to_class": "Dataset"
+      "to_class": "Dataset",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "uses": {
       "from_class": "Dataset",
-      "to_class": "Robot"
+      "to_class": "Robot",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "has_task": {
       "from_class": "Dataset",
-      "to_class": "Task"
+      "to_class": "Task",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "describes": {
       "from_class": "SimulationAsset",
-      "to_class": "Robot"
+      "to_class": "Robot",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "evaluated_in": {
       "from_class": "Model",
-      "to_class": "SimulationEvaluation"
+      "to_class": "SimulationEvaluation",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "run_on": {
       "from_class": "SimulationEvaluation",
-      "to_class": "SimulationAsset"
+      "to_class": "SimulationAsset",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "validated_in": {
       "from_class": "Model",
-      "to_class": "RealHardwareValidation"
+      "to_class": "RealHardwareValidation",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "performed_on": {
       "from_class": "RealHardwareValidation",
-      "to_class": "Robot"
+      "to_class": "Robot",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "documents_absence_for": {
       "from_class": "RealHardwareValidationAbsence",
-      "to_class": "Robot"
+      "to_class": "Robot",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "disputes_dataset": {
       "from_class": "Conflict",
-      "to_class": "Dataset"
+      "to_class": "Dataset",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     },
     "disputes_asset": {
       "from_class": "Conflict",
-      "to_class": "SimulationAsset"
+      "to_class": "SimulationAsset",
+      "properties": {
+        "asserting_source": "iri",
+        "retrieved_at": "datetime"
+      }
     }
   }
 }

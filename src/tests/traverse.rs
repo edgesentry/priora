@@ -95,13 +95,15 @@ const WALK_SNAPSHOT: &str = r#"{
       "from": "d1",
       "to": "SO-101",
       "relation": "uses",
-      "asserting_source": "https://example.org/claims/d1-uses-so101"
+      "asserting_source": "https://example.org/claims/d1-uses-so101",
+      "retrieved_at": "2026-12-01T10:38:30Z"
     },
     {
       "from": "m1",
       "to": "d1",
       "relation": "derived_from",
-      "asserting_source": "https://example.org/claims/m1-derived-from-d1"
+      "asserting_source": "https://example.org/claims/m1-derived-from-d1",
+      "retrieved_at": "2026-12-01T10:38:30Z"
     }
   ],
   "conflicts": [
@@ -144,6 +146,25 @@ fn the_walk_snapshot_conforms_to_the_committed_schema() {
     let output = run(&args(&["check", path.as_str(), schema.as_str()]))
         .expect("the test-only walk snapshot should conform to the committed schema");
     assert!(output.contains("OK"), "{output}");
+    let _ = fs::remove_file(&path);
+}
+
+#[test]
+fn traverse_rejects_edge_non_z_retrieved_at() {
+    let original = concat!(
+        "\"asserting_source\": \"https://example.org/claims/d1-uses-so101\",\n",
+        "      \"retrieved_at\": \"2026-12-01T10:38:30Z\""
+    );
+    let changed = original.replace("Z\"", "+00:00\"");
+    let snapshot = WALK_SNAPSHOT.replacen(original, &changed, 1);
+    assert_ne!(snapshot, WALK_SNAPSHOT);
+    let path = temp_path("walk-edge-non-z-retrieved-at");
+    fs::write(&path, snapshot).expect("write malformed-edge snapshot");
+    let error = run(&args(&["traverse", path.as_str(), "SO-101"]))
+        .expect_err("an edge with an offset retrieved_at must not load");
+    assert!(error.contains("edge 1"), "{error}");
+    assert!(error.contains("retrieved_at"), "{error}");
+    assert!(error.contains("UTC datetime"), "{error}");
     let _ = fs::remove_file(&path);
 }
 
@@ -196,7 +217,8 @@ fn traverse_lists_a_simulation_asset_that_describes_the_robot() {
     // the synthetic s1 (walk order is id, relation, source).
     let snapshot = describes_snapshot(
         "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
-         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
+         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\", \
+         \"retrieved_at\": \"2026-12-01T10:38:30Z\"}",
     );
     check_snapshot_texts(&snapshot)
         .expect("the walk proof only counts if the describes snapshot conforms");
@@ -279,25 +301,29 @@ const WALK_DIAMOND_SNAPSHOT: &str = r#"{
       "from": "d1",
       "to": "SO-101",
       "relation": "uses",
-      "asserting_source": "https://example.org/claims/d1-uses-so101"
+      "asserting_source": "https://example.org/claims/d1-uses-so101",
+      "retrieved_at": "2026-12-01T10:38:30Z"
     },
     {
       "from": "d2",
       "to": "SO-101",
       "relation": "uses",
-      "asserting_source": "https://example.org/claims/d2-uses-so101"
+      "asserting_source": "https://example.org/claims/d2-uses-so101",
+      "retrieved_at": "2026-12-01T10:38:30Z"
     },
     {
       "from": "m1",
       "to": "d1",
       "relation": "derived_from",
-      "asserting_source": "https://example.org/claims/m1-derived-from-d1"
+      "asserting_source": "https://example.org/claims/m1-derived-from-d1",
+      "retrieved_at": "2026-12-01T10:38:30Z"
     },
     {
       "from": "m1",
       "to": "d2",
       "relation": "derived_from",
-      "asserting_source": "https://example.org/claims/m1-derived-from-d2"
+      "asserting_source": "https://example.org/claims/m1-derived-from-d2",
+      "retrieved_at": "2026-12-01T10:38:30Z"
     }
   ],
   "conflicts": [
