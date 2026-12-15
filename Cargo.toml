@@ -18,6 +18,8 @@ ontographia-adapters = { git = "https://github.com/edgesentry/ontographia", rev 
 parquet = { version = "60", default-features = false, features = ["snap"] }
 # Intent JSON and the compiled golden files; also a dev-dependency for the tests.
 serde_json = "1.0.154"
+# LinkML YAML parser used to read ontology/lineage.linkml.yaml mappings at runtime.
+saphyr = { version = "0.4.1", default-features = false }
 
 [lib]
 path = "src/lib.rs"
@@ -28,4 +30,5 @@ path = "src/main.rs"
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-saphyr = { version = "0.4.1", default-features = false }
+rio_api = "0.8.6"
+rio_turtle = "0.8.6"

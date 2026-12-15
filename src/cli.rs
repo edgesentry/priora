@@ -6,6 +6,7 @@ use crate::compare::CompareFormat;
 use crate::evaluations::{
     ask_evaluations, ask_evaluations_report, collect_evaluations, collect_latchbench,
 };
+use crate::export_metadata::{export_metadata, MetadataFormat};
 use crate::hardware_validations::{ask_hardware_validations, collect_hardware_validations};
 use crate::http_bundle::compare_bundle_sources;
 use crate::intent_compile::FILTER_OPERATORS_HELP;
@@ -288,6 +289,20 @@ Intent without traverse (returns nodes with or without edges):
 
 ";
 
+pub(crate) const EXPORT_METADATA_HELP: &str = "\
+priora export-metadata — export snapshot metadata as DCAT, Croissant JSON-LD, or PROV-O
+
+Usage: priora export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>]
+
+Reads BUNDLE_DIR locally with no network access and emits deterministic metadata using the \
+vocabulary mappings declared in ontology/lineage.linkml.yaml:
+  dcat       W3C DCAT (dcat:Catalog, dcat:Dataset, dcat:Distribution) in Turtle
+  croissant  MLCommons Croissant 1.0 JSON-LD describing the snapshot's Parquet tables
+  prov       W3C PROV-O (prov:Entity, prov:Activity, prov:wasDerivedFrom, prov:wasGeneratedBy, prov:used) in Turtle
+
+When --out <FILE> is omitted, writes the export to stdout. Flags may appear before or after BUNDLE_DIR.
+";
+
 /// Top-level subcommands accepted by `priora run` (offline guard for README examples).
 pub const SUBCOMMANDS: &[&str] = &[
     "list",
@@ -312,6 +327,7 @@ pub const SUBCOMMANDS: &[&str] = &[
     "preflight",
     "schema",
     "query",
+    "export-metadata",
 ];
 
 pub(crate) const USAGE: &str = "\
@@ -342,6 +358,7 @@ Usage: priora [OPTIONS]
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
        priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
+       priora export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>]
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -409,6 +426,10 @@ Commands:
                                         ontology, execute it in-process on Relate over local Parquet
                                         tables, or use one INTENT.json to query the cached latest
                                         published snapshot (see `priora query --help`)
+  export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>]
+                                        Export snapshot metadata as W3C DCAT Turtle, MLCommons
+                                        Croissant JSON-LD, or W3C PROV-O Turtle using the mappings
+                                        declared in ontology/lineage.linkml.yaml
 
 Options:
   -h, --help     Print usage and exit
@@ -467,6 +488,7 @@ fn help_for(args: &[String]) -> String {
             Some("query") => return query_help_text(),
             Some("ask-evaluations") => return ASK_EVALUATIONS_HELP.to_owned(),
             Some("ask-search") => return ASK_SEARCH_HELP.to_owned(),
+            Some("export-metadata") => return EXPORT_METADATA_HELP.to_owned(),
             _ => {}
         }
     }
@@ -841,6 +863,69 @@ fn run_compare(args: &[String]) -> Result<String, String> {
     compare_bundle_sources(sources[0], sources[1], format)
 }
 
+fn run_export_metadata(args: &[String]) -> Result<String, String> {
+    let mut format: Option<MetadataFormat> = None;
+    let mut out_path: Option<&str> = None;
+    let mut bundles: Vec<&str> = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if arg == "--format" {
+            let value = args.get(index + 1).ok_or_else(|| {
+                format!("error: '--format' needs a value\n\n{EXPORT_METADATA_HELP}")
+            })?;
+            if format.replace(MetadataFormat::parse(value)?).is_some() {
+                return Err(format!(
+                    "error: duplicate '--format' option\n\n{EXPORT_METADATA_HELP}"
+                ));
+            }
+            index += 2;
+        } else if let Some(value) = arg.strip_prefix("--format=") {
+            if format.replace(MetadataFormat::parse(value)?).is_some() {
+                return Err(format!(
+                    "error: duplicate '--format' option\n\n{EXPORT_METADATA_HELP}"
+                ));
+            }
+            index += 1;
+        } else if arg == "--out" {
+            let value = args.get(index + 1).ok_or_else(|| {
+                format!("error: '--out' needs a file path\n\n{EXPORT_METADATA_HELP}")
+            })?;
+            if out_path.replace(value.as_str()).is_some() {
+                return Err(format!(
+                    "error: duplicate '--out' option\n\n{EXPORT_METADATA_HELP}"
+                ));
+            }
+            index += 2;
+        } else if let Some(value) = arg.strip_prefix("--out=") {
+            if out_path.replace(value).is_some() {
+                return Err(format!(
+                    "error: duplicate '--out' option\n\n{EXPORT_METADATA_HELP}"
+                ));
+            }
+            index += 1;
+        } else if arg.starts_with('-') {
+            return Err(format!(
+                "error: unknown option '{arg}'\n\n{EXPORT_METADATA_HELP}"
+            ));
+        } else {
+            bundles.push(arg);
+            index += 1;
+        }
+    }
+    let Some(format) = format else {
+        return Err(format!(
+            "error: 'export-metadata' requires '--format <dcat|croissant|prov>'\n\n{EXPORT_METADATA_HELP}"
+        ));
+    };
+    if bundles.len() != 1 {
+        return Err(format!(
+            "error: 'export-metadata' needs exactly one bundle directory\n\n{EXPORT_METADATA_HELP}"
+        ));
+    }
+    export_metadata(bundles[0], format, out_path)
+}
+
 pub fn run(args: &[String]) -> Result<String, String> {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         return Ok(help_for(args));
@@ -971,6 +1056,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
             print_committed_lineage_schema()
         }
         Some("query") => run_query(args),
+        Some("export-metadata") => run_export_metadata(args),
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
 }

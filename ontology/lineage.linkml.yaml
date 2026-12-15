@@ -8,12 +8,65 @@ description: >-
 prefixes:
   linkml: https://w3id.org/linkml/
   priora: https://edgesentry.io/priora/ontology/lineage#
+  dcat: http://www.w3.org/ns/dcat#
+  dcterms: http://purl.org/dc/terms/
+  prov: http://www.w3.org/ns/prov#
+  sc: https://schema.org/
+  cr: http://mlcommons.org/croissant/
+  rdfs: http://www.w3.org/2000/01/rdf-schema#
+  xsd: http://www.w3.org/2001/XMLSchema#
+
+annotations:
+  dcat_export:
+    catalog_class: dcat:Catalog
+    dataset_class: dcat:Dataset
+    distribution_class: dcat:Distribution
+    catalog_dataset_slot: dcat:dataset
+    dataset_distribution_slot: dcat:distribution
+    access_url_slot: dcat:accessURL
+    download_url_slot: dcat:downloadURL
+    landing_page_slot: dcat:landingPage
+    license_slot: dcterms:license
+    title_slot: dcterms:title
+    identifier_slot: dcterms:identifier
+    media_type_slot: dcat:mediaType
+    issued_slot: dcterms:issued
+  croissant_export:
+    conforms_to: http://mlcommons.org/croissant/1.0
+    dataset_class: sc:Dataset
+    file_object_class: cr:FileObject
+    record_set_class: cr:RecordSet
+    field_class: cr:Field
+    data_type_map:
+      string: sc:Text
+      uri: sc:URL
+      iri: sc:URL
+      datetime: sc:DateTime
+      integer: sc:Integer
+      float: sc:Float
+      boolean: sc:Boolean
+      date: sc:Date
+  prov_export:
+    entity_class: prov:Entity
+    activity_class: prov:Activity
+    software_agent_class: prov:SoftwareAgent
+    was_derived_from_slot: prov:wasDerivedFrom
+    was_generated_by_slot: prov:wasGeneratedBy
+    used_slot: prov:used
+    generated_at_time_slot: prov:generatedAtTime
+    had_primary_source_slot: prov:hadPrimarySource
+    was_associated_with_slot: prov:wasAssociatedWith
+    value_slot: prov:value
+    label_slot: rdfs:label
+    identifier_slot: dcterms:identifier
 
 default_range: string
 
 classes:
   Robot:
     description: Physical robot referenced by recorded data
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -24,6 +77,8 @@ classes:
 
   SimulationAsset:
     description: Definition asset such as URDF, MJCF, or Space, distinguished by format
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -42,6 +97,10 @@ classes:
 
   Dataset:
     description: Recorded dataset published at a source URL
+    class_uri: dcat:Dataset
+    mappings:
+      - prov:Entity
+      - sc:Dataset
     slots:
       - id
       - label
@@ -76,6 +135,8 @@ classes:
 
   Task:
     description: Named task stated in a dataset's meta/tasks.parquet
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -84,6 +145,8 @@ classes:
 
   Model:
     description: Model derived from a dataset
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -97,6 +160,8 @@ classes:
 
   SimulationEvaluation:
     description: Public simulation evaluation named by one source record; a provenance field the record lacks stays absent
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -113,6 +178,8 @@ classes:
 
   OpenedEvaluationSource:
     description: Opened public evaluation page recorded in the candidate list without a source-asserted linkable simulation evaluation
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -124,6 +191,8 @@ classes:
 
   RealHardwareValidation:
     description: Public real-hardware validation named by one source record; a provenance field the record lacks stays absent
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -140,6 +209,8 @@ classes:
 
   RealHardwareValidationAbsence:
     description: Recorded statement that no opened public source in the run asserts a linkable real-hardware validation
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -151,6 +222,8 @@ classes:
 
   OpenedHardwareValidationSource:
     description: Opened public evaluation-candidate page recorded without a source-asserted linkable real-hardware validation
+    mappings:
+      - prov:Entity
     slots:
       - id
       - label
@@ -162,6 +235,8 @@ classes:
 
   Conflict:
     description: Recorded disagreement between public claims; stays unresolved unless a declared structured field resolves a name-inferred claim
+    mappings:
+      - prov:Entity
     slots:
       - id
       - subject
@@ -179,14 +254,31 @@ slots:
   # Node identity, provenance, and domain properties
   id:
     range: string
+    slot_uri: dcterms:identifier
+    mappings:
+      - sc:identifier
   label:
     range: string
+    slot_uri: dcterms:title
+    mappings:
+      - rdfs:label
+      - sc:name
   source_url:
     range: uri
+    slot_uri: dcat:landingPage
+    mappings:
+      - prov:wasDerivedFrom
+      - sc:url
   retrieved_at:
     range: datetime
+    slot_uri: prov:generatedAtTime
+    mappings:
+      - dcterms:issued
   license:
     range: string
+    slot_uri: dcterms:license
+    mappings:
+      - sc:license
   license_raw:
     range: string
   format:
@@ -205,8 +297,16 @@ slots:
     range: uri
   info_json_url:
     range: uri
+    slot_uri: dcat:accessURL
+    mappings:
+      - dcat:downloadURL
+      - prov:hadPrimarySource
   tasks_parquet_url:
     range: uri
+    slot_uri: dcat:downloadURL
+    mappings:
+      - dcat:accessURL
+      - prov:hadPrimarySource
   codebase_version:
     range: string
   robot_type:
@@ -267,6 +367,7 @@ slots:
   # Relationships (each carries required asserting_source: iri)
   derived_from:
     range: Dataset
+    slot_uri: prov:wasDerivedFrom
     annotations:
       relationship_properties:
         asserting_source:
