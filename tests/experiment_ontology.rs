@@ -478,7 +478,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
     );
 
     // 4) A has_task edge whose asserting_source cites info_json_url instead of tasks_parquet_url
-    // or Task.source_url must be refused.
+    // must be refused.
     let bad_task_dir = temp.0.join("bad-task-source");
     fs::create_dir_all(&bad_task_dir).expect("bad_task_dir");
     let bad_task_edges = vec![row(&[
@@ -689,4 +689,240 @@ fn existing_small_snapshot_fixtures_and_goldens_stay_byte_identical() {
     )
     .expect("read query golden");
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn info_json_url_must_be_parseable_https_url_with_host_and_path() {
+    let temp = TempDir::new("info-url-validation");
+    let cases = [
+        ("bare-https", "https://"),
+        (
+            "http-scheme",
+            "http://huggingface.co/datasets/org/aloha_pick/blob/rev1/meta/info.json",
+        ),
+        ("missing-path", "https://huggingface.co"),
+        ("whitespace-in-host", "https://not a host/meta/info.json"),
+        ("empty-host-with-port", "https://:8080/meta/info.json"),
+        ("malformed", "not-a-url"),
+    ];
+
+    for (tag, bad_url) in cases {
+        let dir = temp.0.join(tag);
+        fs::create_dir_all(&dir).expect("case dir");
+        let nodes = vec![row(&[
+            ("id", Some("org/bad_info_url")),
+            ("kind", Some("Dataset")),
+            ("label", Some("bad_info_url")),
+            (
+                "source_url",
+                Some("https://huggingface.co/datasets/org/bad_info_url"),
+            ),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
+            ("info_json_url", Some(bad_url)),
+            ("robot_type", Some("aloha")),
+            ("total_episodes", Some("10")),
+        ])];
+        write_parquet_table(
+            &dir,
+            "nodes.parquet",
+            &[
+                "id",
+                "kind",
+                "label",
+                "source_url",
+                "retrieved_at",
+                "info_json_url",
+                "robot_type",
+                "total_episodes",
+            ],
+            &nodes,
+        );
+        write_parquet_table(
+            &dir,
+            "edges.parquet",
+            &["from", "to", "relation", "asserting_source"],
+            &[],
+        );
+        write_parquet_table(
+            &dir,
+            "conflicts.parquet",
+            &[
+                "conflict_id",
+                "subject",
+                "status",
+                "claim_value",
+                "claim_source_url",
+                "claim_evidence_kind",
+                "resolution_rule",
+                "resolved_value",
+                "resolved_source_url",
+            ],
+            &[],
+        );
+        let refused = priora(&[
+            "collect-search",
+            dir.to_str().expect("case dir"),
+            temp.0
+                .join(format!("bundle-{tag}"))
+                .to_str()
+                .expect("bundle dir"),
+            "bad-info-url",
+        ]);
+        assert_eq!(
+            refused.status.code(),
+            Some(2),
+            "case '{tag}' ({bad_url}) must be refused; stdout:\n{}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("info_json_url"),
+            "case '{tag}' ({bad_url}) stderr must mention info_json_url:\n{}",
+            String::from_utf8_lossy(&refused.stderr)
+        );
+    }
+}
+
+#[test]
+fn has_task_edge_must_cite_linking_datasets_own_tasks_parquet_url_while_shared_task_passes() {
+    let temp = TempDir::new("has-task-source");
+    let ds_large_info = "https://huggingface.co/datasets/org/aloha_pick/blob/rev1/meta/info.json";
+    let ds_large_tasks =
+        "https://huggingface.co/datasets/org/aloha_pick/blob/rev1/meta/tasks.parquet";
+    let ds_small_info = "https://huggingface.co/datasets/org/so101_stack/blob/rev2/meta/info.json";
+    let ds_small_tasks =
+        "https://huggingface.co/datasets/org/so101_stack/blob/rev2/meta/tasks.parquet";
+
+    let nodes = vec![
+        row(&[
+            ("id", Some("org/aloha_pick")),
+            ("kind", Some("Dataset")),
+            ("label", Some("aloha_pick")),
+            (
+                "source_url",
+                Some("https://huggingface.co/datasets/org/aloha_pick"),
+            ),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
+            ("info_json_url", Some(ds_large_info)),
+            ("tasks_parquet_url", Some(ds_large_tasks)),
+            ("robot_type", Some("aloha")),
+        ]),
+        row(&[
+            ("id", Some("org/so101_stack")),
+            ("kind", Some("Dataset")),
+            ("label", Some("so101_stack")),
+            (
+                "source_url",
+                Some("https://huggingface.co/datasets/org/so101_stack"),
+            ),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
+            ("info_json_url", Some(ds_small_info)),
+            ("tasks_parquet_url", Some(ds_small_tasks)),
+            ("robot_type", Some("so101_follower")),
+        ]),
+        row(&[
+            ("id", Some("task:pick-cube")),
+            ("kind", Some("Task")),
+            ("label", Some("Pick up the red cube")),
+            ("source_url", Some(ds_large_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
+        ]),
+    ];
+
+    let write_case = |dir: &Path, edges: &[TableRow]| {
+        fs::create_dir_all(dir).expect("case dir");
+        write_parquet_table(
+            dir,
+            "nodes.parquet",
+            &[
+                "id",
+                "kind",
+                "label",
+                "source_url",
+                "retrieved_at",
+                "info_json_url",
+                "tasks_parquet_url",
+                "robot_type",
+            ],
+            &nodes,
+        );
+        write_parquet_table(
+            dir,
+            "edges.parquet",
+            &["from", "to", "relation", "asserting_source"],
+            edges,
+        );
+        write_parquet_table(
+            dir,
+            "conflicts.parquet",
+            &[
+                "conflict_id",
+                "subject",
+                "status",
+                "claim_value",
+                "claim_source_url",
+                "claim_evidence_kind",
+                "resolution_rule",
+                "resolved_value",
+                "resolved_source_url",
+            ],
+            &[],
+        );
+    };
+
+    // Legitimate shared-task case: each Dataset links the shared Task using its own tasks_parquet_url.
+    let shared_dir = temp.0.join("shared-ok");
+    write_case(
+        &shared_dir,
+        &[
+            row(&[
+                ("from", Some("org/aloha_pick")),
+                ("to", Some("task:pick-cube")),
+                ("relation", Some("has_task")),
+                ("asserting_source", Some(ds_large_tasks)),
+            ]),
+            row(&[
+                ("from", Some("org/so101_stack")),
+                ("to", Some("task:pick-cube")),
+                ("relation", Some("has_task")),
+                ("asserting_source", Some(ds_small_tasks)),
+            ]),
+        ],
+    );
+    success(priora(&[
+        "collect-search",
+        shared_dir.to_str().expect("shared_dir"),
+        temp.0
+            .join("shared-bundle")
+            .to_str()
+            .expect("shared-bundle"),
+        "shared-ok",
+    ]));
+
+    // Spoofed case: org/so101_stack links task:pick-cube using org/aloha_pick's tasks_parquet_url
+    // (which equals Task.source_url, not org/so101_stack's own tasks_parquet_url).
+    let spoofed_dir = temp.0.join("spoofed-task-source");
+    write_case(
+        &spoofed_dir,
+        &[row(&[
+            ("from", Some("org/so101_stack")),
+            ("to", Some("task:pick-cube")),
+            ("relation", Some("has_task")),
+            ("asserting_source", Some(ds_large_tasks)),
+        ])],
+    );
+    let refused = priora(&[
+        "collect-search",
+        spoofed_dir.to_str().expect("spoofed_dir"),
+        temp.0
+            .join("spoofed-bundle")
+            .to_str()
+            .expect("spoofed-bundle"),
+        "spoofed-task",
+    ]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("has_task"),
+        "stderr: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
 }

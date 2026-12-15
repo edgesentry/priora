@@ -109,6 +109,61 @@ fn edge_asserting_source_is_grounded(
     urls.iter().any(|url| url == source)
 }
 
+fn is_valid_https_url(url: &str) -> bool {
+    if url
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((authority, _path)) = rest.split_once('/') else {
+        return false;
+    };
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
+        return false;
+    }
+    let host = if let Some(ipv6_rest) = authority.strip_prefix('[') {
+        let Some((host, after)) = ipv6_rest.split_once(']') else {
+            return false;
+        };
+        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        if let Some(port) = after.strip_prefix(':') {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+        } else if !after.is_empty() {
+            return false;
+        }
+        host
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        if let Some(port) = port {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+        }
+        host
+    };
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.contains("..")
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':'))
+}
+
 fn node_recorded_urls(row: &TableRow) -> Vec<String> {
     row.iter()
         .filter_map(|(column, value)| {
@@ -183,8 +238,15 @@ pub(crate) fn validate_bundle_rows(
             }
         }
         if column_text(row, "kind") == Some("Dataset") {
-            let has_info_url =
-                column_text(row, "info_json_url").is_some_and(|url| url.starts_with("https://"));
+            let info_url = column_text(row, "info_json_url");
+            let has_info_url = info_url.is_some_and(is_valid_https_url);
+            if let Some(url) = info_url {
+                if !is_valid_https_url(url) {
+                    violations.push(format!(
+                        "node '{id}': 'info_json_url' must be an https:// URL with a host and path"
+                    ));
+                }
+            }
             for field in ["robot_type", "total_episodes", "total_tasks"] {
                 if column_text(row, field).is_some() && !has_info_url {
                     violations.push(format!(
@@ -259,15 +321,12 @@ pub(crate) fn validate_bundle_rows(
                 }
             }
             "has_task" => {
-                let backed = from_row.and_then(|row| column_text(row, "tasks_parquet_url"))
-                    == Some(source)
-                    || to_row.and_then(|row| column_text(row, "source_url")) == Some(source);
+                let backed =
+                    from_row.and_then(|row| column_text(row, "tasks_parquet_url")) == Some(source);
                 if backed {
                     None
                 } else {
-                    Some(
-                        "asserting_source must equal the Dataset's tasks_parquet_url or Task's source_url",
-                    )
+                    Some("asserting_source does not equal the Dataset's tasks_parquet_url")
                 }
             }
             _ => None,
