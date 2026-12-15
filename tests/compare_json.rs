@@ -382,11 +382,15 @@ fn json_compare_covers_added_removed_and_source_changed_edges() {
             && cell(row, "relation") == Some(added_relation)),
         "added edge must not already exist"
     );
+    let added_retrieved = cell(node_by_id(&nodes, added_from), "retrieved_at")
+        .expect("added dataset must record retrieved_at")
+        .to_owned();
     edges.push(vec![
         ("from".to_owned(), Some(added_from.to_owned())),
         ("to".to_owned(), Some(added_to.to_owned())),
         ("relation".to_owned(), Some(added_relation.to_owned())),
         ("asserting_source".to_owned(), Some(added_source.clone())),
+        ("retrieved_at".to_owned(), Some(added_retrieved)),
     ]);
 
     let disputed_subject = format!("robot type of {added_from}");

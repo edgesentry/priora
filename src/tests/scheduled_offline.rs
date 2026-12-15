@@ -8,7 +8,9 @@ use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
 use crate::bundle::{bundle, validate_bundle_rows};
 use crate::embedded::SEARCH_SO101_SCHEDULED_JSON;
 use crate::live::{fetch_text, TempDirGuard};
-use crate::parquet::read_table;
+use crate::parquet::{
+    read_table, read_table_column_names, table_with_production_columns_named, write_table,
+};
 use crate::publish_check::publish_violations;
 use crate::publish_layout::publish_layout;
 use crate::publish_upload_plan::publish_upload_plan;
@@ -29,6 +31,7 @@ use crate::scheduled_fetch::{
     scheduled_curl_config, ScheduledContextGuard, ScheduledResponseHookGuard, ScheduledSource,
     SourceBudgets,
 };
+use crate::schema::is_rfc3339_utc_seconds;
 use crate::search::{
     load_committed_search, load_search_definition, GITHUB_REPOSITORIES_CEILING,
     HUGGINGFACE_DATASETS_CEILING,
@@ -1101,4 +1104,135 @@ fn widened_scheduled_publication_enforces_allowlist_and_publishes_source_attribu
     let plan = publish_upload_plan(&["publish-upload-plan".to_owned(), published_dir.clone()])
         .expect("publish-upload-plan with attribution.json");
     assert!(plan.contains("attribution.json"), "{plan}");
+}
+
+#[test]
+fn widened_scheduled_run_records_asserting_fetch_retrieved_at_on_every_edge() {
+    let custom_retrieved = "2026-12-06T12:34:56Z";
+    let out = format!(
+        "{}/priora-scheduled-offline-{}-issue-194-edge-retrieved-at",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&out);
+    let _guard = TempDirGuard(out.clone());
+    let time = fake_time();
+    let clock = Rc::clone(&time);
+    let sleeper = Rc::clone(&time);
+    let _context = install_scheduled_context(crate::scheduled_fetch::ScheduledContext::for_test(
+        "edge-time-token",
+        SCHEDULED_REQUEST_CAP,
+        custom_retrieved,
+        move || clock.borrow().now,
+        move |seconds| {
+            let mut time = sleeper.borrow_mut();
+            time.now += seconds;
+            time.sleeps.push(seconds);
+        },
+    ));
+    let responses = recorded_scheduled_responses();
+    let _hook = install_scheduled_response_hook(move |url, _| {
+        responses
+            .get(url)
+            .cloned()
+            .ok_or_else(|| format!("unexpected scheduled URL '{url}'"))
+    });
+
+    scheduled_search_write_parquet(&out).expect("widened scheduled run must succeed");
+    let nodes = read_table(&format!("{out}/nodes.parquet")).expect("nodes");
+    let edges = read_table(&format!("{out}/edges.parquet")).expect("edges");
+    assert!(!edges.is_empty(), "widened run must emit edges");
+
+    let relations: BTreeSet<&str> = edges
+        .iter()
+        .filter_map(|row| cell(row, "relation"))
+        .collect();
+    assert_eq!(
+        relations,
+        BTreeSet::from(["uses", "has_task", "derived_from", "describes"]),
+        "widened run must cover all four rebuild edge relations"
+    );
+
+    for edge in &edges {
+        let edge_ts = cell(edge, "retrieved_at").expect("every edge must carry retrieved_at");
+        assert!(
+            is_rfc3339_utc_seconds(edge_ts),
+            "edge retrieved_at must be RFC 3339 UTC with trailing Z: {edge_ts}"
+        );
+        assert_eq!(
+            edge_ts, custom_retrieved,
+            "edge must carry the recorded asserting fetch clock: {edge:?}"
+        );
+        let from_id = cell(edge, "from").expect("from");
+        let from_node = nodes
+            .iter()
+            .find(|node| cell(node, "id") == Some(from_id))
+            .expect("from node");
+        assert_eq!(
+            Some(edge_ts),
+            cell(from_node, "retrieved_at"),
+            "edge retrieved_at must match its asserting node's retrieved_at"
+        );
+    }
+}
+
+#[test]
+fn publish_keeps_edge_retrieved_at_column_and_still_rejects_non_allowlisted_fields() {
+    let run = run_offline(
+        "issue-194-publish-edge-retrieved-at",
+        recorded_scheduled_responses(),
+        "publish-edge-token",
+        SCHEDULED_REQUEST_CAP,
+    );
+    run.result.as_ref().expect("widened recorded scheduled run");
+
+    let bundle_dir = format!("{}-bundle", run.out);
+    let published_dir = format!("{}-published", run.out);
+    let _bundle_guard = TempDirGuard(bundle_dir.clone());
+    let _published_guard = TempDirGuard(published_dir.clone());
+
+    bundle(&run.out, &bundle_dir, "widened-edge-time-1").expect("bundle widened snapshot");
+    publish_layout(&bundle_dir, &published_dir).expect("publish widened snapshot");
+
+    let published_edges_path =
+        format!("{published_dir}/v1/snapshots/widened-edge-time-1/edges.parquet");
+    let columns = read_table_column_names(&published_edges_path).expect("published edge columns");
+    assert!(
+        columns.iter().any(|c| c == "retrieved_at"),
+        "published edges.parquet must keep retrieved_at column: {columns:?}"
+    );
+    let published_edges = read_table(&published_edges_path).expect("published edges");
+    assert!(!published_edges.is_empty());
+    for edge in &published_edges {
+        assert_eq!(cell(edge, "retrieved_at"), Some(RETRIEVED));
+    }
+
+    // Mutate the bundle's edges.parquet to add a non-allow-listed column and confirm publish rejects it.
+    let mut bad_edges = read_table(&format!("{bundle_dir}/edges.parquet")).expect("bundle edges");
+    for row in &mut bad_edges {
+        row.push(("internal_note".to_owned(), Some("secret".to_owned())));
+    }
+    let bad_cols: Vec<String> = [
+        "from",
+        "to",
+        "relation",
+        "asserting_source",
+        "retrieved_at",
+        "internal_note",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let bad_table =
+        table_with_production_columns_named("edges.parquet", &bad_cols, &bad_edges).expect("table");
+    write_table(&format!("{bundle_dir}/edges.parquet"), &bad_table).expect("write bad edges");
+
+    let bad_published_dir = format!("{}-bad-published", run.out);
+    let _bad_published_guard = TempDirGuard(bad_published_dir.clone());
+    let err = publish_layout(&bundle_dir, &bad_published_dir)
+        .expect_err("non-allow-listed edge column must be rejected");
+    assert!(
+        err.contains("column 'internal_note' is not on the publish allow-list"),
+        "{err}"
+    );
 }

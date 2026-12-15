@@ -7,13 +7,13 @@
   "snapshot_path": "snapshots/so101-search",
   "files": {
     "manifest.json": {
-      "sha256": "bc1aa2d20600f48ad177c53b72060b1b13b2b7dff89beb81a825276ea2ce8d71"
+      "sha256": "5fbaacc9f3fb251e07c340bcdbd8c78930351e65e3c0b94793e09956a36282d7"
     },
     "nodes.parquet": {
       "sha256": "07afe83db1b703db7f4db3418a7457fc0edcc29bdbf86d5bbcef362a8c2119fb"
     },
     "edges.parquet": {
-      "sha256": "ba2b4e8e685501c3d2dcdd66a400f4c13551074b388283abb8fe4eb7534cd1fc"
+      "sha256": "5c1e7d0a648820d5d68cc1a17b38e45936e8d3adf2de0a41fafc8e41d941a137"
     },
     "conflicts.parquet": {
       "sha256": "fe9b7e35151c21df8ceb92891e6049520b4c1eb3365b5ad2b59b9fb6bbfd4cbe"

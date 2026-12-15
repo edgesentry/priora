@@ -12,7 +12,8 @@ use ontographia_core::com::Datatype;
 // Snapshot envelope keys; everything else must be an ontology property or a violation.
 const SNAPSHOT_TOP_LEVEL_KEYS: [&str; 3] = ["nodes", "edges", "conflicts"];
 const NODE_ENVELOPE_KEYS: [&str; 2] = ["id", "kind"];
-const EDGE_ENVELOPE_KEYS: [&str; 4] = ["from", "to", "relation", "asserting_source"];
+const EDGE_ENVELOPE_KEYS: [&str; 5] =
+    ["from", "to", "relation", "asserting_source", "retrieved_at"];
 pub(crate) const UNRESOLVED_CONFLICT_IDS_KEY: &str = "unresolved_conflict_ids";
 
 // Only the schema.json parts the checker reads: each label's allowed properties
@@ -171,6 +172,53 @@ pub(crate) fn looks_like_datetime(text: &str) -> bool {
         }
         _ => false,
     }
+}
+
+// Strict RFC 3339 UTC timestamp at fixed second precision: `YYYY-MM-DDTHH:MM:SSZ`.
+// Fixed width and trailing `Z` guarantee that string min/max ordering matches
+// chronological ordering.
+pub(crate) fn is_rfc3339_utc_seconds(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() != 20 {
+        return false;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || bytes[19] != b'Z'
+    {
+        return false;
+    }
+    let parse_u32 = |slice: &[u8]| -> Option<u32> {
+        if !slice.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(slice).ok()?.parse::<u32>().ok()
+    };
+    let (Some(year), Some(month), Some(day), Some(hour), Some(minute), Some(second)) = (
+        parse_u32(&bytes[0..4]),
+        parse_u32(&bytes[5..7]),
+        parse_u32(&bytes[8..10]),
+        parse_u32(&bytes[11..13]),
+        parse_u32(&bytes[14..16]),
+        parse_u32(&bytes[17..19]),
+    ) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || hour > 23 || minute > 59 || second > 59 {
+        return false;
+    }
+    let is_leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    (1..=max_day).contains(&day)
 }
 
 fn conformance_violations(doc: &Json, schema: &LineageSchema) -> Vec<String> {
@@ -335,7 +383,13 @@ fn check_node(
             match class.datatype(key) {
                 None => violations.push(format!("{name}: unknown property '{key}'")),
                 Some(datatype) => {
-                    if let Some(rule) = datatype_violation(value, datatype) {
+                    if key == "retrieved_at" {
+                        if !matches!(value, Json::Str(text) if is_rfc3339_utc_seconds(text)) {
+                            violations.push(format!(
+                                "{name}: property 'retrieved_at' must be a datetime in RFC 3339 UTC with trailing Z (YYYY-MM-DDTHH:MM:SSZ)"
+                            ));
+                        }
+                    } else if let Some(rule) = datatype_violation(value, datatype) {
                         violations.push(format!("{name}: property '{key}' {rule}"));
                     }
                 }
@@ -357,9 +411,15 @@ fn check_edge(
     let relation = edge_text(edge, "relation", &name, violations);
 
     if let Json::Obj(entries) = edge {
-        for (key, _) in entries {
+        for (key, value) in entries {
             if !EDGE_ENVELOPE_KEYS.contains(&key.as_str()) {
                 violations.push(format!("{name}: unknown key '{key}'"));
+            } else if key == "retrieved_at"
+                && !matches!(value, Json::Str(text) if is_rfc3339_utc_seconds(text))
+            {
+                violations.push(format!(
+                    "{name}: 'retrieved_at' must be a datetime in RFC 3339 UTC with trailing Z (YYYY-MM-DDTHH:MM:SSZ)"
+                ));
             }
         }
     }

@@ -268,6 +268,7 @@ fn rebuild_dataset(
                         ("to", string_value(&task_id)),
                         ("relation", string_value("has_task")),
                         ("asserting_source", string_value(tasks_url)),
+                        ("retrieved_at", string_value(retrieved_at)),
                     ]));
                 }
             }
@@ -283,6 +284,7 @@ fn rebuild_dataset(
                     ("to", string_value(robot.id)),
                     ("relation", string_value("uses")),
                     ("asserting_source", string_value(info_json_url)),
+                    ("retrieved_at", string_value(retrieved_at)),
                 ]));
             }
         } else if out.include_experiment_metadata && !robot_type.trim().is_empty() {
@@ -367,6 +369,7 @@ fn rebuild_model(
             ("to", string_value(&dataset.id)),
             ("relation", string_value("derived_from")),
             ("asserting_source", string_value(card_url)),
+            ("retrieved_at", string_value(retrieved_at)),
         ]));
     }
     Ok(obj(fields))
@@ -485,6 +488,7 @@ fn rebuild_simulation_asset(
                 ("to", string_value(robot.id)),
                 ("relation", string_value("describes")),
                 ("asserting_source", string_value(readme_url)),
+                ("retrieved_at", string_value(retrieved_at)),
             ]));
         }
     }

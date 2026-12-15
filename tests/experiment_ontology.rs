@@ -133,10 +133,20 @@ fn experiment_ontology_declares_dataset_fields_task_class_and_has_task_in_linkml
     assert_eq!(has_task.from_class.as_deref(), Some("Dataset"));
     assert_eq!(has_task.to_class.as_deref(), Some("Task"));
     assert_eq!(has_task.direction, RelDirection::Out);
-    assert_eq!(has_task.properties.len(), 1);
-    assert_eq!(has_task.properties[0].name, "asserting_source");
-    assert_eq!(has_task.properties[0].datatype, Datatype::Iri);
-    assert!(has_task.properties[0].required);
+    assert_eq!(has_task.properties.len(), 2);
+    let has_task_props: BTreeMap<&str, (&Datatype, bool)> = has_task
+        .properties
+        .iter()
+        .map(|p| (p.name.as_str(), (&p.datatype, p.required)))
+        .collect();
+    assert_eq!(
+        has_task_props.get("asserting_source"),
+        Some(&(&Datatype::Iri, true))
+    );
+    assert_eq!(
+        has_task_props.get("retrieved_at"),
+        Some(&(&Datatype::DateTime, true))
+    );
 
     // `priora schema` must expose all experiment fields, Task, has_task, and asserting-source notes.
     let stdout = success(priora(&["schema"]));
@@ -158,6 +168,7 @@ fn experiment_ontology_declares_dataset_fields_task_class_and_has_task_in_linkml
     assert_eq!(has_task_schema["from_class"], "Dataset");
     assert_eq!(has_task_schema["to_class"], "Task");
     assert_eq!(has_task_schema["properties"]["asserting_source"], "iri");
+    assert_eq!(has_task_schema["properties"]["retrieved_at"], "datetime");
 
     let notes = &schema["property_notes"];
     for field in ["robot_type", "total_episodes", "total_tasks"] {
@@ -251,12 +262,14 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
             ("to", Some("task:pick-cube")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_large_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ]),
         row(&[
             ("from", Some("org/aloha_pick")),
             ("to", Some("task:place-bin")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_large_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ]),
         // Shared Task node linked from a second dataset using that dataset's own tasks_parquet_url.
         row(&[
@@ -264,6 +277,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
             ("to", Some("task:pick-cube")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_small_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ]),
     ];
 
@@ -287,7 +301,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
     write_parquet_table(
         &input,
         "edges.parquet",
-        &["from", "to", "relation", "asserting_source"],
+        &["from", "to", "relation", "asserting_source", "retrieved_at"],
         &edges,
     );
     write_parquet_table(
@@ -445,7 +459,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
     write_parquet_table(
         &bad_info_dir,
         "edges.parquet",
-        &["from", "to", "relation", "asserting_source"],
+        &["from", "to", "relation", "asserting_source", "retrieved_at"],
         &[],
     );
     write_parquet_table(
@@ -486,6 +500,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
         ("to", Some("task:pick-cube")),
         ("relation", Some("has_task")),
         ("asserting_source", Some(ds_large_info)),
+        ("retrieved_at", Some("2026-12-15T00:00:00Z")),
     ])];
     write_parquet_table(
         &bad_task_dir,
@@ -507,7 +522,7 @@ fn experiment_snapshot_collects_publishes_and_queries_robot_type_counts_and_task
     write_parquet_table(
         &bad_task_dir,
         "edges.parquet",
-        &["from", "to", "relation", "asserting_source"],
+        &["from", "to", "relation", "asserting_source", "retrieved_at"],
         &bad_task_edges,
     );
     write_parquet_table(
@@ -639,7 +654,7 @@ fn existing_small_snapshot_fixtures_and_goldens_stay_byte_identical() {
     let pinned_files = [
         (
             "fixtures/snapshot.json",
-            "be3068080e7057d5eba07d8997ed25be4b71d976beb7e4dd6321fe71c77e5a1d",
+            "353f551c6177523f03827caa5c303fd94cb1e2d70735e71d0b54f164679c8009",
         ),
         (
             "fixtures/live/nodes.parquet",
@@ -647,7 +662,7 @@ fn existing_small_snapshot_fixtures_and_goldens_stay_byte_identical() {
         ),
         (
             "fixtures/live/edges.parquet",
-            "7c57587b3ef88076eaeedf36da5a0a620086acd951029c4a7d640e2bcf9edeed",
+            "eed804e21f1c7412dae029bb7eeaa050ed41126f7dfc4e49bf6cd4978e1449a7",
         ),
         (
             "fixtures/live/conflicts.parquet",
@@ -740,7 +755,7 @@ fn info_json_url_must_be_parseable_https_url_with_host_and_path() {
         write_parquet_table(
             &dir,
             "edges.parquet",
-            &["from", "to", "relation", "asserting_source"],
+            &["from", "to", "relation", "asserting_source", "retrieved_at"],
             &[],
         );
         write_parquet_table(
@@ -848,7 +863,7 @@ fn has_task_edge_must_cite_linking_datasets_own_tasks_parquet_url_while_shared_t
         write_parquet_table(
             dir,
             "edges.parquet",
-            &["from", "to", "relation", "asserting_source"],
+            &["from", "to", "relation", "asserting_source", "retrieved_at"],
             edges,
         );
         write_parquet_table(
@@ -879,12 +894,14 @@ fn has_task_edge_must_cite_linking_datasets_own_tasks_parquet_url_while_shared_t
                 ("to", Some("task:pick-cube")),
                 ("relation", Some("has_task")),
                 ("asserting_source", Some(ds_large_tasks)),
+                ("retrieved_at", Some("2026-12-15T00:00:00Z")),
             ]),
             row(&[
                 ("from", Some("org/so101_stack")),
                 ("to", Some("task:pick-cube")),
                 ("relation", Some("has_task")),
                 ("asserting_source", Some(ds_small_tasks)),
+                ("retrieved_at", Some("2026-12-15T00:00:00Z")),
             ]),
         ],
     );
@@ -908,6 +925,7 @@ fn has_task_edge_must_cite_linking_datasets_own_tasks_parquet_url_while_shared_t
             ("to", Some("task:pick-cube")),
             ("relation", Some("has_task")),
             ("asserting_source", Some(ds_large_tasks)),
+            ("retrieved_at", Some("2026-12-15T00:00:00Z")),
         ])],
     );
     let refused = priora(&[

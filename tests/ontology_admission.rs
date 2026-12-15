@@ -224,6 +224,7 @@ fn edge(from: &str, relation: &str, source: &str) -> TableRow {
         ("to", "SO-101"),
         ("relation", relation),
         ("asserting_source", source),
+        ("retrieved_at", "2026-12-03T23:06:14Z"),
     ]
     .map(|(name, value)| (name.to_owned(), Some(value.to_owned())))
     .to_vec()
@@ -457,7 +458,7 @@ fn recorded_fixture_tables_keep_their_published_bytes() {
         ),
         (
             "edges.parquet",
-            "ba2b4e8e685501c3d2dcdd66a400f4c13551074b388283abb8fe4eb7534cd1fc",
+            "5c1e7d0a648820d5d68cc1a17b38e45936e8d3adf2de0a41fafc8e41d941a137",
         ),
         (
             "nodes.parquet",

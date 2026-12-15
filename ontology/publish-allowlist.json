@@ -55,7 +55,8 @@
         "from": {},
         "to": {},
         "relation": {},
-        "asserting_source": { "max_len": 512 }
+        "asserting_source": { "max_len": 512 },
+        "retrieved_at": {}
       }
     },
     "conflicts.parquet": {

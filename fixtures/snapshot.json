@@ -67,13 +67,15 @@
       "from": "arash2060/so101-generalist-pretrain-v1",
       "to": "SO-101",
       "relation": "uses",
-      "asserting_source": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json"
+      "asserting_source": "https://huggingface.co/datasets/arash2060/so101-generalist-pretrain-v1/blob/d9fd943b692b8c10ad07017377f65162a9d3d661/meta/info.json",
+      "retrieved_at": "2026-12-02T02:28:25Z"
     },
     {
       "from": "robotstudio_so101",
       "to": "SO-101",
       "relation": "describes",
-      "asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md"
+      "asserting_source": "https://github.com/google-deepmind/mujoco_menagerie/blob/79a68d43c43bf2a2b281495be4c0fe7759506db2/robotstudio_so101/README.md",
+      "retrieved_at": "2026-12-02T10:02:43Z"
     }
   ],
   "conflicts": [

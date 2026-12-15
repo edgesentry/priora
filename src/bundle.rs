@@ -8,7 +8,7 @@ use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{is_typed_integer_column, read_table, TableRow};
 use crate::robot_profile::matches_resolved_robot;
-use crate::schema::check_texts;
+use crate::schema::{check_texts, is_rfc3339_utc_seconds};
 use crate::skipped::SKIPPED_FILE;
 
 const FORMAT: &str = "priora-static-bundle";
@@ -58,12 +58,16 @@ fn snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
     let edges = edges
         .iter()
         .map(|row| {
-            obj(vec![
+            let mut fields = vec![
                 ("from", cell(row, "from")),
                 ("to", cell(row, "to")),
                 ("relation", cell(row, "relation")),
                 ("asserting_source", cell(row, "asserting_source")),
-            ])
+            ];
+            if let Some(retrieved_at) = column_text(row, "retrieved_at") {
+                fields.push(("retrieved_at", string_value(retrieved_at)));
+            }
+            obj(fields)
         })
         .collect();
     obj(vec![
@@ -231,6 +235,16 @@ pub(crate) fn validate_bundle_rows(
 
     for row in nodes {
         let id = column_text(row, "id").unwrap_or("<unknown>");
+        if let Some(retrieved_at) = column_text(row, "retrieved_at") {
+            if !is_rfc3339_utc_seconds(retrieved_at) {
+                let message = format!(
+                    "node '{id}': property 'retrieved_at' must be a datetime in RFC 3339 UTC with trailing Z (YYYY-MM-DDTHH:MM:SSZ)"
+                );
+                if !violations.contains(&message) {
+                    violations.push(message);
+                }
+            }
+        }
         if let Some(license_raw) = column_text(row, "license_raw") {
             if license_raw.chars().count() > MAX_LICENSE_RAW_LEN {
                 violations.push(format!(
@@ -259,6 +273,19 @@ pub(crate) fn validate_bundle_rows(
     }
 
     for (index, row) in edges.iter().enumerate() {
+        match column_text(row, "retrieved_at") {
+            None => violations.push(format!("edge {}: missing 'retrieved_at'", index + 1)),
+            Some(retrieved_at) if !is_rfc3339_utc_seconds(retrieved_at) => {
+                let message = format!(
+                    "edge {}: 'retrieved_at' must be a datetime in RFC 3339 UTC with trailing Z (YYYY-MM-DDTHH:MM:SSZ)",
+                    index + 1
+                );
+                if !violations.contains(&message) {
+                    violations.push(message);
+                }
+            }
+            Some(_) => {}
+        }
         let source = column_text(row, "asserting_source").unwrap_or("");
         if !source.starts_with("https://") {
             violations.push(format!(
@@ -814,5 +841,48 @@ mod tests {
         let mut conflict_rows = rows("so101-pinned");
         set(&mut conflict_rows.2[0], "conflict_id", "local:probe");
         assert_bad(&conflict_rows, "local:");
+    }
+
+    #[test]
+    fn bundle_validation_rejects_missing_and_non_z_retrieved_at_on_nodes_and_edges() {
+        // Missing (null) retrieved_at on an edge must be rejected.
+        let mut missing_edge_ts = rows("so101-pinned");
+        missing_edge_ts.1[0]
+            .iter_mut()
+            .find(|(key, _)| key == "retrieved_at")
+            .expect("retrieved_at column")
+            .1 = None;
+        assert_bad(&missing_edge_ts, "missing 'retrieved_at'");
+
+        // Absent retrieved_at column on an edge must be rejected.
+        let mut dropped_edge_col = rows("so101-pinned");
+        dropped_edge_col.1[0].retain(|(key, _)| key != "retrieved_at");
+        assert_bad(&dropped_edge_col, "missing 'retrieved_at'");
+
+        // Non-Z numeric offsets, fractional seconds, lowercase z, and impossible dates on edges.
+        for bad in [
+            "2026-12-01T10:38:30+00:00",
+            "2026-12-01T10:38:30+09:00",
+            "2026-12-01T10:38:30-05:00",
+            "2026-12-01T10:38:30.000Z",
+            "2026-12-01T10:38:30z",
+            "2026-02-29T10:38:30Z",
+        ] {
+            let mut bad_edge = rows("so101-pinned");
+            set(&mut bad_edge.1[0], "retrieved_at", bad);
+            assert_bad(&bad_edge, "trailing Z");
+        }
+
+        // Non-Z numeric offsets and fractional seconds on nodes must also be rejected.
+        for bad in [
+            "2026-12-01T10:38:30+00:00",
+            "2026-12-01T10:38:30+09:00",
+            "2026-12-01T10:38:30.123Z",
+            "2026-12-01T10:38:30z",
+        ] {
+            let mut bad_node = rows("so101-pinned");
+            set(&mut bad_node.0[0], "retrieved_at", bad);
+            assert_bad(&bad_node, "trailing Z");
+        }
     }
 }

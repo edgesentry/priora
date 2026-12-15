@@ -653,6 +653,7 @@ fn hardware_validation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(HARDWARE_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     let unrelated_in = vec![
         ("from".to_owned(), Some(UNRELATED_HW_MODEL.to_owned())),
@@ -662,6 +663,7 @@ fn hardware_validation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(HARDWARE_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     let performed_on = vec![
         ("from".to_owned(), Some(AFFECTED_HW_VALIDATION.to_owned())),
@@ -671,6 +673,7 @@ fn hardware_validation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(HARDWARE_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     (
         vec![
@@ -862,6 +865,7 @@ fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(LATCHBENCH_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     let run_on = vec![
         ("from".to_owned(), Some(evaluation.to_owned())),
@@ -871,6 +875,7 @@ fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(LATCHBENCH_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     let other_evaluated_in = vec![
         ("from".to_owned(), Some(model.to_owned())),
@@ -880,6 +885,7 @@ fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(LATCHBENCH_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     let other_run_on = vec![
         ("from".to_owned(), Some(other_evaluation.to_owned())),
@@ -889,6 +895,7 @@ fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(LATCHBENCH_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     let describes = vec![
         ("from".to_owned(), Some(other_environment.to_owned())),
@@ -898,6 +905,7 @@ fn menagerie_evaluation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
             "asserting_source".to_owned(),
             Some(LATCHBENCH_SOURCE.to_owned()),
         ),
+        ("retrieved_at".to_owned(), Some(retrieved.to_owned())),
     ];
     (
         vec![

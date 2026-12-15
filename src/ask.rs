@@ -365,16 +365,28 @@ pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Conne
         let to = row_text(row, "to", &name)?;
         let relation = row_text(row, "relation", &name)?;
         let source = row_text(row, "asserting_source", &name)?;
-        let query = format!(
-            "MATCH (a {{id: $from}}), (b {{id: $to}}) \
-             CREATE (a)-[:{} {{asserting_source: $src}}]->(b)",
-            cypher_ident(relation)
-        );
-        let params = BTreeMap::from([
+        let mut params = BTreeMap::from([
             ("from".to_owned(), Value::String(from.into())),
             ("to".to_owned(), Value::String(to.into())),
             ("src".to_owned(), Value::String(source.into())),
         ]);
+        let query = if let Ok(retrieved_at) = row_text(row, "retrieved_at", &name) {
+            params.insert(
+                "retrieved_at".to_owned(),
+                Value::String(retrieved_at.into()),
+            );
+            format!(
+                "MATCH (a {{id: $from}}), (b {{id: $to}}) \
+                 CREATE (a)-[:{} {{asserting_source: $src, retrieved_at: $retrieved_at}}]->(b)",
+                cypher_ident(relation)
+            )
+        } else {
+            format!(
+                "MATCH (a {{id: $from}}), (b {{id: $to}}) \
+                 CREATE (a)-[:{} {{asserting_source: $src}}]->(b)",
+                cypher_ident(relation)
+            )
+        };
         conn.query_with_params(&query, params)
             .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
     }

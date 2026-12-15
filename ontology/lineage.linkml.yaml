@@ -264,13 +264,16 @@ slots:
   resolved_source_url:
     range: uri
 
-  # Relationships (each carries required asserting_source: iri)
+  # Relationships (each carries required asserting_source: iri and retrieved_at: datetime)
   derived_from:
     range: Dataset
     annotations:
       relationship_properties:
         asserting_source:
           datatype: iri
+          required: true
+        retrieved_at:
+          datatype: datetime
           required: true
   uses:
     range: Robot
@@ -279,12 +282,18 @@ slots:
         asserting_source:
           datatype: iri
           required: true
+        retrieved_at:
+          datatype: datetime
+          required: true
   has_task:
     range: Task
     annotations:
       relationship_properties:
         asserting_source:
           datatype: iri
+          required: true
+        retrieved_at:
+          datatype: datetime
           required: true
   describes:
     range: Robot
@@ -293,12 +302,18 @@ slots:
         asserting_source:
           datatype: iri
           required: true
+        retrieved_at:
+          datatype: datetime
+          required: true
   evaluated_in:
     range: SimulationEvaluation
     annotations:
       relationship_properties:
         asserting_source:
           datatype: iri
+          required: true
+        retrieved_at:
+          datatype: datetime
           required: true
   run_on:
     range: SimulationAsset
@@ -307,12 +322,18 @@ slots:
         asserting_source:
           datatype: iri
           required: true
+        retrieved_at:
+          datatype: datetime
+          required: true
   validated_in:
     range: RealHardwareValidation
     annotations:
       relationship_properties:
         asserting_source:
           datatype: iri
+          required: true
+        retrieved_at:
+          datatype: datetime
           required: true
   performed_on:
     range: Robot
@@ -321,12 +342,18 @@ slots:
         asserting_source:
           datatype: iri
           required: true
+        retrieved_at:
+          datatype: datetime
+          required: true
   documents_absence_for:
     range: Robot
     annotations:
       relationship_properties:
         asserting_source:
           datatype: iri
+          required: true
+        retrieved_at:
+          datatype: datetime
           required: true
   # The recorded conflicts the widened answer reaches through: a Conflict
   # node links the disputed node it belongs to, and the relationship carries
@@ -341,10 +368,16 @@ slots:
         asserting_source:
           datatype: iri
           required: true
+        retrieved_at:
+          datatype: datetime
+          required: true
   disputes_asset:
     range: SimulationAsset
     annotations:
       relationship_properties:
         asserting_source:
           datatype: iri
+          required: true
+        retrieved_at:
+          datatype: datetime
           required: true

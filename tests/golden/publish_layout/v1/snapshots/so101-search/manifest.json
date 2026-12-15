@@ -10,7 +10,7 @@
       "rows": 13
     },
     "edges.parquet": {
-      "sha256": "ba2b4e8e685501c3d2dcdd66a400f4c13551074b388283abb8fe4eb7534cd1fc",
+      "sha256": "5c1e7d0a648820d5d68cc1a17b38e45936e8d3adf2de0a41fafc8e41d941a137",
       "rows": 6
     },
     "conflicts.parquet": {
