@@ -145,7 +145,13 @@ fn export_dcat(
     let tables = present_parquet_tables(bundle_dir);
 
     // Snapshot-level dcat:Catalog
-    writeln!(out, "{} a {} ;", turtle_iri(&catalog_iri), dcat.catalog_class).unwrap();
+    writeln!(
+        out,
+        "{} a {} ;",
+        turtle_iri(&catalog_iri),
+        dcat.catalog_class
+    )
+    .unwrap();
     writeln!(
         out,
         "    {} {} ;",
@@ -307,7 +313,11 @@ fn export_dcat(
         writeln!(out).unwrap();
 
         for (dist_iri, access_url, download_url, media_type) in &dists {
-            let mut dist_preds = vec![format!("{} {}", dcat.access_url_slot, turtle_iri(access_url))];
+            let mut dist_preds = vec![format!(
+                "{} {}",
+                dcat.access_url_slot,
+                turtle_iri(access_url)
+            )];
             if let Some(dl) = download_url {
                 dist_preds.push(format!("{} {}", dcat.download_url_slot, turtle_iri(dl)));
             }
@@ -658,13 +668,7 @@ fn export_prov(
     writeln!(out, " .\n").unwrap();
 
     // Snapshot entity
-    writeln!(
-        out,
-        "{} a {} ;",
-        turtle_iri(&snap_iri),
-        prov.entity_class
-    )
-    .unwrap();
+    writeln!(out, "{} a {} ;", turtle_iri(&snap_iri), prov.entity_class).unwrap();
     writeln!(
         out,
         "    {} {} ;",
@@ -711,7 +715,11 @@ fn export_prov(
             preds.push(format!("{} {}", prov.label_slot, turtle_literal(label)));
         }
         if let Some(url) = cell(node, "source_url") {
-            preds.push(format!("{} {}", prov.was_derived_from_slot, turtle_iri(url)));
+            preds.push(format!(
+                "{} {}",
+                prov.was_derived_from_slot,
+                turtle_iri(url)
+            ));
         }
         if let Some(ts) = cell(node, "retrieved_at") {
             preds.push(format!(
@@ -735,7 +743,12 @@ fn export_prov(
             ));
         }
 
-        writeln!(out, "{} a {entity_class}, priora:{kind} ;", turtle_iri(&n_iri)).unwrap();
+        writeln!(
+            out,
+            "{} a {entity_class}, priora:{kind} ;",
+            turtle_iri(&n_iri)
+        )
+        .unwrap();
         for (idx, pred) in preds.iter().enumerate() {
             let sep = if idx + 1 == preds.len() { " ." } else { " ;" };
             writeln!(out, "    {pred}{sep}").unwrap();

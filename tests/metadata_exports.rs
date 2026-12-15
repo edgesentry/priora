@@ -825,8 +825,11 @@ fn turtle_iris_escape_disallowed_iriref_characters() {
     let src_bundle = PathBuf::from(bundle_path("so101-pinned"));
     let dst_bundle = tmp.0.join("bundle");
     fs::create_dir_all(&dst_bundle).expect("bundle dir");
-    fs::copy(src_bundle.join("manifest.json"), dst_bundle.join("manifest.json"))
-        .expect("copy manifest");
+    fs::copy(
+        src_bundle.join("manifest.json"),
+        dst_bundle.join("manifest.json"),
+    )
+    .expect("copy manifest");
     fs::copy(
         src_bundle.join("conflicts.parquet"),
         dst_bundle.join("conflicts.parquet"),
