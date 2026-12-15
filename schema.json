@@ -38,7 +38,11 @@
         "license": "string",
         "license_raw": "string",
         "info_json_url": "iri",
+        "tasks_parquet_url": "iri",
         "codebase_version": "string",
+        "robot_type": "string",
+        "total_episodes": "integer",
+        "total_tasks": "integer",
         "fps": "string",
         "fps_typed": "string",
         "camera_keys": "string",
@@ -46,6 +50,15 @@
         "action_shape": "string",
         "state_names": "string",
         "state_shape": "string"
+      },
+      "unique_properties": []
+    },
+    "Task": {
+      "properties": {
+        "id": "string",
+        "label": "string",
+        "source_url": "iri",
+        "retrieved_at": "datetime"
       },
       "unique_properties": []
     },
@@ -150,6 +163,10 @@
     "uses": {
       "from_class": "Dataset",
       "to_class": "Robot"
+    },
+    "has_task": {
+      "from_class": "Dataset",
+      "to_class": "Task"
     },
     "describes": {
       "from_class": "SimulationAsset",

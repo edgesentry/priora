@@ -34,6 +34,7 @@
         "resolved_source_url": { "max_len": 512 },
         "resolved_value": { "requires": "resolved_source_url" },
         "retrieved_at": {},
+        "robot_type": { "requires": "info_json_url" },
         "score": {},
         "seed": {},
         "source_url": { "max_len": 512 },
@@ -42,6 +43,9 @@
         "status": {},
         "statement": {},
         "subject": {},
+        "tasks_parquet_url": { "max_len": 512 },
+        "total_episodes": { "requires": "info_json_url" },
+        "total_tasks": { "requires": "info_json_url" },
         "upstream_commit": {},
         "upstream_commit_asserting_source": { "max_len": 512 }
       }

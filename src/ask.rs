@@ -5,7 +5,7 @@ use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
 use crate::intent_compile::bind_intent_robot_id;
-use crate::parquet::{read_table, row_text, TableRow};
+use crate::parquet::{is_typed_integer_column, read_table, row_text, TableRow};
 use crate::robot_profile::DEFAULT_ROBOT_ID;
 use crate::traverse::cypher_ident;
 
@@ -336,6 +336,14 @@ pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Conne
             }
             match (column.as_str(), value) {
                 ("kind", Some(kind_value)) => kind = Some(kind_value.clone()),
+                (col, Some(text)) if is_typed_integer_column(col) => {
+                    let number = text.parse::<i64>().map_err(|_| {
+                        format!(
+                            "error: {name} column '{col}' must be a 64-bit integer, not '{text}'"
+                        )
+                    })?;
+                    props.insert(column.clone(), Value::Int(number));
+                }
                 (_, Some(text)) => {
                     props.insert(column.clone(), Value::String(text.as_str().into()));
                 }

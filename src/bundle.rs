@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
-use crate::parquet::{read_table, TableRow};
+use crate::parquet::{is_typed_integer_column, read_table, TableRow};
 use crate::robot_profile::matches_resolved_robot;
 use crate::schema::check_texts;
 use crate::skipped::SKIPPED_FILE;
@@ -41,7 +41,13 @@ fn snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
             for (key, value) in row {
                 if key != "id" && key != "kind" {
                     if let Some(value) = value {
-                        fields.push((key.clone(), string_value(value)));
+                        let cell_value =
+                            if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
+                                Json::Num(value.clone())
+                            } else {
+                                string_value(value)
+                            };
+                        fields.push((key.clone(), cell_value));
                     }
                 }
             }
@@ -101,6 +107,61 @@ fn edge_asserting_source_is_grounded(
         urls.extend(node_recorded_urls(row));
     }
     urls.iter().any(|url| url == source)
+}
+
+fn is_valid_https_url(url: &str) -> bool {
+    if url
+        .bytes()
+        .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
+    {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let Some((authority, _path)) = rest.split_once('/') else {
+        return false;
+    };
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
+        return false;
+    }
+    let host = if let Some(ipv6_rest) = authority.strip_prefix('[') {
+        let Some((host, after)) = ipv6_rest.split_once(']') else {
+            return false;
+        };
+        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return false;
+        }
+        if let Some(port) = after.strip_prefix(':') {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+        } else if !after.is_empty() {
+            return false;
+        }
+        host
+    } else {
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        if let Some(port) = port {
+            if port.is_empty() || port.parse::<u16>().is_err() {
+                return false;
+            }
+        }
+        host
+    };
+    !host.is_empty()
+        && !host.starts_with('.')
+        && !host.contains("..")
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':'))
 }
 
 fn node_recorded_urls(row: &TableRow) -> Vec<String> {
@@ -168,12 +229,30 @@ pub(crate) fn validate_bundle_rows(
     };
 
     for row in nodes {
+        let id = column_text(row, "id").unwrap_or("<unknown>");
         if let Some(license_raw) = column_text(row, "license_raw") {
             if license_raw.chars().count() > MAX_LICENSE_RAW_LEN {
-                let id = column_text(row, "id").unwrap_or("<unknown>");
                 violations.push(format!(
                     "node '{id}': license_raw exceeds maximum length of {MAX_LICENSE_RAW_LEN} characters"
                 ));
+            }
+        }
+        if column_text(row, "kind") == Some("Dataset") {
+            let info_url = column_text(row, "info_json_url");
+            let has_info_url = info_url.is_some_and(is_valid_https_url);
+            if let Some(url) = info_url {
+                if !is_valid_https_url(url) {
+                    violations.push(format!(
+                        "node '{id}': 'info_json_url' must be an https:// URL with a host and path"
+                    ));
+                }
+            }
+            for field in ["robot_type", "total_episodes", "total_tasks"] {
+                if column_text(row, field).is_some() && !has_info_url {
+                    violations.push(format!(
+                        "node '{id}': '{field}' requires an https:// 'info_json_url' asserting source"
+                    ));
+                }
             }
         }
     }
@@ -239,6 +318,15 @@ pub(crate) fn validate_bundle_rows(
                     None
                 } else {
                     Some("missing matching declared or stated describes evidence")
+                }
+            }
+            "has_task" => {
+                let backed =
+                    from_row.and_then(|row| column_text(row, "tasks_parquet_url")) == Some(source);
+                if backed {
+                    None
+                } else {
+                    Some("asserting_source does not equal the Dataset's tasks_parquet_url")
                 }
             }
             _ => None,

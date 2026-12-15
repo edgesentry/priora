@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use parquet::basic::Compression;
-use parquet::data_type::{ByteArray, ByteArrayType, DoubleType};
+use parquet::data_type::{ByteArray, ByteArrayType, DoubleType, Int64Type};
 use parquet::file::properties::WriterProperties;
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
@@ -32,6 +32,19 @@ use crate::json::{text, Json};
 // to the same deterministic text, so the string pipeline never sees a
 // different value. Any other non-string column is an error, as today.
 const TYPED_NUMBER_COLUMN: &str = "fps_typed";
+
+// Columns the tables carry as typed 64-bit integers rather than UTF-8 strings:
+// the nodes writer emits them as optional Parquet INT64 parsed from the stored
+// integer text, and every reader renders the INT64 back to base-10 text.
+pub(crate) const TYPED_INTEGER_COLUMNS: [&str; 2] = ["total_episodes", "total_tasks"];
+
+pub(crate) fn is_typed_integer_column(name: &str) -> bool {
+    TYPED_INTEGER_COLUMNS.contains(&name)
+}
+
+fn typed_integer(raw: &str) -> Option<i64> {
+    raw.parse().ok()
+}
 
 // The deterministic text a typed numeric cell carries: one shortest
 // round-trip rendering per f64, so a number written 30 and the same
@@ -153,6 +166,9 @@ pub(crate) fn nodes_table(doc: &Json) -> Result<Table, String> {
                 match value {
                     Json::Str(value) => {
                         props.insert(key.clone(), Some(value.clone()));
+                    }
+                    Json::Num(number) if is_typed_integer_column(key) && typed_integer(number).is_some() => {
+                        props.insert(key.clone(), Some(number.clone()));
                     }
                     Json::Null => {
                         props.insert(key.clone(), None);
@@ -343,6 +359,8 @@ fn write_table_with<W: std::io::Write + Send>(
         .map(|(name, _)| {
             if name.as_str() == TYPED_NUMBER_COLUMN {
                 format!("OPTIONAL DOUBLE {name};")
+            } else if is_typed_integer_column(name.as_str()) {
+                format!("OPTIONAL INT64 {name};")
             } else {
                 format!("OPTIONAL BYTE_ARRAY {name} (UTF8);")
             }
@@ -350,18 +368,25 @@ fn write_table_with<W: std::io::Write + Send>(
         .collect();
     let schema = parse_message_type(&format!("message priora {{ {}}}", fields.join(" ")))
         .map_err(|error| format!("error: invalid Parquet schema for '{source}': {error}"))?;
-    // The typed numeric column is parsed from its stored text before any
-    // output is created, so a value that is not a finite number is refused
-    // without leaving a partial file behind.
+    // Typed numeric and integer columns are parsed from their stored text
+    // before any output is created, so an invalid value is refused without
+    // leaving a partial file behind.
     for (name, values) in &table.columns {
-        if name.as_str() != TYPED_NUMBER_COLUMN {
-            continue;
-        }
-        for value in values.iter().flatten() {
-            if typed_number(value).is_none() {
-                return Err(format!(
-                    "error: cannot write column '{name}' of '{source}': '{value}' is not a finite number"
-                ));
+        if name.as_str() == TYPED_NUMBER_COLUMN {
+            for value in values.iter().flatten() {
+                if typed_number(value).is_none() {
+                    return Err(format!(
+                        "error: cannot write column '{name}' of '{source}': '{value}' is not a finite number"
+                    ));
+                }
+            }
+        } else if is_typed_integer_column(name.as_str()) {
+            for value in values.iter().flatten() {
+                if typed_integer(value).is_none() {
+                    return Err(format!(
+                        "error: cannot write column '{name}' of '{source}': '{value}' is not a 64-bit integer"
+                    ));
+                }
             }
         }
     }
@@ -399,6 +424,29 @@ fn write_table_with<W: std::io::Write + Send>(
             }
             column
                 .typed::<DoubleType>()
+                .write_batch(&batch, Some(&levels), None)
+                .map_err(|error| {
+                    format!("error: cannot write column '{name}' of '{source}': {error}")
+                })?;
+        } else if is_typed_integer_column(name.as_str()) {
+            let mut batch: Vec<i64> = Vec::with_capacity(rows);
+            let mut levels: Vec<i16> = Vec::with_capacity(rows);
+            for value in values {
+                match value {
+                    Some(text) => {
+                        let number = typed_integer(text).ok_or_else(|| {
+                            format!(
+                                "error: cannot write column '{name}' of '{source}': '{text}' is not a 64-bit integer"
+                            )
+                        })?;
+                        batch.push(number);
+                        levels.push(1);
+                    }
+                    None => levels.push(0),
+                }
+            }
+            column
+                .typed::<Int64Type>()
                 .write_batch(&batch, Some(&levels), None)
                 .map_err(|error| {
                     format!("error: cannot write column '{name}' of '{source}': {error}")
@@ -470,6 +518,9 @@ fn read_table_file(file: fs::File, source: &str) -> Result<(Vec<TableRow>, Vec<S
                 // error, as today.
                 Field::Double(value) if name.as_str() == TYPED_NUMBER_COLUMN => {
                     Some(typed_number_text(*value))
+                }
+                Field::Long(value) if is_typed_integer_column(name.as_str()) => {
+                    Some(value.to_string())
                 }
                 other => {
                     return Err(format!(
