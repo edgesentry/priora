@@ -559,7 +559,11 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
         root.insert(
             "property_notes".to_owned(),
             serde_json::json!({
-                "license": "normalised to SPDX identifier (e.g. Apache-2.0); raw upstream value is kept in license_raw; unknown or missing licences are null"
+                "license": "normalised to SPDX identifier (e.g. Apache-2.0); raw upstream value is kept in license_raw; unknown or missing licences are null",
+                "robot_type": "robot_type stated by a dataset's meta/info.json; asserting source is info_json_url",
+                "total_episodes": "episode count stated by a dataset's meta/info.json; asserting source is info_json_url",
+                "total_tasks": "task count stated by a dataset's meta/info.json; asserting source is info_json_url",
+                "tasks_parquet_url": "meta/tasks.parquet URL asserting the tasks a dataset names via has_task edges"
             }),
         );
         root.insert(

@@ -50,7 +50,14 @@ classes:
       - license
       - license_raw
       - info_json_url
+      - tasks_parquet_url
       - codebase_version
+      # The experiment metadata a dataset's meta/info.json states, ingested onto
+      # the Dataset node (asserting source is info_json_url): robot_type and the
+      # episode and task counts.
+      - robot_type
+      - total_episodes
+      - total_tasks
       # The scene conditions a pinned info.json states, ingested onto the Dataset
       # node (optional: only a field the recorded info.json asserts is stored).
       # fps keeps the exact raw number text and fps_typed carries the typed
@@ -65,6 +72,15 @@ classes:
       - state_names
       - state_shape
       - uses
+      - has_task
+
+  Task:
+    description: Named task stated in a dataset's meta/tasks.parquet
+    slots:
+      - id
+      - label
+      - source_url
+      - retrieved_at
 
   Model:
     description: Model derived from a dataset
@@ -189,8 +205,16 @@ slots:
     range: uri
   info_json_url:
     range: uri
+  tasks_parquet_url:
+    range: uri
   codebase_version:
     range: string
+  robot_type:
+    range: string
+  total_episodes:
+    range: integer
+  total_tasks:
+    range: integer
   fps:
     range: string
   fps_typed:
@@ -250,6 +274,13 @@ slots:
           required: true
   uses:
     range: Robot
+    annotations:
+      relationship_properties:
+        asserting_source:
+          datatype: iri
+          required: true
+  has_task:
+    range: Task
     annotations:
       relationship_properties:
         asserting_source:

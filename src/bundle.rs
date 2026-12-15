@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
-use crate::parquet::{read_table, TableRow};
+use crate::parquet::{is_typed_integer_column, read_table, TableRow};
 use crate::robot_profile::matches_resolved_robot;
 use crate::schema::check_texts;
 use crate::skipped::SKIPPED_FILE;
@@ -41,7 +41,13 @@ fn snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
             for (key, value) in row {
                 if key != "id" && key != "kind" {
                     if let Some(value) = value {
-                        fields.push((key.clone(), string_value(value)));
+                        let cell_value =
+                            if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
+                                Json::Num(value.clone())
+                            } else {
+                                string_value(value)
+                            };
+                        fields.push((key.clone(), cell_value));
                     }
                 }
             }
@@ -168,12 +174,23 @@ pub(crate) fn validate_bundle_rows(
     };
 
     for row in nodes {
+        let id = column_text(row, "id").unwrap_or("<unknown>");
         if let Some(license_raw) = column_text(row, "license_raw") {
             if license_raw.chars().count() > MAX_LICENSE_RAW_LEN {
-                let id = column_text(row, "id").unwrap_or("<unknown>");
                 violations.push(format!(
                     "node '{id}': license_raw exceeds maximum length of {MAX_LICENSE_RAW_LEN} characters"
                 ));
+            }
+        }
+        if column_text(row, "kind") == Some("Dataset") {
+            let has_info_url =
+                column_text(row, "info_json_url").is_some_and(|url| url.starts_with("https://"));
+            for field in ["robot_type", "total_episodes", "total_tasks"] {
+                if column_text(row, field).is_some() && !has_info_url {
+                    violations.push(format!(
+                        "node '{id}': '{field}' requires an https:// 'info_json_url' asserting source"
+                    ));
+                }
             }
         }
     }
@@ -239,6 +256,18 @@ pub(crate) fn validate_bundle_rows(
                     None
                 } else {
                     Some("missing matching declared or stated describes evidence")
+                }
+            }
+            "has_task" => {
+                let backed = from_row.and_then(|row| column_text(row, "tasks_parquet_url"))
+                    == Some(source)
+                    || to_row.and_then(|row| column_text(row, "source_url")) == Some(source);
+                if backed {
+                    None
+                } else {
+                    Some(
+                        "asserting_source must equal the Dataset's tasks_parquet_url or Task's source_url",
+                    )
                 }
             }
             _ => None,
