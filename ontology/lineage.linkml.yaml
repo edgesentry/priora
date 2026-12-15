@@ -54,9 +54,11 @@ annotations:
     was_generated_by_slot: prov:wasGeneratedBy
     used_slot: prov:used
     generated_at_time_slot: prov:generatedAtTime
+    started_at_time_slot: prov:startedAtTime
+    ended_at_time_slot: prov:endedAtTime
     had_primary_source_slot: prov:hadPrimarySource
     was_associated_with_slot: prov:wasAssociatedWith
-    value_slot: prov:value
+    software_version_slot: sc:softwareVersion
     label_slot: rdfs:label
     identifier_slot: dcterms:identifier
 

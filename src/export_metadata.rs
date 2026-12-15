@@ -44,9 +44,11 @@ pub fn export_metadata(
     bundle_dir: &str,
     format: MetadataFormat,
     out_path: Option<&str>,
+    base_url: Option<&str>,
 ) -> Result<String, String> {
     let mapping = LinkmlMetadataMapping::load_committed()?;
-    let rendered = export_metadata_with_mapping(bundle_dir, format, &mapping)?;
+    let rendered =
+        export_metadata_with_mapping_and_base_url(bundle_dir, format, &mapping, base_url)?;
     if let Some(target) = out_path {
         guard_output_not_committed_fixtures(target, "export-metadata")?;
         if let Some(parent) = Path::new(target).parent() {
@@ -69,8 +71,19 @@ pub fn export_metadata_with_schema(
     format: MetadataFormat,
     linkml_yaml: &str,
 ) -> Result<String, String> {
+    export_metadata_with_schema_and_base_url(bundle_dir, format, linkml_yaml, None)
+}
+
+/// Export metadata for a bundle directory using an arbitrary LinkML YAML schema string
+/// and an optional snapshot-level distribution base URL.
+pub fn export_metadata_with_schema_and_base_url(
+    bundle_dir: &str,
+    format: MetadataFormat,
+    linkml_yaml: &str,
+    base_url: Option<&str>,
+) -> Result<String, String> {
     let mapping = LinkmlMetadataMapping::parse_yaml(linkml_yaml)?;
-    export_metadata_with_mapping(bundle_dir, format, &mapping)
+    export_metadata_with_mapping_and_base_url(bundle_dir, format, &mapping, base_url)
 }
 
 /// Export metadata for a bundle directory using a parsed `LinkmlMetadataMapping`.
@@ -79,10 +92,31 @@ pub fn export_metadata_with_mapping(
     format: MetadataFormat,
     mapping: &LinkmlMetadataMapping,
 ) -> Result<String, String> {
+    export_metadata_with_mapping_and_base_url(bundle_dir, format, mapping, None)
+}
+
+/// Export metadata for a bundle directory using a parsed `LinkmlMetadataMapping`
+/// and an optional snapshot-level distribution base URL.
+pub fn export_metadata_with_mapping_and_base_url(
+    bundle_dir: &str,
+    format: MetadataFormat,
+    mapping: &LinkmlMetadataMapping,
+    base_url: Option<&str>,
+) -> Result<String, String> {
+    let validated_base_url = match base_url {
+        Some(raw) => {
+            let trimmed = raw.trim().trim_end_matches('/');
+            if trimmed.is_empty() {
+                return Err("error: '--base-url' must not be empty".to_owned());
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
     let bundle = load_bundle(bundle_dir)?;
     let dir = Path::new(bundle_dir);
     match format {
-        MetadataFormat::Dcat => export_dcat(&bundle, dir, mapping),
+        MetadataFormat::Dcat => export_dcat(&bundle, dir, mapping, validated_base_url),
         MetadataFormat::Croissant => export_croissant(&bundle, dir, mapping),
         MetadataFormat::Prov => export_prov(&bundle, mapping, env!("CARGO_PKG_VERSION")),
     }
@@ -92,6 +126,7 @@ fn export_dcat(
     bundle: &Bundle,
     bundle_dir: &Path,
     mapping: &LinkmlMetadataMapping,
+    base_url: Option<&str>,
 ) -> Result<String, String> {
     let mut out = String::new();
     write_turtle_prefixes(&mut out, &mapping.prefixes);
@@ -110,7 +145,7 @@ fn export_dcat(
     let tables = present_parquet_tables(bundle_dir);
 
     // Snapshot-level dcat:Catalog
-    writeln!(out, "<{catalog_iri}> a {} ;", dcat.catalog_class).unwrap();
+    writeln!(out, "{} a {} ;", turtle_iri(&catalog_iri), dcat.catalog_class).unwrap();
     writeln!(
         out,
         "    {} {} ;",
@@ -118,17 +153,23 @@ fn export_dcat(
         turtle_literal(&bundle.snapshot_id)
     )
     .unwrap();
-    write!(out, "    {} <{snap_iri}>", dcat.catalog_dataset_slot).unwrap();
+    write!(
+        out,
+        "    {} {}",
+        dcat.catalog_dataset_slot,
+        turtle_iri(&snap_iri)
+    )
+    .unwrap();
     for ds in &datasets {
         if let Some(id) = cell(ds, "id") {
             let ds_iri = dataset_iri(&snap_iri, id);
-            write!(out, ",\n        <{ds_iri}>").unwrap();
+            write!(out, ",\n        {}", turtle_iri(&ds_iri)).unwrap();
         }
     }
     writeln!(out, " .\n").unwrap();
 
     // Snapshot as a whole (dcat:Dataset) with its Parquet table distributions
-    writeln!(out, "<{snap_iri}> a {} ;", dcat.dataset_class).unwrap();
+    writeln!(out, "{} a {} ;", turtle_iri(&snap_iri), dcat.dataset_class).unwrap();
     write!(
         out,
         "    {} {}",
@@ -144,15 +185,20 @@ fn export_dcat(
             if idx > 0 {
                 write!(out, ",\n        ").unwrap();
             }
-            write!(out, "<{dist_iri}>").unwrap();
+            write!(out, "{}", turtle_iri(&dist_iri)).unwrap();
         }
     }
     writeln!(out, " .\n").unwrap();
 
     for table in &tables {
         let dist_iri = format!("{snap_iri}/distributions/{table}");
-        let access_iri = format!("{snap_iri}/{table}");
-        writeln!(out, "<{dist_iri}> a {} ;", dcat.distribution_class).unwrap();
+        writeln!(
+            out,
+            "{} a {} ;",
+            turtle_iri(&dist_iri),
+            dcat.distribution_class
+        )
+        .unwrap();
         writeln!(
             out,
             "    {} {} ;",
@@ -160,14 +206,31 @@ fn export_dcat(
             turtle_literal(table)
         )
         .unwrap();
-        writeln!(
-            out,
-            "    {} {} ;",
-            dcat.media_type_slot,
-            turtle_literal("application/vnd.apache.parquet")
-        )
-        .unwrap();
-        writeln!(out, "    {} <{access_iri}> .\n", dcat.access_url_slot).unwrap();
+        if let Some(base) = base_url {
+            let access_url = format!("{base}/{table}");
+            writeln!(
+                out,
+                "    {} {} ;",
+                dcat.media_type_slot,
+                turtle_literal("application/vnd.apache.parquet")
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "    {} {} .\n",
+                dcat.access_url_slot,
+                turtle_iri(&access_url)
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                out,
+                "    {} {} .\n",
+                dcat.media_type_slot,
+                turtle_literal("application/vnd.apache.parquet")
+            )
+            .unwrap();
+        }
     }
 
     // Each Dataset node in the snapshot
@@ -212,7 +275,7 @@ fn export_dcat(
             predicates.push(format!("{} {}", dcat.title_slot, turtle_literal(label)));
         }
         if let Some(url) = source_url {
-            predicates.push(format!("{} <{url}>", dcat.landing_page_slot));
+            predicates.push(format!("{} {}", dcat.landing_page_slot, turtle_iri(url)));
         }
         if let Some(lic) = license {
             predicates.push(format!("{} {}", dcat.license_slot, turtle_literal(lic)));
@@ -225,10 +288,14 @@ fn export_dcat(
             ));
         }
         for (dist_iri, _, _, _) in &dists {
-            predicates.push(format!("{} <{dist_iri}>", dcat.dataset_distribution_slot));
+            predicates.push(format!(
+                "{} {}",
+                dcat.dataset_distribution_slot,
+                turtle_iri(dist_iri)
+            ));
         }
 
-        writeln!(out, "<{ds_iri}> a {} ;", dcat.dataset_class).unwrap();
+        writeln!(out, "{} a {} ;", turtle_iri(&ds_iri), dcat.dataset_class).unwrap();
         for (idx, pred) in predicates.iter().enumerate() {
             let sep = if idx + 1 == predicates.len() {
                 " ."
@@ -240,9 +307,9 @@ fn export_dcat(
         writeln!(out).unwrap();
 
         for (dist_iri, access_url, download_url, media_type) in &dists {
-            let mut dist_preds = vec![format!("{} <{access_url}>", dcat.access_url_slot)];
+            let mut dist_preds = vec![format!("{} {}", dcat.access_url_slot, turtle_iri(access_url))];
             if let Some(dl) = download_url {
-                dist_preds.push(format!("{} <{dl}>", dcat.download_url_slot));
+                dist_preds.push(format!("{} {}", dcat.download_url_slot, turtle_iri(dl)));
             }
             if let Some(mt) = media_type {
                 dist_preds.push(format!("{} {}", dcat.media_type_slot, turtle_literal(mt)));
@@ -250,7 +317,13 @@ fn export_dcat(
             if let Some(lic) = license {
                 dist_preds.push(format!("{} {}", dcat.license_slot, turtle_literal(lic)));
             }
-            writeln!(out, "<{dist_iri}> a {} ;", dcat.distribution_class).unwrap();
+            writeln!(
+                out,
+                "{} a {} ;",
+                turtle_iri(dist_iri),
+                dcat.distribution_class
+            )
+            .unwrap();
             for (idx, pred) in dist_preds.iter().enumerate() {
                 let sep = if idx + 1 == dist_preds.len() {
                     " ."
@@ -488,8 +561,30 @@ fn export_prov(
         }
     }
 
+    // Min/max node retrieved_at timestamps already present in the snapshot
+    let mut min_retrieved_at: Option<&str> = None;
+    let mut max_retrieved_at: Option<&str> = None;
+    for node in &bundle.nodes {
+        if let Some(ts) = cell(node, "retrieved_at").filter(|s| !s.is_empty()) {
+            min_retrieved_at = Some(match min_retrieved_at {
+                Some(cur) if cur <= ts => cur,
+                _ => ts,
+            });
+            max_retrieved_at = Some(match max_retrieved_at {
+                Some(cur) if cur >= ts => cur,
+                _ => ts,
+            });
+        }
+    }
+
     // Tool software agent
-    writeln!(out, "<{tool_iri}> a {} ;", prov.software_agent_class).unwrap();
+    writeln!(
+        out,
+        "{} a {} ;",
+        turtle_iri(&tool_iri),
+        prov.software_agent_class
+    )
+    .unwrap();
     writeln!(
         out,
         "    {} {} ;",
@@ -507,13 +602,19 @@ fn export_prov(
     writeln!(
         out,
         "    {} {} .\n",
-        prov.value_slot,
+        prov.software_version_slot,
         turtle_literal(tool_version)
     )
     .unwrap();
 
     // Extraction activity
-    writeln!(out, "<{activity_iri}> a {} ;", prov.activity_class).unwrap();
+    writeln!(
+        out,
+        "{} a {} ;",
+        turtle_iri(&activity_iri),
+        prov.activity_class
+    )
+    .unwrap();
     writeln!(
         out,
         "    {} {} ;",
@@ -521,7 +622,29 @@ fn export_prov(
         turtle_literal(&bundle.snapshot_id)
     )
     .unwrap();
-    write!(out, "    {} <{tool_iri}>", prov.was_associated_with_slot).unwrap();
+    if let (Some(started), Some(ended)) = (min_retrieved_at, max_retrieved_at) {
+        writeln!(
+            out,
+            "    {} {}^^xsd:dateTime ;",
+            prov.started_at_time_slot,
+            turtle_literal(started)
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    {} {}^^xsd:dateTime ;",
+            prov.ended_at_time_slot,
+            turtle_literal(ended)
+        )
+        .unwrap();
+    }
+    write!(
+        out,
+        "    {} {}",
+        prov.was_associated_with_slot,
+        turtle_iri(&tool_iri)
+    )
+    .unwrap();
     if !used_urls.is_empty() {
         writeln!(out, " ;").unwrap();
         write!(out, "    {} ", prov.used_slot).unwrap();
@@ -529,13 +652,19 @@ fn export_prov(
             if idx > 0 {
                 write!(out, ",\n        ").unwrap();
             }
-            write!(out, "<{url}>").unwrap();
+            write!(out, "{}", turtle_iri(url)).unwrap();
         }
     }
     writeln!(out, " .\n").unwrap();
 
     // Snapshot entity
-    writeln!(out, "<{snap_iri}> a {} ;", prov.entity_class).unwrap();
+    writeln!(
+        out,
+        "{} a {} ;",
+        turtle_iri(&snap_iri),
+        prov.entity_class
+    )
+    .unwrap();
     writeln!(
         out,
         "    {} {} ;",
@@ -545,14 +674,15 @@ fn export_prov(
     .unwrap();
     writeln!(
         out,
-        "    {} <{activity_iri}> .\n",
-        prov.was_generated_by_slot
+        "    {} {} .\n",
+        prov.was_generated_by_slot,
+        turtle_iri(&activity_iri)
     )
     .unwrap();
 
     // Source entities
     for url in &used_urls {
-        writeln!(out, "<{url}> a {} .", prov.entity_class).unwrap();
+        writeln!(out, "{} a {} .", turtle_iri(url), prov.entity_class).unwrap();
     }
     if !used_urls.is_empty() {
         writeln!(out).unwrap();
@@ -571,13 +701,17 @@ fn export_prov(
 
         let mut preds = vec![
             format!("{} {}", prov.identifier_slot, turtle_literal(id)),
-            format!("{} <{activity_iri}>", prov.was_generated_by_slot),
+            format!(
+                "{} {}",
+                prov.was_generated_by_slot,
+                turtle_iri(&activity_iri)
+            ),
         ];
         if let Some(label) = cell(node, "label") {
             preds.push(format!("{} {}", prov.label_slot, turtle_literal(label)));
         }
         if let Some(url) = cell(node, "source_url") {
-            preds.push(format!("{} <{url}>", prov.was_derived_from_slot));
+            preds.push(format!("{} {}", prov.was_derived_from_slot, turtle_iri(url)));
         }
         if let Some(ts) = cell(node, "retrieved_at") {
             preds.push(format!(
@@ -587,13 +721,21 @@ fn export_prov(
             ));
         }
         if let Some(url) = cell(node, "info_json_url") {
-            preds.push(format!("{} <{url}>", prov.had_primary_source_slot));
+            preds.push(format!(
+                "{} {}",
+                prov.had_primary_source_slot,
+                turtle_iri(url)
+            ));
         }
         if let Some(url) = cell(node, "tasks_parquet_url") {
-            preds.push(format!("{} <{url}>", prov.had_primary_source_slot));
+            preds.push(format!(
+                "{} {}",
+                prov.had_primary_source_slot,
+                turtle_iri(url)
+            ));
         }
 
-        writeln!(out, "<{n_iri}> a {entity_class}, priora:{kind} ;").unwrap();
+        writeln!(out, "{} a {entity_class}, priora:{kind} ;", turtle_iri(&n_iri)).unwrap();
         for (idx, pred) in preds.iter().enumerate() {
             let sep = if idx + 1 == preds.len() { " ." } else { " ;" };
             writeln!(out, "    {pred}{sep}").unwrap();
@@ -623,7 +765,7 @@ fn export_prov(
         let from_iri = node_iri(&snap_iri, from);
         let to_iri = node_iri(&snap_iri, to);
 
-        writeln!(out, "<{e_iri}> a {} ;", prov.entity_class).unwrap();
+        writeln!(out, "{} a {} ;", turtle_iri(&e_iri), prov.entity_class).unwrap();
         writeln!(
             out,
             "    {} {} ;",
@@ -631,16 +773,31 @@ fn export_prov(
             turtle_literal(&format!("{from} -{relation}-> {to}"))
         )
         .unwrap();
-        writeln!(out, "    {} <{activity_iri}> ;", prov.was_generated_by_slot).unwrap();
         writeln!(
             out,
-            "    {} <{asserting_source}>,\n        <{from_iri}>,\n        <{to_iri}> .\n",
-            prov.was_derived_from_slot
+            "    {} {} ;",
+            prov.was_generated_by_slot,
+            turtle_iri(&activity_iri)
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "    {} {},\n        {},\n        {} .\n",
+            prov.was_derived_from_slot,
+            turtle_iri(asserting_source),
+            turtle_iri(&from_iri),
+            turtle_iri(&to_iri)
         )
         .unwrap();
 
         if let Some(rel_uri) = mapping.slot_uri(relation) {
-            writeln!(out, "<{from_iri}> {rel_uri} <{to_iri}> .\n").unwrap();
+            writeln!(
+                out,
+                "{} {rel_uri} {} .\n",
+                turtle_iri(&from_iri),
+                turtle_iri(&to_iri)
+            )
+            .unwrap();
         }
     }
 
@@ -922,7 +1079,7 @@ fn parquet_columns(path: &Path) -> Result<Vec<(String, &'static str)>, String> {
 
 fn write_turtle_prefixes(out: &mut String, prefixes: &BTreeMap<String, String>) {
     for (prefix, iri) in prefixes {
-        writeln!(out, "@prefix {prefix}: <{iri}> .").unwrap();
+        writeln!(out, "@prefix {prefix}: {} .", turtle_iri(iri)).unwrap();
     }
     writeln!(out).unwrap();
 }
@@ -947,6 +1104,28 @@ fn cell<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
     row.iter()
         .find(|(k, _)| k == column)
         .and_then(|(_, v)| v.as_deref())
+}
+
+/// Format an IRI for Turtle `<...>`, percent-encoding characters disallowed in
+/// Turtle 1.1 `IRIREF` (`#x00-#x20`, `#x7F`, `<`, `>`, `"`, `{`, `}`, `|`, `^`, `` ` ``, `\`).
+fn turtle_iri(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    let mut buf = [0u8; 4];
+    out.push('<');
+    for ch in raw.chars() {
+        let disallowed = ch <= '\u{20}'
+            || ch == '\u{7F}'
+            || matches!(ch, '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\');
+        if disallowed {
+            for byte in ch.encode_utf8(&mut buf).as_bytes() {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('>');
+    out
 }
 
 fn turtle_literal(raw: &str) -> String {
@@ -976,4 +1155,67 @@ fn percent_encode(raw: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use rio_api::parser::TriplesParser;
+    use rio_turtle::TurtleParser;
+
+    use super::*;
+
+    #[test]
+    fn turtle_iri_escapes_spaces_and_angle_brackets_into_parseable_turtle() {
+        let mapping = LinkmlMetadataMapping::load_committed().expect("committed mapping");
+        let bundle = Bundle {
+            snapshot_id: "test-snap".to_owned(),
+            nodes: vec![vec![
+                ("id".to_owned(), Some("ds-1".to_owned())),
+                ("kind".to_owned(), Some("Dataset".to_owned())),
+                ("label".to_owned(), Some("ds-1".to_owned())),
+                (
+                    "source_url".to_owned(),
+                    Some("https://example.org/my dataset>v1".to_owned()),
+                ),
+                (
+                    "info_json_url".to_owned(),
+                    Some("https://example.org/my info>v1.json".to_owned()),
+                ),
+                (
+                    "retrieved_at".to_owned(),
+                    Some("2026-12-03T03:59:35Z".to_owned()),
+                ),
+            ]],
+            edges: vec![vec![
+                ("from".to_owned(), Some("ds-1".to_owned())),
+                ("relation".to_owned(), Some("derived_from".to_owned())),
+                ("to".to_owned(), Some("ds-1".to_owned())),
+                (
+                    "asserting_source".to_owned(),
+                    Some("https://example.org/edge source>v1".to_owned()),
+                ),
+            ]],
+            conflicts: Vec::new(),
+        };
+
+        let dcat = export_dcat(&bundle, Path::new("."), &mapping, None).expect("dcat");
+        let prov = export_prov(&bundle, &mapping, env!("CARGO_PKG_VERSION")).expect("prov");
+
+        for (label, doc) in [("dcat", &dcat), ("prov", &prov)] {
+            let mut parser = TurtleParser::new(Cursor::new(doc.as_bytes()), None);
+            parser
+                .parse_all(&mut |_| Ok::<(), rio_turtle::TurtleError>(()))
+                .unwrap_or_else(|err| panic!("{label} Turtle must parse cleanly: {err}\n{doc}"));
+            assert!(
+                doc.contains("<https://example.org/my%20dataset%3Ev1>"),
+                "{label} must percent-encode space and '>' in source_url"
+            );
+        }
+        assert!(
+            prov.contains("<https://example.org/edge%20source%3Ev1>"),
+            "prov must percent-encode space and '>' in asserting_source"
+        );
+    }
 }

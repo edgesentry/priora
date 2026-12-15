@@ -12,6 +12,9 @@ use priora::export_metadata::{
     export_metadata_with_schema, validate_croissant_offline, MetadataFormat,
 };
 use priora::metadata_mapping::LinkmlMetadataMapping;
+use priora::parquet::{
+    read_table, read_table_column_names, table_with_production_columns_named, write_table,
+};
 use rio_api::model::{Subject, Term};
 use rio_api::parser::TriplesParser;
 use rio_turtle::TurtleParser;
@@ -40,7 +43,10 @@ const PROV_WAS_GENERATED_BY: &str = "http://www.w3.org/ns/prov#wasGeneratedBy";
 const PROV_USED: &str = "http://www.w3.org/ns/prov#used";
 const PROV_GENERATED_AT_TIME: &str = "http://www.w3.org/ns/prov#generatedAtTime";
 const PROV_WAS_ASSOCIATED_WITH: &str = "http://www.w3.org/ns/prov#wasAssociatedWith";
+const PROV_STARTED_AT_TIME: &str = "http://www.w3.org/ns/prov#startedAtTime";
+const PROV_ENDED_AT_TIME: &str = "http://www.w3.org/ns/prov#endedAtTime";
 const PROV_VALUE: &str = "http://www.w3.org/ns/prov#value";
+const SCHEMA_SOFTWARE_VERSION: &str = "https://schema.org/softwareVersion";
 const XSD_DATE_TIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -253,8 +259,8 @@ fn dcat_export_parses_as_rdf_and_checks_catalog_datasets_distributions_and_value
             "snapshot distribution must declare Parquet mediaType"
         );
         assert!(
-            !object_iris(&triples, dist, DCAT_ACCESS_URL).is_empty(),
-            "snapshot distribution must declare dcat:accessURL"
+            object_iris(&triples, dist, DCAT_ACCESS_URL).is_empty(),
+            "snapshot distribution must omit dcat:accessURL when --base-url is not given"
         );
         for (name, _) in object_literals(&triples, dist, DCTERMS_IDENTIFIER) {
             table_names.insert(name);
@@ -469,9 +475,13 @@ fn prov_export_parses_as_rdf_and_checks_node_and_edge_provenance() {
         "SoftwareAgent must carry identifier 'priora'"
     );
     assert!(
-        object_literals(&triples, tool_iri, PROV_VALUE)
+        object_literals(&triples, tool_iri, SCHEMA_SOFTWARE_VERSION)
             .contains(&(env!("CARGO_PKG_VERSION"), None)),
-        "SoftwareAgent must carry exact tool version"
+        "SoftwareAgent must carry exact tool version via schema:softwareVersion"
+    );
+    assert!(
+        object_literals(&triples, tool_iri, PROV_VALUE).is_empty(),
+        "SoftwareAgent must not use prov:value for tool version"
     );
 
     // Extraction activity
@@ -683,5 +693,261 @@ fn linkml_schema_declares_dcat_croissant_and_prov_mappings_read_by_exporters() {
     assert_eq!(
         croissant_doc["recordSet"][0]["@type"], "cr:CustomRecordSet",
         "Croissant exporter must read record_set_class from LinkML schema"
+    );
+}
+
+#[test]
+fn dcat_snapshot_distributions_omit_access_url_unless_base_url_given() {
+    let bundle = bundle_path("so101-pinned");
+
+    // 1. Without --base-url, snapshot-level distributions must NOT invent dcat:accessURL.
+    let without_base = success(priora(&["export-metadata", "--format", "dcat", &bundle]));
+    let triples_without = parse_turtle(&without_base);
+    let snap_ds = subjects_of_type(&triples_without, DCAT_DATASET)
+        .into_iter()
+        .find(|iri| {
+            object_literals(&triples_without, iri, DCTERMS_IDENTIFIER)
+                .contains(&("so101-pinned", None))
+        })
+        .expect("snapshot dcat:Dataset");
+    for dist in object_iris(&triples_without, snap_ds, DCAT_DISTRIBUTION_PRED) {
+        assert!(
+            object_iris(&triples_without, dist, DCAT_ACCESS_URL).is_empty(),
+            "snapshot distribution {dist} must omit dcat:accessURL without --base-url"
+        );
+    }
+
+    // 2. With --base-url, snapshot-level distributions emit dcat:accessURL under that base.
+    let with_base = success(priora(&[
+        "export-metadata",
+        "--format",
+        "dcat",
+        "--base-url",
+        "https://cdn.example.org/snapshots/so101-pinned/",
+        &bundle,
+    ]));
+    let triples_with = parse_turtle(&with_base);
+    for dist in object_iris(&triples_with, snap_ds, DCAT_DISTRIBUTION_PRED) {
+        let table = object_literals(&triples_with, dist, DCTERMS_IDENTIFIER)
+            .into_iter()
+            .next()
+            .expect("distribution identifier")
+            .0;
+        let expected = format!("https://cdn.example.org/snapshots/so101-pinned/{table}");
+        assert!(
+            object_iris(&triples_with, dist, DCAT_ACCESS_URL).contains(expected.as_str()),
+            "snapshot distribution {dist} missing expected dcat:accessURL {expected}"
+        );
+    }
+
+    // 3. Empty --base-url is rejected cleanly.
+    let empty_base = priora(&[
+        "export-metadata",
+        "--format",
+        "dcat",
+        "--base-url=",
+        &bundle,
+    ]);
+    assert_eq!(empty_base.status.code(), Some(2));
+}
+
+#[test]
+fn prov_extraction_activity_records_min_max_node_retrieved_at_for_edges() {
+    let tmp = TempDir::new("prov-activity-times");
+    let src_bundle = PathBuf::from(bundle_path("so101-pinned"));
+    let dst_bundle = tmp.0.join("bundle");
+    fs::create_dir_all(&dst_bundle).expect("bundle dir");
+    for name in ["manifest.json", "edges.parquet", "conflicts.parquet"] {
+        fs::copy(src_bundle.join(name), dst_bundle.join(name)).expect("copy bundle file");
+    }
+
+    // Modify one node's retrieved_at to be earlier so min != max across nodes.
+    let mut nodes = read_table(src_bundle.join("nodes.parquet").to_str().unwrap()).expect("nodes");
+    for col in &mut nodes[0] {
+        if col.0 == "retrieved_at" {
+            col.1 = Some("2026-12-01T00:00:00Z".to_owned());
+        }
+    }
+    let node_cols = read_table_column_names(src_bundle.join("nodes.parquet").to_str().unwrap())
+        .expect("node columns");
+    write_table(
+        dst_bundle.join("nodes.parquet").to_str().unwrap(),
+        &table_with_production_columns_named("nodes.parquet", &node_cols, &nodes)
+            .expect("nodes table"),
+    )
+    .expect("write modified nodes");
+
+    let prov_out = success(priora(&[
+        "export-metadata",
+        "--format",
+        "prov",
+        dst_bundle.to_str().unwrap(),
+    ]));
+    let triples = parse_turtle(&prov_out);
+
+    let activity_iri = *subjects_of_type(&triples, PROV_ACTIVITY)
+        .iter()
+        .next()
+        .expect("extraction prov:Activity");
+
+    assert!(
+        object_literals(&triples, activity_iri, PROV_STARTED_AT_TIME)
+            .contains(&("2026-12-01T00:00:00Z", Some(XSD_DATE_TIME))),
+        "extraction activity must record min node retrieved_at as prov:startedAtTime"
+    );
+    assert!(
+        object_literals(&triples, activity_iri, PROV_ENDED_AT_TIME)
+            .contains(&("2026-12-03T03:59:35Z", Some(XSD_DATE_TIME))),
+        "extraction activity must record max node retrieved_at as prov:endedAtTime"
+    );
+
+    // Edge entities link to the activity via prov:wasGeneratedBy and do not invent generatedAtTime.
+    let edge_entities: Vec<&str> = subjects_of_type(&triples, PROV_ENTITY)
+        .into_iter()
+        .filter(|iri| iri.contains("/edges/"))
+        .collect();
+    assert!(!edge_entities.is_empty(), "expected edge entities");
+    for edge_iri in edge_entities {
+        assert!(
+            object_iris(&triples, edge_iri, PROV_WAS_GENERATED_BY).contains(activity_iri),
+            "edge {edge_iri} must link to extraction activity via prov:wasGeneratedBy"
+        );
+        assert!(
+            object_literals(&triples, edge_iri, PROV_GENERATED_AT_TIME).is_empty(),
+            "edge {edge_iri} must not invent prov:generatedAtTime"
+        );
+    }
+}
+
+#[test]
+fn turtle_iris_escape_disallowed_iriref_characters() {
+    let tmp = TempDir::new("turtle-iri-escape");
+    let src_bundle = PathBuf::from(bundle_path("so101-pinned"));
+    let dst_bundle = tmp.0.join("bundle");
+    fs::create_dir_all(&dst_bundle).expect("bundle dir");
+    fs::copy(src_bundle.join("manifest.json"), dst_bundle.join("manifest.json"))
+        .expect("copy manifest");
+    fs::copy(
+        src_bundle.join("conflicts.parquet"),
+        dst_bundle.join("conflicts.parquet"),
+    )
+    .expect("copy conflicts");
+
+    // Inject '>' into a Dataset node's source_url and info_json_url, and into matching edge asserting_source values.
+    let mut nodes = read_table(src_bundle.join("nodes.parquet").to_str().unwrap()).expect("nodes");
+    let mut old_url = None;
+    let mut old_info_url = None;
+    for row in &mut nodes {
+        let is_dataset = row
+            .iter()
+            .any(|(k, v)| k == "kind" && v.as_deref() == Some("Dataset"));
+        if is_dataset {
+            for (k, v) in row.iter_mut() {
+                if k == "source_url" {
+                    old_url = v.clone();
+                    *v = Some("https://example.org/datasets/my>dataset".to_owned());
+                } else if k == "info_json_url" {
+                    old_info_url = v.clone();
+                    *v = Some("https://example.org/datasets/my>info.json".to_owned());
+                }
+            }
+            break;
+        }
+    }
+    let old_url = old_url.expect("dataset source_url");
+    let old_info_url = old_info_url.expect("dataset info_json_url");
+    let mut edges = read_table(src_bundle.join("edges.parquet").to_str().unwrap()).expect("edges");
+    for row in &mut edges {
+        for (k, v) in row.iter_mut() {
+            if k == "asserting_source" && v.as_deref() == Some(old_url.as_str()) {
+                *v = Some("https://example.org/datasets/my>dataset".to_owned());
+            } else if k == "asserting_source" && v.as_deref() == Some(old_info_url.as_str()) {
+                *v = Some("https://example.org/datasets/my>info.json".to_owned());
+            }
+        }
+    }
+
+    let node_cols = read_table_column_names(src_bundle.join("nodes.parquet").to_str().unwrap())
+        .expect("node columns");
+    let edge_cols = read_table_column_names(src_bundle.join("edges.parquet").to_str().unwrap())
+        .expect("edge columns");
+    write_table(
+        dst_bundle.join("nodes.parquet").to_str().unwrap(),
+        &table_with_production_columns_named("nodes.parquet", &node_cols, &nodes)
+            .expect("nodes table"),
+    )
+    .expect("write nodes");
+    write_table(
+        dst_bundle.join("edges.parquet").to_str().unwrap(),
+        &table_with_production_columns_named("edges.parquet", &edge_cols, &edges)
+            .expect("edges table"),
+    )
+    .expect("write edges");
+
+    let dcat_out = success(priora(&[
+        "export-metadata",
+        "--format",
+        "dcat",
+        dst_bundle.to_str().unwrap(),
+    ]));
+    let dcat_triples = parse_turtle(&dcat_out);
+    assert!(
+        dcat_triples.iter().any(|t| {
+            matches!(&t.object, RdfObject::Iri(iri) if iri == "https://example.org/datasets/my%3Edataset")
+        }),
+        "DCAT output must percent-encode '>' in source_url"
+    );
+
+    let prov_out = success(priora(&[
+        "export-metadata",
+        "--format",
+        "prov",
+        dst_bundle.to_str().unwrap(),
+    ]));
+    let prov_triples = parse_turtle(&prov_out);
+    assert!(
+        prov_triples.iter().any(|t| {
+            matches!(&t.object, RdfObject::Iri(iri) if iri == "https://example.org/datasets/my%3Edataset")
+        }),
+        "PROV output must percent-encode '>' in source_url / asserting_source / used list"
+    );
+}
+
+#[test]
+fn prov_software_agent_uses_schema_software_version_from_linkml() {
+    let bundle = bundle_path("so101-pinned");
+    let prov_out = success(priora(&["export-metadata", "--format", "prov", &bundle]));
+    let triples = parse_turtle(&prov_out);
+
+    let agent_iri = *subjects_of_type(&triples, PROV_SOFTWARE_AGENT)
+        .iter()
+        .next()
+        .expect("prov:SoftwareAgent");
+    assert!(
+        object_literals(&triples, agent_iri, SCHEMA_SOFTWARE_VERSION)
+            .contains(&(env!("CARGO_PKG_VERSION"), None)),
+        "SoftwareAgent must carry tool version via schema:softwareVersion"
+    );
+    assert!(
+        object_literals(&triples, agent_iri, PROV_VALUE).is_empty(),
+        "SoftwareAgent must not emit prov:value"
+    );
+
+    // Mutate software_version_slot in LinkML schema and verify exporter follows it.
+    let raw_schema = fs::read_to_string(format!("{MANIFEST}/ontology/lineage.linkml.yaml"))
+        .expect("read lineage.linkml.yaml");
+    let mutated_schema = raw_schema.replace(
+        "software_version_slot: sc:softwareVersion",
+        "software_version_slot: sc:customSoftwareVersion",
+    );
+    assert_ne!(mutated_schema, raw_schema);
+    let mutated_out = export_metadata_with_schema(&bundle, MetadataFormat::Prov, &mutated_schema)
+        .expect("PROV export with mutated schema");
+    let mutated_triples = parse_turtle(&mutated_out);
+    assert!(
+        mutated_triples
+            .iter()
+            .any(|t| t.predicate == "https://schema.org/customSoftwareVersion"),
+        "PROV exporter must read software_version_slot from LinkML schema"
     );
 }

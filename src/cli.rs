@@ -292,7 +292,7 @@ Intent without traverse (returns nodes with or without edges):
 pub(crate) const EXPORT_METADATA_HELP: &str = "\
 priora export-metadata — export snapshot metadata as DCAT, Croissant JSON-LD, or PROV-O
 
-Usage: priora export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>]
+Usage: priora export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>] [--base-url <URL>]
 
 Reads BUNDLE_DIR locally with no network access and emits deterministic metadata using the \
 vocabulary mappings declared in ontology/lineage.linkml.yaml:
@@ -300,7 +300,8 @@ vocabulary mappings declared in ontology/lineage.linkml.yaml:
   croissant  MLCommons Croissant 1.0 JSON-LD describing the snapshot's Parquet tables
   prov       W3C PROV-O (prov:Entity, prov:Activity, prov:wasDerivedFrom, prov:wasGeneratedBy, prov:used) in Turtle
 
-When --out <FILE> is omitted, writes the export to stdout. Flags may appear before or after BUNDLE_DIR.
+When --out <FILE> is omitted, writes the export to stdout. When --base-url <URL> is given for DCAT, \
+emits snapshot-level dcat:accessURL entries under that base URL. Flags may appear before or after BUNDLE_DIR.
 ";
 
 /// Top-level subcommands accepted by `priora run` (offline guard for README examples).
@@ -866,6 +867,7 @@ fn run_compare(args: &[String]) -> Result<String, String> {
 fn run_export_metadata(args: &[String]) -> Result<String, String> {
     let mut format: Option<MetadataFormat> = None;
     let mut out_path: Option<&str> = None;
+    let mut base_url: Option<&str> = None;
     let mut bundles: Vec<&str> = Vec::new();
     let mut index = 1;
     while index < args.len() {
@@ -904,6 +906,23 @@ fn run_export_metadata(args: &[String]) -> Result<String, String> {
                 ));
             }
             index += 1;
+        } else if arg == "--base-url" {
+            let value = args.get(index + 1).ok_or_else(|| {
+                format!("error: '--base-url' needs a URL\n\n{EXPORT_METADATA_HELP}")
+            })?;
+            if base_url.replace(value.as_str()).is_some() {
+                return Err(format!(
+                    "error: duplicate '--base-url' option\n\n{EXPORT_METADATA_HELP}"
+                ));
+            }
+            index += 2;
+        } else if let Some(value) = arg.strip_prefix("--base-url=") {
+            if base_url.replace(value).is_some() {
+                return Err(format!(
+                    "error: duplicate '--base-url' option\n\n{EXPORT_METADATA_HELP}"
+                ));
+            }
+            index += 1;
         } else if arg.starts_with('-') {
             return Err(format!(
                 "error: unknown option '{arg}'\n\n{EXPORT_METADATA_HELP}"
@@ -923,7 +942,7 @@ fn run_export_metadata(args: &[String]) -> Result<String, String> {
             "error: 'export-metadata' needs exactly one bundle directory\n\n{EXPORT_METADATA_HELP}"
         ));
     }
-    export_metadata(bundles[0], format, out_path)
+    export_metadata(bundles[0], format, out_path, base_url)
 }
 
 pub fn run(args: &[String]) -> Result<String, String> {
