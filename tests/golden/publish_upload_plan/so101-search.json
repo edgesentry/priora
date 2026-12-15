@@ -21,7 +21,7 @@
       "source": "v1/snapshots/so101-search/manifest.json",
       "key": "v1/snapshots/so101-search/manifest.json",
       "content_type": "application/json",
-      "sha256": "4c7e7a0b6a46b48f65c2f95551c4ffbd2c54bca003b78d4d8ffe5da5f22bf128",
+      "sha256": "5fbaacc9f3fb251e07c340bcdbd8c78930351e65e3c0b94793e09956a36282d7",
       "bytes": 854
     },
     {
@@ -42,7 +42,7 @@
       "source": "v1/latest/manifest.json",
       "key": "v1/latest/manifest.json",
       "content_type": "application/json",
-      "sha256": "486bb638e54c8d133177cc6a4246a03715d5f51947430c8770f75598fa7b8e7b",
+      "sha256": "c334d4adb7d19973d1e88bc69a8d49325e4bd8e6c4e4f359140bb14875aa97e3",
       "bytes": 950
     }
   ]
