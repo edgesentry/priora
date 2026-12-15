@@ -199,6 +199,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         "evaluations/report.rs",
         include_str!("evaluations/report.rs"),
     ),
+    ("export_metadata.rs", include_str!("export_metadata.rs")),
     (
         "hardware_validations/mod.rs",
         include_str!("hardware_validations/mod.rs"),
@@ -208,6 +209,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("json.rs", include_str!("json.rs")),
     ("lib.rs", include_str!("lib.rs")),
     ("main.rs", include_str!("main.rs")),
+    ("metadata_mapping.rs", include_str!("metadata_mapping.rs")),
     ("parquet.rs", include_str!("parquet.rs")),
     ("preflight.rs", include_str!("preflight.rs")),
     ("publish_check.rs", include_str!("publish_check.rs")),
@@ -241,6 +243,7 @@ const ALLOWED_MANIFEST_DEPS: &[&str] = &[
     "ontographia-adapters",
     "parquet",
     "serde_json",
+    "saphyr",
 ];
 
 const FORBIDDEN_MANIFEST_DEPS: &[&str] = &[

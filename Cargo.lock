@@ -619,6 +619,8 @@ dependencies = [
  "parquet",
  "proptest",
  "relate",
+ "rio_api",
+ "rio_turtle",
  "saphyr 0.4.1",
  "serde_json",
 ]
