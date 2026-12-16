@@ -12,12 +12,13 @@ use ontographia_core::com::Datatype;
 // Snapshot envelope keys; everything else must be an ontology property or a violation.
 const SNAPSHOT_TOP_LEVEL_KEYS: [&str; 3] = ["nodes", "edges", "conflicts"];
 const NODE_ENVELOPE_KEYS: [&str; 2] = ["id", "kind"];
-const EDGE_ENVELOPE_KEYS: [&str; 4] = ["from", "to", "relation", "asserting_source"];
+const EDGE_ENVELOPE_KEYS: [&str; 5] =
+    ["from", "to", "relation", "asserting_source", "retrieved_at"];
 pub(crate) const UNRESOLVED_CONFLICT_IDS_KEY: &str = "unresolved_conflict_ids";
 
 // Only the schema.json parts the checker reads: each label's allowed properties
 // (name -> datatype) and each relationship's from/to classes. Ontographia emits
-// no `required` field, so a missing property never fails the check.
+// no generic `required` field; retrieved_at is required by the checker itself.
 pub(crate) struct ClassSchema {
     properties: Vec<(String, String)>,
 }
@@ -171,6 +172,44 @@ pub(crate) fn looks_like_datetime(text: &str) -> bool {
         }
         _ => false,
     }
+}
+
+pub(crate) const UTC_SECOND_DATETIME_RULE: &str =
+    "must be a UTC datetime string like YYYY-MM-DDTHH:MM:SSZ";
+
+// retrieved_at values use one fixed UTC text form so lexical ordering is chronological.
+pub(crate) fn is_utc_second_datetime(text: &str) -> bool {
+    if text.len() != 20 || !looks_like_datetime(text) {
+        return false;
+    }
+    let number = |start: usize, end: usize| text[start..end].parse::<u32>().ok();
+    let Some(year) = number(0, 4) else {
+        return false;
+    };
+    let Some(month) = number(5, 7) else {
+        return false;
+    };
+    let Some(day) = number(8, 10) else {
+        return false;
+    };
+    let Some(hour) = number(11, 13) else {
+        return false;
+    };
+    let Some(minute) = number(14, 16) else {
+        return false;
+    };
+    let Some(second) = number(17, 19) else {
+        return false;
+    };
+    let leap_year = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap_year => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day >= 1 && day <= days_in_month && hour < 24 && minute < 60 && second < 60
 }
 
 fn conformance_violations(doc: &Json, schema: &LineageSchema) -> Vec<String> {
@@ -328,6 +367,11 @@ fn check_node(
         return;
     };
     if let Json::Obj(entries) = node {
+        if class.datatype("retrieved_at").is_some()
+            && !entries.iter().any(|(key, _)| key == "retrieved_at")
+        {
+            violations.push(format!("{name}: missing 'retrieved_at'"));
+        }
         for (key, value) in entries {
             if NODE_ENVELOPE_KEYS.contains(&key.as_str()) {
                 continue;
@@ -335,7 +379,13 @@ fn check_node(
             match class.datatype(key) {
                 None => violations.push(format!("{name}: unknown property '{key}'")),
                 Some(datatype) => {
-                    if let Some(rule) = datatype_violation(value, datatype) {
+                    if key == "retrieved_at" {
+                        if !matches!(value, Json::Str(text) if is_utc_second_datetime(text)) {
+                            violations.push(format!(
+                                "{name}: property 'retrieved_at' {UTC_SECOND_DATETIME_RULE}"
+                            ));
+                        }
+                    } else if let Some(rule) = datatype_violation(value, datatype) {
                         violations.push(format!("{name}: property '{key}' {rule}"));
                     }
                 }
@@ -355,6 +405,11 @@ fn check_edge(
     let from = edge_text(edge, "from", &name, violations);
     let to = edge_text(edge, "to", &name, violations);
     let relation = edge_text(edge, "relation", &name, violations);
+    if let Some(retrieved_at) = edge_text(edge, "retrieved_at", &name, violations) {
+        if !is_utc_second_datetime(retrieved_at) {
+            violations.push(format!("{name}: 'retrieved_at' {UTC_SECOND_DATETIME_RULE}"));
+        }
+    }
 
     if let Json::Obj(entries) = edge {
         for (key, _) in entries {
@@ -447,7 +502,7 @@ pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String
     Err(message)
 }
 
-/// Committed ontology schema JSON for snapshot `check` (otg output; no edge properties).
+/// Committed ontology schema JSON for snapshot `check`.
 pub const COMMITTED_SCHEMA_JSON: &str = crate::embedded::SCHEMA_JSON;
 
 fn schema_datatype_name(datatype: &Datatype) -> &'static str {

@@ -6,9 +6,12 @@ use crate::front_matter::{
     push_license_fields,
 };
 use crate::json::{obj, serialize_snapshot, string_value, text, Json, Parser};
+use crate::parquet::read_tasks_parquet;
 use crate::robot_profile::{
     matching_name_profiles, profile_by_id, profile_for_robot_type, RobotProfile,
 };
+use crate::sha256::hex_digest;
+use crate::skipped::{SkipReason, SkippedCandidate};
 
 // ---- rebuild: the snapshot reconstructed from pinned public metadata ----
 //
@@ -153,13 +156,41 @@ fn read_pin(pins_dir: &str, relative: &str) -> Result<String, String> {
 // number text and typed numeric column, camera keys, action and state
 // names and shapes) are ingested onto the node, asserted by the
 // info.json the manifest records as that dataset's info_json_url.
+fn clamp_short(value: &str) -> String {
+    value.trim().chars().take(256).collect()
+}
+
+fn non_negative_integer_str(value: &Json) -> Option<&str> {
+    let Json::Num(number) = value else {
+        return None;
+    };
+    number
+        .parse::<i64>()
+        .ok()
+        .filter(|parsed| *parsed >= 0)
+        .map(|_| number.as_str())
+}
+
+fn task_node_id(dataset_id: &str, task_index: usize) -> String {
+    let digest = hex_digest(dataset_id.as_bytes());
+    let short = digest.get(..12).unwrap_or(&digest);
+    format!("task:{short}:{task_index}")
+}
+
+struct RebuildOutput<'a> {
+    include_experiment_metadata: bool,
+    extra_nodes: &'a mut Vec<Json>,
+    edges: &'a mut Vec<Json>,
+    conflicts: &'a mut Vec<Json>,
+    notes: Option<&'a mut Vec<SkippedCandidate>>,
+}
+
 fn rebuild_dataset(
     pins_dir: &str,
     entry: &Json,
     name: &str,
     robots: &[PinnedRobot<'_>],
-    edges: &mut Vec<Json>,
-    conflicts: &mut Vec<Json>,
+    out: &mut RebuildOutput<'_>,
 ) -> Result<Json, String> {
     let id = text(entry, "id", name)?;
     let label = text(entry, "label", name)?;
@@ -198,17 +229,71 @@ fn rebuild_dataset(
     for (property, value) in crate::conditions::ingest_fields(&info) {
         fields.push((property, string_value(&value)));
     }
+    if out.include_experiment_metadata {
+        if let Some(robot_type) = info
+            .get("robot_type")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            fields.push(("robot_type", string_value(&clamp_short(robot_type))));
+        }
+        if let Some(total_episodes) = info
+            .get("total_episodes")
+            .and_then(non_negative_integer_str)
+        {
+            fields.push(("total_episodes", Json::Num(total_episodes.to_owned())));
+        }
+        if let Some(total_tasks) = info.get("total_tasks").and_then(non_negative_integer_str) {
+            fields.push(("total_tasks", Json::Num(total_tasks.to_owned())));
+        }
+        if let (Some(tasks_path), Some(tasks_url)) = (
+            entry.get("tasks_parquet").and_then(Json::as_str),
+            entry.get("tasks_parquet_url").and_then(Json::as_str),
+        ) {
+            let full_path = format!("{pins_dir}/{tasks_path}");
+            if let Ok(tasks) = read_tasks_parquet(&full_path) {
+                fields.push(("tasks_parquet_url", string_value(tasks_url)));
+                for (task_index, task_label) in tasks {
+                    let task_id = task_node_id(id, task_index);
+                    out.extra_nodes.push(obj(vec![
+                        ("id", string_value(&task_id)),
+                        ("label", string_value(&task_label)),
+                        ("kind", string_value("Task")),
+                        ("source_url", string_value(tasks_url)),
+                        ("retrieved_at", string_value(retrieved_at)),
+                    ]));
+                    out.edges.push(obj(vec![
+                        ("from", string_value(id)),
+                        ("to", string_value(&task_id)),
+                        ("relation", string_value("has_task")),
+                        ("asserting_source", string_value(tasks_url)),
+                        ("retrieved_at", string_value(retrieved_at)),
+                    ]));
+                }
+            }
+        }
+    }
 
     if let Some(robot_type) = info.get("robot_type").and_then(Json::as_str) {
         let declared_profile = profile_for_robot_type(robot_type);
         if let Some(profile) = declared_profile {
             if let Some(robot) = robots.iter().find(|robot| robot.id == profile.id) {
-                edges.push(obj(vec![
+                out.edges.push(obj(vec![
                     ("from", string_value(id)),
                     ("to", string_value(robot.id)),
                     ("relation", string_value("uses")),
                     ("asserting_source", string_value(info_json_url)),
+                    ("retrieved_at", string_value(retrieved_at)),
                 ]));
+            }
+        } else if out.include_experiment_metadata && !robot_type.trim().is_empty() {
+            if let Some(skip_notes) = out.notes.as_deref_mut() {
+                skip_notes.push(SkippedCandidate::new(
+                    id,
+                    info_json_url,
+                    SkipReason::UnconfirmedRobotType,
+                )?);
             }
         }
         if declared_profile.is_some() {
@@ -216,7 +301,7 @@ fn rebuild_dataset(
                 if declared_profile.is_some_and(|profile| profile.id == named_profile.id) {
                     continue;
                 }
-                conflicts.push(conflict_json(
+                out.conflicts.push(conflict_json(
                     "dataset-robot-type",
                     &format!("robot type of {}", dataset_repo_name(source_url)),
                     &[
@@ -284,19 +369,24 @@ fn rebuild_model(
             ("to", string_value(&dataset.id)),
             ("relation", string_value("derived_from")),
             ("asserting_source", string_value(card_url)),
+            ("retrieved_at", string_value(retrieved_at)),
         ]));
     }
     Ok(obj(fields))
 }
 
-// A Robot node from its manifest entry plus the pinned LICENSE file: the
-// license is recorded only when the pinned text states one.
-fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, String> {
+// A Robot node from its manifest entry plus the optional pinned LICENSE file:
+// the license is recorded only when the pinned text states one.
+fn rebuild_robot(
+    pins_dir: &str,
+    entry: &Json,
+    name: &str,
+    allow_missing_license: bool,
+) -> Result<Json, String> {
     let id = text(entry, "id", name)?;
     let label = text(entry, "label", name)?;
     let source_url = text(entry, "source_url", name)?;
     let retrieved_at = text(entry, "retrieved_at", name)?;
-    let license_text = read_pin(pins_dir, text(entry, "license_file", name)?)?;
 
     let mut fields = vec![
         ("id", string_value(id)),
@@ -305,7 +395,17 @@ fn rebuild_robot(pins_dir: &str, entry: &Json, name: &str) -> Result<Json, Strin
         ("source_url", string_value(source_url)),
         ("retrieved_at", string_value(retrieved_at)),
     ];
-    push_license_fields(&mut fields, apache_license(&license_text));
+    match entry.get("license_file") {
+        Some(Json::Str(license_path)) => {
+            let license_text = read_pin(pins_dir, license_path)?;
+            push_license_fields(&mut fields, apache_license(&license_text));
+        }
+        None if allow_missing_license => {}
+        _ => {
+            let license_text = read_pin(pins_dir, text(entry, "license_file", name)?)?;
+            push_license_fields(&mut fields, apache_license(&license_text));
+        }
+    }
     Ok(obj(fields))
 }
 
@@ -388,6 +488,7 @@ fn rebuild_simulation_asset(
                 ("to", string_value(robot.id)),
                 ("relation", string_value("describes")),
                 ("asserting_source", string_value(readme_url)),
+                ("retrieved_at", string_value(retrieved_at)),
             ]));
         }
     }
@@ -473,6 +574,25 @@ pub(crate) fn rebuild_snapshot(pins_dir: &str, output_path: &str) -> Result<Stri
 
 // The snapshot document the rebuild rules produce for one pins directory.
 pub(crate) fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
+    rebuild_document_with_options(pins_dir, false, None)
+}
+
+// The snapshot document the scheduled collection rebuilds, including #193
+// experiment metadata (`robot_type`, `total_episodes`, `total_tasks`,
+// `tasks_parquet_url`, `Task` nodes, `has_task` edges) and recording
+// unconfirmed `robot_type` values in `notes` without guessing a Robot link.
+pub(crate) fn rebuild_scheduled_document(
+    pins_dir: &str,
+    notes: &mut Vec<SkippedCandidate>,
+) -> Result<Json, String> {
+    rebuild_document_with_options(pins_dir, true, Some(notes))
+}
+
+fn rebuild_document_with_options(
+    pins_dir: &str,
+    include_experiment_metadata: bool,
+    mut notes: Option<&mut Vec<SkippedCandidate>>,
+) -> Result<Json, String> {
     let manifest_path = format!("{pins_dir}/manifest.json");
     let raw = fs::read_to_string(&manifest_path)
         .map_err(|error| format!("error: cannot read pins manifest '{manifest_path}': {error}"))?;
@@ -489,6 +609,7 @@ pub(crate) fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
     let datasets = manifest_datasets(entries)?;
 
     let mut nodes: Vec<Json> = Vec::new();
+    let mut extra_nodes: Vec<Json> = Vec::new();
     let mut edges: Vec<Json> = Vec::new();
     let mut conflicts: Vec<Json> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -498,10 +619,17 @@ pub(crate) fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
         };
         let node = match text(entry, "kind", &name)? {
             "Dataset" => {
-                rebuild_dataset(pins_dir, entry, &name, &robots, &mut edges, &mut conflicts)?
+                let mut out = RebuildOutput {
+                    include_experiment_metadata,
+                    extra_nodes: &mut extra_nodes,
+                    edges: &mut edges,
+                    conflicts: &mut conflicts,
+                    notes: notes.as_deref_mut(),
+                };
+                rebuild_dataset(pins_dir, entry, &name, &robots, &mut out)?
             }
             "Model" => rebuild_model(pins_dir, entry, &name, &datasets, &mut edges)?,
-            "Robot" => rebuild_robot(pins_dir, entry, &name)?,
+            "Robot" => rebuild_robot(pins_dir, entry, &name, include_experiment_metadata)?,
             "SimulationAsset" => rebuild_simulation_asset(
                 pins_dir,
                 entry,
@@ -518,6 +646,7 @@ pub(crate) fn rebuild_document(pins_dir: &str) -> Result<Json, String> {
         };
         nodes.push(node);
     }
+    nodes.extend(extra_nodes);
 
     let doc = obj(vec![
         ("nodes", Json::Arr(nodes)),

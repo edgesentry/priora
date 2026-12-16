@@ -333,7 +333,7 @@ fn two_robot_bundle_matches_goldens_for_each_robot_and_answers_from_one_publishe
 }
 
 #[test]
-fn existing_v1_snapshot_fixture_loads_with_unchanged_schema_and_compat() {
+fn published_layout_schema_version_matches_current_golden_and_loads() {
     let root = Path::new(MANIFEST);
     let compat: Value = serde_json::from_str(
         &fs::read_to_string(root.join("ontology/snapshot-compat.json")).expect("compat"),
@@ -349,7 +349,8 @@ fn existing_v1_snapshot_fixture_loads_with_unchanged_schema_and_compat() {
     assert_eq!(golden_latest["data_format_major"].as_str(), Some("1"));
     assert_eq!(golden_latest["min_priora_version"].as_str(), Some("0.1.5"));
 
-    // Assemble a cached v1 snapshot from the existing so101-search v1 fixture and verify it loads.
+    // Publish the migrated so101-search fixture, then verify its schema version
+    // matches the regenerated golden.
     let cache = TempDir::new("existing-v1-cache");
     success(priora(&[
         "publish-layout",
@@ -370,7 +371,7 @@ fn existing_v1_snapshot_fixture_loads_with_unchanged_schema_and_compat() {
     .expect("published latest JSON");
     assert_eq!(
         published_latest["schema_version"], golden_latest["schema_version"],
-        "v1 schema_version must stay unchanged"
+        "golden latest schema_version must match the schema hash published now"
     );
 
     let out = success(priora(&[
@@ -385,7 +386,7 @@ fn existing_v1_snapshot_fixture_loads_with_unchanged_schema_and_compat() {
     let rows: Value = serde_json::from_str(&out).expect("v1 query rows");
     assert!(
         !rows.as_array().expect("array").is_empty(),
-        "existing v1 snapshot must load and return SO-101 datasets"
+        "published snapshot must load and return SO-101 datasets"
     );
 }
 

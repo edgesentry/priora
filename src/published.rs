@@ -11,7 +11,8 @@ use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::{validate_snapshot_id, TABLES};
 use crate::embedded::SCHEMA_JSON;
 use crate::http_bundle::{fetch_static_bytes, validate_static_bundle_url};
-use crate::parquet::{read_table, read_table_bytes, TableRow};
+use crate::parquet::{read_table, read_table_bytes_with_columns, TableRow};
+use crate::schema::{is_utc_second_datetime, UTC_SECOND_DATETIME_RULE};
 use crate::search_index::{
     parse_index, render_index_answer, INDEX_FILE, INDEX_FORMAT, INDEX_VERSION,
 };
@@ -270,7 +271,28 @@ fn verify_snapshot_manifest(
         let row_count = if table == SKIPPED_FILE {
             read_skipped_bytes(file(files, table), table)?.len()
         } else {
-            read_table_bytes(file(files, table), table)?.len()
+            let (rows, columns) = read_table_bytes_with_columns(file(files, table), table)?;
+            if table == "edges.parquet" {
+                if !columns.iter().any(|column| column == "retrieved_at") {
+                    return Err(
+                        "error: published snapshot edges.parquet is missing the required edge retrieved_at column\n"
+                            .to_owned(),
+                    );
+                }
+                for (index, row) in rows.iter().enumerate() {
+                    let retrieved_at = row
+                        .iter()
+                        .find(|(column, _)| column == "retrieved_at")
+                        .and_then(|(_, value)| value.as_deref());
+                    if !retrieved_at.is_some_and(is_utc_second_datetime) {
+                        return Err(format!(
+                            "error: published snapshot edge {} retrieved_at {UTC_SECOND_DATETIME_RULE}\n",
+                            index + 1
+                        ));
+                    }
+                }
+            }
+            rows.len()
         };
         if row_count as u64 != expected_rows {
             return Err(format!(

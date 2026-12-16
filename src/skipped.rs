@@ -17,13 +17,15 @@ pub enum SkipReason {
     MissingMetadataFile,
     UnsupportedRepoType,
     SearchTruncated,
+    UnconfirmedRobotType,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::MissingMetadataFile,
         Self::UnsupportedRepoType,
         Self::SearchTruncated,
+        Self::UnconfirmedRobotType,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -31,6 +33,7 @@ impl SkipReason {
             Self::MissingMetadataFile => "missing_metadata_file",
             Self::UnsupportedRepoType => "unsupported_repo_type",
             Self::SearchTruncated => "search_truncated",
+            Self::UnconfirmedRobotType => "unconfirmed_robot_type",
         }
     }
 
@@ -39,6 +42,7 @@ impl SkipReason {
             "missing_metadata_file" => Ok(Self::MissingMetadataFile),
             "unsupported_repo_type" => Ok(Self::UnsupportedRepoType),
             "search_truncated" => Ok(Self::SearchTruncated),
+            "unconfirmed_robot_type" => Ok(Self::UnconfirmedRobotType),
             _ => Err(format!("unknown skipped reason code '{code}'")),
         }
     }

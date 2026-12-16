@@ -306,6 +306,38 @@ fn a_resolved_value_without_its_source_is_refused() {
 }
 
 #[test]
+fn publish_keeps_edge_retrieved_at_and_rejects_an_unlisted_edge_column() {
+    let temp = TempDir::new("edge-retrieved-at");
+    let bundle = temp.0.join("bundle");
+    copy_bundle(&bundle);
+    let edge_path = bundle.join("edges.parquet");
+    let before = read_rows(&edge_path);
+    assert!(
+        before
+            .iter()
+            .all(|row| value(row, "retrieved_at").is_some()),
+        "fixture edges must carry retrieved_at"
+    );
+
+    let out = temp.0.join("out");
+    success(publish(&bundle, &out));
+    let published = read_rows(&out.join("v1/snapshots/so101-search/edges.parquet"));
+    assert_eq!(published, before);
+
+    update_rows(&edge_path, |rows| {
+        set(&mut rows[0], "mystery", "not publishable");
+    });
+    let rejected_out = temp.0.join("rejected-out");
+    let stderr = failure(&publish(&bundle, &rejected_out));
+    assert!(
+        stderr.contains("edges.parquet: row")
+            && stderr.contains("column 'mystery' is not on the publish allow-list"),
+        "{stderr}"
+    );
+    assert!(!rejected_out.exists(), "refused input created output");
+}
+
+#[test]
 fn help_documents_the_allowlist_and_length_bounds() {
     let help = success(priora(&["publish-layout", "--help"]));
     for required in [

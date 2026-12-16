@@ -5,7 +5,7 @@ use relate::{Connection, Value};
 use crate::ask::load_graph;
 use crate::ask_search::{column, conflict_groups, disputed_node, load_conflicts};
 use crate::intent_compile::{compile_intent_file_for_robot, explain_json};
-use crate::parquet::{read_table, TableRow};
+use crate::parquet::{read_edge_table, read_table, TableRow};
 use crate::schema::UNRESOLVED_CONFLICT_IDS_KEY;
 
 fn intent_starts_on_conflict(intent: &serde_json::Value) -> bool {
@@ -24,7 +24,7 @@ struct OpenGraph {
 
 fn open_graph(parquet_dir: &str, intent: &serde_json::Value) -> Result<OpenGraph, String> {
     let nodes = read_table(&format!("{parquet_dir}/nodes.parquet"))?;
-    let edges = read_table(&format!("{parquet_dir}/edges.parquet"))?;
+    let edges = read_edge_table(&format!("{parquet_dir}/edges.parquet"))?;
     let conflicts = read_table(&format!("{parquet_dir}/conflicts.parquet"))?;
     let mut conn = load_graph(&nodes, &edges)?;
     if intent_starts_on_conflict(intent) {

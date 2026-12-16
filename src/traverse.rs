@@ -5,6 +5,7 @@ use relate::{Database, Value};
 
 use crate::json::{text, Json, Parser};
 use crate::render::render_conflicts;
+use crate::schema::{is_utc_second_datetime, UTC_SECOND_DATETIME_RULE};
 
 // ---- traverse: the Relate walk ----
 //
@@ -145,15 +146,25 @@ pub(crate) fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, St
             let to = text(edge, "to", &name)?;
             let relation = text(edge, "relation", &name)?;
             let source = text(edge, "asserting_source", &name)?;
+            let retrieved_at = text(edge, "retrieved_at", &name)?;
+            if !is_utc_second_datetime(retrieved_at) {
+                return Err(format!(
+                    "error: {name} retrieved_at {UTC_SECOND_DATETIME_RULE}"
+                ));
+            }
             let query = format!(
                 "MATCH (a {{snapshot_id: $from}}), (b {{snapshot_id: $to}}) \
-                 CREATE (a)-[:{} {{asserting_source: $src}}]->(b)",
+                 CREATE (a)-[:{} {{asserting_source: $src, retrieved_at: $retrieved_at}}]->(b)",
                 cypher_ident(relation)
             );
             let params = BTreeMap::from([
                 ("from".to_owned(), Value::String(from.into())),
                 ("to".to_owned(), Value::String(to.into())),
                 ("src".to_owned(), Value::String(source.into())),
+                (
+                    "retrieved_at".to_owned(),
+                    Value::String(retrieved_at.into()),
+                ),
             ]);
             conn.query_with_params(&query, params)
                 .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;

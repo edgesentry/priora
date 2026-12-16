@@ -2,12 +2,13 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
 use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{is_typed_integer_column, read_table, TableRow};
 use crate::robot_profile::matches_resolved_robot;
-use crate::schema::check_texts;
+use crate::schema::{check_texts, is_utc_second_datetime, UTC_SECOND_DATETIME_RULE};
 use crate::skipped::SKIPPED_FILE;
 
 const FORMAT: &str = "priora-static-bundle";
@@ -57,12 +58,13 @@ fn snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
     let edges = edges
         .iter()
         .map(|row| {
-            obj(vec![
-                ("from", cell(row, "from")),
-                ("to", cell(row, "to")),
-                ("relation", cell(row, "relation")),
-                ("asserting_source", cell(row, "asserting_source")),
-            ])
+            let mut fields = Vec::new();
+            for key in ["from", "to", "relation", "asserting_source", "retrieved_at"] {
+                if let Some(value) = column_text(row, key) {
+                    fields.push((key, string_value(value)));
+                }
+            }
+            obj(fields)
         })
         .collect();
     obj(vec![
@@ -225,11 +227,24 @@ pub(crate) fn validate_bundle_rows(
             .lines()
             .skip(1)
             .map(|line| line.trim_start().to_owned())
+            .filter(|line| {
+                !line.contains("'retrieved_at' must be a UTC datetime string")
+                    && !line.contains("missing 'retrieved_at'")
+            })
             .collect(),
     };
 
     for row in nodes {
         let id = column_text(row, "id").unwrap_or("<unknown>");
+        match column_text(row, "retrieved_at") {
+            None => violations.push(format!("node '{id}': missing retrieved_at")),
+            Some(retrieved_at) if !is_utc_second_datetime(retrieved_at) => {
+                violations.push(format!(
+                    "node '{id}': retrieved_at {UTC_SECOND_DATETIME_RULE}"
+                ));
+            }
+            Some(_) => {}
+        }
         if let Some(license_raw) = column_text(row, "license_raw") {
             if license_raw.chars().count() > MAX_LICENSE_RAW_LEN {
                 violations.push(format!(
@@ -254,6 +269,19 @@ pub(crate) fn validate_bundle_rows(
                     ));
                 }
             }
+        }
+    }
+
+    for (index, row) in edges.iter().enumerate() {
+        match column_text(row, "retrieved_at") {
+            None => violations.push(format!("edge {}: missing retrieved_at", index + 1)),
+            Some(retrieved_at) if !is_utc_second_datetime(retrieved_at) => {
+                violations.push(format!(
+                    "edge {}: retrieved_at {UTC_SECOND_DATETIME_RULE}",
+                    index + 1
+                ));
+            }
+            Some(_) => {}
         }
     }
 
@@ -576,6 +604,19 @@ pub(crate) fn bundle(
             )
         })?;
     }
+    let attribution_source = bundle_path(parquet_dir, ATTRIBUTION_FILE);
+    if attribution_source.is_file() {
+        let bytes = fs::read(&attribution_source).map_err(|error| {
+            format!(
+                "error: cannot read '{}': {error}",
+                attribution_source.display()
+            )
+        })?;
+        validate_attribution_bytes(&bytes, &attribution_source.display().to_string())?;
+        let destination = bundle_path(bundle_dir, ATTRIBUTION_FILE);
+        fs::write(&destination, bytes)
+            .map_err(|error| format!("error: cannot write '{}': {error}", destination.display()))?;
+    }
     let counts = [nodes.len(), edges.len(), conflicts.len()];
     fs::write(
         &manifest_path,
@@ -697,6 +738,13 @@ mod tests {
             .1 = Some(value.to_owned());
     }
 
+    fn set_null(row: &mut TableRow, column: &str) {
+        row.iter_mut()
+            .find(|(key, _)| key == column)
+            .expect("recorded column")
+            .1 = None;
+    }
+
     fn assert_bad(rows: &Rows, needle: &str) {
         let violations = validate_bundle_rows(&rows.0, &rows.1, &rows.2);
         assert!(
@@ -764,6 +812,37 @@ mod tests {
             "https://example.com/invented-ungrounded-assertion",
         );
         assert_bad(&rows, "not recorded on either endpoint");
+    }
+
+    #[test]
+    fn missing_node_retrieved_at_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set_null(&mut rows.0[0], "retrieved_at");
+        assert_bad(&rows, "missing retrieved_at");
+    }
+
+    #[test]
+    fn missing_edge_retrieved_at_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set_null(&mut rows.1[0], "retrieved_at");
+        assert_bad(&rows, "edge 1: missing retrieved_at");
+    }
+
+    #[test]
+    fn offset_edge_retrieved_at_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set(&mut rows.1[0], "retrieved_at", "2026-12-01T10:38:30+00:00");
+        assert_bad(
+            &rows,
+            "edge 1: retrieved_at must be a UTC datetime string like YYYY-MM-DDTHH:MM:SSZ",
+        );
+    }
+
+    #[test]
+    fn offset_node_retrieved_at_is_rejected() {
+        let mut rows = rows("so101-pinned");
+        set(&mut rows.0[0], "retrieved_at", "2026-12-01T10:38:30+00:00");
+        assert_bad(&rows, "retrieved_at must be a UTC datetime string");
     }
 
     #[test]

@@ -195,8 +195,50 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (if month <= 2 { year + 1 } else { year }, month, day)
 }
 
+pub(crate) fn fetch_bytes(url: &str) -> Result<Vec<u8>, String> {
+    if let Some(result) = HOOKED_FETCH.with(|hook| {
+        let hook = hook.borrow();
+        hook.as_ref()
+            .map(|fetch| fetch(url).map(String::into_bytes))
+    }) {
+        return result;
+    }
+    if let Some(result) = crate::scheduled_fetch::scheduled_fetch_bytes(url) {
+        return result;
+    }
+    let output = Command::new("curl")
+        .arg("-fsSL")
+        .arg("--max-time")
+        .arg("30")
+        .arg("--max-filesize")
+        .arg("5000000")
+        .arg("-A")
+        .arg("priora")
+        .arg(url)
+        .output()
+        .map_err(|error| format!("error: cannot run curl for '{url}': {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "error: cannot fetch '{url}': curl exited {}; {}",
+            output.status,
+            stderr.trim_end()
+        ));
+    }
+    Ok(output.stdout)
+}
+
 // Write one fetched file into the temp pins directory.
 pub(crate) fn write_pin(pins_dir: &str, relative: &str, contents: &str) -> Result<(), String> {
+    write_pin_bytes(pins_dir, relative, contents.as_bytes())
+}
+
+// Write one fetched binary file into the temp pins directory.
+pub(crate) fn write_pin_bytes(
+    pins_dir: &str,
+    relative: &str,
+    contents: &[u8],
+) -> Result<(), String> {
     let path = format!("{pins_dir}/{relative}");
     if let Some(dir) = std::path::Path::new(&path).parent() {
         fs::create_dir_all(dir).map_err(|error| {

@@ -376,6 +376,9 @@ fn json_compare_covers_added_removed_and_source_changed_edges() {
                 .next()
         })
         .expect("lerobot dataset node records an asserting URL");
+    let added_retrieved_at = cell(node_by_id(&nodes, added_from), "retrieved_at")
+        .expect("lerobot dataset node records retrieved_at")
+        .to_owned();
     assert!(
         !edges.iter().any(|row| cell(row, "from") == Some(added_from)
             && cell(row, "to") == Some(added_to)
@@ -387,6 +390,7 @@ fn json_compare_covers_added_removed_and_source_changed_edges() {
         ("to".to_owned(), Some(added_to.to_owned())),
         ("relation".to_owned(), Some(added_relation.to_owned())),
         ("asserting_source".to_owned(), Some(added_source.clone())),
+        ("retrieved_at".to_owned(), Some(added_retrieved_at.clone())),
     ]);
 
     let disputed_subject = format!("robot type of {added_from}");

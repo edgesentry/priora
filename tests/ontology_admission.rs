@@ -224,6 +224,7 @@ fn edge(from: &str, relation: &str, source: &str) -> TableRow {
         ("to", "SO-101"),
         ("relation", relation),
         ("asserting_source", source),
+        ("retrieved_at", "2026-12-15T00:00:00Z"),
     ]
     .map(|(name, value)| (name.to_owned(), Some(value.to_owned())))
     .to_vec()
@@ -457,7 +458,7 @@ fn recorded_fixture_tables_keep_their_published_bytes() {
         ),
         (
             "edges.parquet",
-            "ba2b4e8e685501c3d2dcdd66a400f4c13551074b388283abb8fe4eb7534cd1fc",
+            "5c1e7d0a648820d5d68cc1a17b38e45936e8d3adf2de0a41fafc8e41d941a137",
         ),
         (
             "nodes.parquet",
@@ -750,7 +751,15 @@ fn uses_edge_with_svla_conflict(root: &Path, resolved_to: Option<&str>) -> PathB
     });
     let edges = input.join("edges.parquet");
     let mut rows = read_rows(&edges);
-    rows.push(edge(SVLA, "uses", SVLA_INFO_JSON));
+    let nodes = read_rows(&input.join("nodes.parquet"));
+    let retrieved_at = nodes
+        .iter()
+        .find(|row| text(row, "id") == Some(SVLA))
+        .and_then(|row| text(row, "retrieved_at"))
+        .expect("svla node retrieved_at");
+    let mut uses = edge(SVLA, "uses", SVLA_INFO_JSON);
+    set(&mut uses, "retrieved_at", Some(retrieved_at));
+    rows.push(uses);
     write_rows(&edges, &rows);
     input
 }

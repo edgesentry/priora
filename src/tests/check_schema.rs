@@ -19,7 +19,8 @@ fn simulation_asset_describing_a_robot_conforms() {
     // Robot by `describes` is schema-conformant end to end.
     let snapshot = describes_snapshot(
         "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
-         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
+         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\", \
+         \"retrieved_at\": \"2026-12-01T10:38:30Z\"}",
     );
     let output = check_snapshot_texts(&snapshot)
         .expect("a SimulationAsset linked to a Robot with `describes` should conform");
@@ -47,7 +48,8 @@ fn describes_in_the_reverse_direction_fails_the_check() {
     // edge fails with the endpoint-kind message on both endpoints.
     let snapshot = describes_snapshot(
         "{\"from\": \"SO-101\", \"to\": \"s1\", \"relation\": \"describes\", \
-         \"asserting_source\": \"https://example.com/claims/so101-described-by-s1\"}",
+         \"asserting_source\": \"https://example.com/claims/so101-described-by-s1\", \
+         \"retrieved_at\": \"2026-12-01T10:38:30Z\"}",
     );
     let error = check_snapshot_texts(&snapshot)
         .expect_err("a Robot -> SimulationAsset `describes` edge must fail the check");
@@ -67,7 +69,8 @@ fn describes_from_a_dataset_fails_the_check() {
     // Dataset node cannot use it even with a Robot on the to side.
     let snapshot = describes_snapshot(&format!(
         "{{\"from\": \"{SVLA_DATASET}\", \"to\": \"SO-101\", \"relation\": \"describes\", \
-             \"asserting_source\": \"https://example.com/claims/svla-describes-so101\"}}"
+             \"asserting_source\": \"https://example.com/claims/svla-describes-so101\", \
+             \"retrieved_at\": \"2026-12-01T10:38:30Z\"}}"
     ));
     let error = check_snapshot_texts(&snapshot)
         .expect_err("a Dataset -> Robot `describes` edge must fail the check");
@@ -85,11 +88,38 @@ fn a_relation_name_near_describes_is_still_unknown() {
     // as an unknown relation, so the check did not grow looser.
     let snapshot = describes_snapshot(
         "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"described_by\", \
-         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
+         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\", \
+         \"retrieved_at\": \"2026-12-01T10:38:30Z\"}",
     );
     let error = check_snapshot_texts(&snapshot)
         .expect_err("a relation name other than `describes` must fail the check");
     assert!(error.contains("unknown relation 'described_by'"), "{error}");
+}
+
+#[test]
+fn schema_check_rejects_edge_missing_retrieved_at() {
+    let snapshot = describes_snapshot(
+        "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
+         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\"}",
+    );
+    let error = check_snapshot_texts(&snapshot)
+        .expect_err("an edge without retrieved_at must fail the schema check");
+    assert!(error.contains("missing 'retrieved_at'"), "{error}");
+}
+
+#[test]
+fn schema_check_rejects_edge_non_z_retrieved_at() {
+    let snapshot = describes_snapshot(
+        "{\"from\": \"s1\", \"to\": \"SO-101\", \"relation\": \"describes\", \
+         \"asserting_source\": \"https://example.com/claims/s1-describes-so101\", \
+         \"retrieved_at\": \"2026-12-01T10:38:30+00:00\"}",
+    );
+    let error = check_snapshot_texts(&snapshot)
+        .expect_err("an edge with an offset retrieved_at must fail the schema check");
+    assert!(
+        error.contains("'retrieved_at' must be a UTC datetime"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -101,7 +131,7 @@ fn datatype_mismatch_fails_the_check() {
     let error =
         check_snapshot_texts(&snapshot).expect_err("a malformed datetime must fail the check");
     assert!(
-        error.contains("property 'retrieved_at' must be a datetime"),
+        error.contains("property 'retrieved_at' must be a UTC datetime"),
         "{error}"
     );
 
@@ -156,4 +186,14 @@ fn missing_fixture_is_an_error() {
 fn check_without_two_paths_is_an_error() {
     let error = run(&args(&["check"])).expect_err("check without paths should fail");
     assert!(error.contains("needs exactly two local paths"), "{error}");
+}
+
+#[test]
+fn schema_check_rejects_node_missing_retrieved_at() {
+    let source = r#""source_url": "https://huggingface.co/datasets/lerobot/svla_so101_pickplace","#;
+    let with_time = format!("{source}\n      \"retrieved_at\": \"2026-12-01T10:38:30Z\",");
+    let snapshot = mutated_fixture(&[(with_time.as_str(), source)]);
+    let error = check_snapshot_texts(&snapshot)
+        .expect_err("a node without retrieved_at must fail the schema check");
+    assert!(error.contains("missing 'retrieved_at'"), "{error}");
 }

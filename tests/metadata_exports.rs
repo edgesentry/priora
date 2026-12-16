@@ -431,6 +431,7 @@ fn croissant_export_describes_parquet_tables_and_validates_offline() {
         assert_eq!(edge_fields.get("to"), Some(&"sc:Text"));
         assert_eq!(edge_fields.get("relation"), Some(&"sc:Text"));
         assert_eq!(edge_fields.get("asserting_source"), Some(&"sc:URL"));
+        assert_eq!(edge_fields.get("retrieved_at"), Some(&"sc:DateTime"));
     }
 
     // Negative check: offline validator must reject a tampered sha256 or remote @context

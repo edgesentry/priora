@@ -297,12 +297,13 @@ fn node(
     obj(fields)
 }
 
-fn edge(from: &str, to: &str, relation: &str, source: &str) -> Json {
+fn edge(from: &str, to: &str, relation: &str, source: &str, retrieved_at: &str) -> Json {
     obj(vec![
         ("from", string_value(from)),
         ("to", string_value(to)),
         ("relation", string_value(relation)),
         ("asserting_source", string_value(source)),
+        ("retrieved_at", string_value(retrieved_at)),
     ])
 }
 
@@ -354,9 +355,9 @@ pub(super) fn latchbench_document(record: &Json) -> Result<Json, String> {
         ),
     ];
     let edges = vec![
-        edge(model, evaluation, "evaluated_in", &source),
-        edge(evaluation, environment, "run_on", &source),
-        edge(environment, "SO-101", "describes", &source),
+        edge(model, evaluation, "evaluated_in", &source, retrieved),
+        edge(evaluation, environment, "run_on", &source, retrieved),
+        edge(environment, "SO-101", "describes", &source, retrieved),
     ];
     Ok(obj(vec![
         ("nodes", Json::Arr(nodes)),

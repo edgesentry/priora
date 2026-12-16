@@ -115,13 +115,21 @@ fn linkml_lineage_schema_produces_expected_canonical_ontology_model() {
         .iter()
         .map(|r| {
             assert_eq!(r.direction, RelDirection::Out);
-            assert_eq!(r.properties.len(), 1, "rel {} properties", r.name);
+            assert_eq!(r.properties.len(), 2, "rel {} properties", r.name);
             let prop = &r.properties[0];
             assert_eq!(prop.name, "asserting_source");
             assert_eq!(prop.datatype, Datatype::Iri);
             assert!(
                 prop.required,
                 "rel {} asserting_source must be required",
+                r.name
+            );
+            let prop = &r.properties[1];
+            assert_eq!(prop.name, "retrieved_at");
+            assert_eq!(prop.datatype, Datatype::DateTime);
+            assert!(
+                prop.required,
+                "rel {} retrieved_at must be required",
                 r.name
             );
             (

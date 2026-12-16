@@ -620,6 +620,10 @@ mod tests {
                 ("to".to_owned(), Some("to".to_owned())),
                 ("relation".to_owned(), Some("uses".to_owned())),
                 ("asserting_source".to_owned(), Some(source.to_owned())),
+                (
+                    "retrieved_at".to_owned(),
+                    Some("2026-12-01T10:38:30Z".to_owned()),
+                ),
             ]
         };
         let old = vec![row("shared"), row("old-only")];
