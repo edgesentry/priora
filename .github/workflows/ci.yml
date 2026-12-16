@@ -49,3 +49,18 @@ jobs:
             echo "schema.json is stale or hand-edited; regenerate it from ontology/lineage.linkml.yaml" >&2
             exit 1
           fi
+
+  license_check:
+    name: OSS License Check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Setup Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install cargo-deny
+        run: cargo deny --version 2>/dev/null || cargo install cargo-deny --locked
+      - name: Check licenses (commercial-use policy)
+        run: cargo deny check licenses
