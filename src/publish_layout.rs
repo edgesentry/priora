@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
 use crate::bundle::{load_bundle, validate_snapshot_id, TABLES};
-use crate::embedded::{SCHEMA_JSON, SNAPSHOT_COMPAT_JSON};
+use crate::embedded::SNAPSHOT_COMPAT_JSON;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::read_table;
 use crate::publish_check::{publish_violations, search_index_violations};
+use crate::schema_version::embedded_schema_version;
 use crate::search_index::{build_index, INDEX_FILE, INDEX_FORMAT, INDEX_VERSION};
 use crate::sha256::hex_digest;
 use crate::skipped::{read_skipped_table, SKIPPED_FILE};
@@ -73,10 +74,6 @@ fn metadata(
     ]
 }
 
-fn schema_version() -> String {
-    format!("schema-sha256:{}", hex_digest(SCHEMA_JSON.as_bytes()))
-}
-
 fn min_priora_version() -> Result<String, String> {
     let doc = Parser::new(SNAPSHOT_COMPAT_JSON).parse().map_err(|error| {
         format!("error: invalid embedded snapshot compatibility metadata: {error}")
@@ -92,7 +89,7 @@ fn min_priora_version() -> Result<String, String> {
 }
 
 fn manifests(snapshot_id: &str, tables: &[Table]) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let schema = schema_version();
+    let schema = embedded_schema_version();
     let minimum = min_priora_version()?;
     let mut snapshot = metadata("priora-snapshot", snapshot_id, &schema, &minimum);
     snapshot.push((

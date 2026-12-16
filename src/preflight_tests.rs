@@ -227,6 +227,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("runtime.rs", include_str!("runtime.rs")),
     ("render.rs", include_str!("render.rs")),
     ("schema.rs", include_str!("schema.rs")),
+    ("schema_version.rs", include_str!("schema_version.rs")),
     ("scheduled.rs", include_str!("scheduled.rs")),
     ("search.rs", include_str!("search.rs")),
     ("sha256.rs", include_str!("sha256.rs")),

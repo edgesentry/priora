@@ -35,6 +35,7 @@ pub mod runtime;
 pub mod scheduled;
 pub mod scheduled_fetch;
 pub mod schema;
+pub(crate) mod schema_version;
 pub mod search;
 pub mod sha256;
 pub mod skipped;
