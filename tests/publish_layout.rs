@@ -172,10 +172,16 @@ fn golden_tree_checksums_pointer_and_committed_compatibility() {
     assert!(parts
         .iter()
         .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())));
-    let schema = format!(
-        "schema-sha256:{}",
-        hex_digest(&fs::read(root().join("schema.json")).expect("schema.json"))
-    );
+    let schema = {
+        let schema_json = fs::read(root().join("schema.json")).expect("schema.json");
+        let linkml = fs::read(root().join("ontology/lineage.linkml.yaml")).expect("LinkML schema");
+        let mut input = b"priora-schema-version-v1\0".to_vec();
+        for part in [&schema_json, &linkml] {
+            input.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            input.extend_from_slice(part);
+        }
+        format!("schema-sha256:{}", hex_digest(&input))
+    };
     for doc in [&pointer, &snapshot] {
         for field in [
             "format",

@@ -2,7 +2,7 @@
   "format": "priora-snapshot",
   "data_format_major": "1",
   "snapshot_id": "so101-search",
-  "schema_version": "schema-sha256:70e467b57a67ac3770960cd2cecb59bcebe2369fc207b40de3556980b796e42a",
+  "schema_version": "schema-sha256:48a8b786d5c0815fb4c6c720ae58b23031254fff5d007688ff6d772cbb5307d5",
   "min_priora_version": "0.1.5",
   "files": {
     "nodes.parquet": {
