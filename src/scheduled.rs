@@ -13,7 +13,8 @@ use crate::parquet::{conflicts_table, edges_table, nodes_table, table_rows, writ
 use crate::rebuild::rebuild_scheduled_document;
 use crate::robot_profile::{profile_by_id, profile_for_robot_type, ROBOT_PROFILES};
 use crate::scheduled_fetch::{
-    is_oversized_error, scheduled_context_failure, scheduled_redact_error, scheduled_retrieved_at,
+    is_oversized_error, is_timeout_error, record_timeout_skip, scheduled_context_failure,
+    scheduled_fetch_item_text, scheduled_redact_error, scheduled_retrieved_at,
 };
 use crate::scheduled_pages::fetch_listing_pages;
 use crate::scheduled_parallel::scheduled_try_for_each_window;
@@ -35,6 +36,8 @@ pub(crate) const SCHEDULED_GITHUB_REPOSITORIES_CEILING: usize = 8 + 8;
 pub(crate) const SCHEDULED_MENAGERIE_ASSETS_CEILING: usize = 30;
 pub(crate) const SCHEDULED_FETCH_CONCURRENCY: usize = 8;
 pub(crate) const SCHEDULED_FETCH_WINDOW_SIZE: usize = 256;
+pub(crate) const SCHEDULED_TIMEOUT_MAX_RETRIES: usize = 2;
+pub(crate) const SCHEDULED_MAX_TIMEOUT_SKIPS: usize = 25;
 const PINNED_MENAGERIE_ASSET: &str = "robotstudio_so101";
 
 // Worst-case transport arithmetic, including the same pinned-six overhead as
@@ -152,6 +155,23 @@ impl ScheduledItemOutcome {
     }
 }
 
+fn timeout_item_outcome(id: &str, url: &str) -> Result<ScheduledItemOutcome, String> {
+    record_timeout_skip(url)?;
+    Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
+        id,
+        url,
+        SkipReason::TimedOutRemoteRequest,
+    )?))
+}
+
+fn optional_metadata<T>(result: Result<T, String>) -> Result<Option<T>, String> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.contains("HTTP status 404") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn record_item_outcome(
     outcome: ScheduledItemOutcome,
     pins_dir: &str,
@@ -159,6 +179,9 @@ fn record_item_outcome(
     entries: &mut Vec<Json>,
     notes: &mut Vec<SkippedCandidate>,
 ) -> Result<(), String> {
+    if let Some(error) = scheduled_context_failure() {
+        return Err(error);
+    }
     notes.extend(outcome.notes);
     referenced_robots.extend(outcome.robot_ids);
     for (relative, contents) in outcome.text_pins {
@@ -189,7 +212,10 @@ fn record_readme_robot_profiles(readme: &str, referenced_robots: &mut BTreeSet<&
 
 fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcome, String> {
     let api_url = format!("https://huggingface.co/api/datasets/{repo}");
-    let api_body = match fetch_text(&api_url) {
+    let api_body = match scheduled_fetch_item_text(&api_url) {
+        Err(error) if is_timeout_error(&error) => {
+            return timeout_item_outcome(repo, &api_url);
+        }
         Err(error) if is_oversized_error(&error) => {
             return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
                 repo,
@@ -201,9 +227,21 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
     };
     let sha = response_sha(&api_url, &api_body)?;
     let card_url = format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/README.md");
-    let card_result = fetch_text(&card_url);
+    let card_result = scheduled_fetch_item_text(&card_url);
     let info_url = format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/info.json");
-    let info_result = fetch_text(&info_url);
+    let info_result = scheduled_fetch_item_text(&info_url);
+    if let Some(error) = scheduled_context_failure() {
+        return Err(error);
+    }
+    let timed_out_metadata_url = [(&card_result, &card_url), (&info_result, &info_url)]
+        .into_iter()
+        .find_map(|(result, url)| match result {
+            Err(error) if is_timeout_error(error) => Some(url),
+            _ => None,
+        });
+    if let Some(url) = timed_out_metadata_url {
+        return timeout_item_outcome(repo, url);
+    }
     let oversized_metadata_url = [(&card_result, &card_url), (&info_result, &info_url)]
         .into_iter()
         .find_map(|(result, url)| match result {
@@ -217,12 +255,19 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
             SkipReason::OversizedRemoteFile,
         )?));
     }
-    let card = card_result.ok();
-    let info = info_result.ok();
+    let card = optional_metadata(card_result)?;
+    let info = optional_metadata(info_result)?;
     let tasks_url =
         format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/tasks.parquet");
     let mut outcome = ScheduledItemOutcome::default();
-    let tasks_bytes = match fetch_bytes(&tasks_url) {
+    let tasks_result = fetch_bytes(&tasks_url);
+    if let Some(error) = scheduled_context_failure() {
+        return Err(error);
+    }
+    let tasks_bytes = match tasks_result {
+        Err(error) if is_timeout_error(&error) => {
+            return timeout_item_outcome(repo, &tasks_url);
+        }
         Err(error) if is_oversized_error(&error) => {
             outcome.notes.push(SkippedCandidate::new(
                 format!("{repo}/meta/tasks.parquet"),
@@ -231,7 +276,7 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
             )?);
             None
         }
-        result => result.ok(),
+        result => optional_metadata(result)?,
     };
 
     if let Some(skip) = dataset_skip(repo, card.as_deref(), info.as_deref()) {
@@ -379,7 +424,10 @@ fn collect_models(
             &ids,
             |_, id| {
                 let api_url = format!("https://huggingface.co/api/models/{id}");
-                let api_body = match fetch_text(&api_url) {
+                let api_body = match scheduled_fetch_item_text(&api_url) {
+                    Err(error) if is_timeout_error(&error) => {
+                        return timeout_item_outcome(id, &api_url);
+                    }
                     Err(error) if is_oversized_error(&error) => {
                         return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
                             id.as_str(),
@@ -391,7 +439,17 @@ fn collect_models(
                 };
                 let sha = response_sha(&api_url, &api_body)?;
                 let card_url = format!("https://huggingface.co/{id}/resolve/{sha}/README.md");
-                let card = fetch_text(&card_url).ok();
+                let card_result = scheduled_fetch_item_text(&card_url);
+                if let Some(error) = scheduled_context_failure() {
+                    return Err(error);
+                }
+                let card = match card_result {
+                    Err(error) if is_timeout_error(&error) => {
+                        return timeout_item_outcome(id, &card_url);
+                    }
+                    Err(error) if is_oversized_error(&error) => None,
+                    result => optional_metadata(result)?,
+                };
                 model_outcome(id, &sha, card, retrieved_at)
             },
             |outcome| record_item_outcome(outcome, pins_dir, referenced_robots, entries, notes),

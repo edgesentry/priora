@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::live::utc_now_iso;
-use crate::scheduled::{SCHEDULED_FETCH_CONCURRENCY, SCHEDULED_FETCH_WINDOW_SIZE};
+use crate::scheduled::{
+    SCHEDULED_FETCH_CONCURRENCY, SCHEDULED_FETCH_WINDOW_SIZE, SCHEDULED_MAX_TIMEOUT_SKIPS,
+};
 #[cfg(test)]
 use crate::scheduled_fetch::ScheduledResponse;
 use crate::scheduled_fetch::SourceBudgets;
@@ -28,6 +30,7 @@ pub(crate) struct ScheduledContext {
     pub(crate) last_headers: Vec<(String, String)>,
     pub(crate) fatal_error: Option<String>,
     pub(crate) retry_not_before: u64,
+    pub(crate) timeout_skips: usize,
 }
 
 fn unix_seconds() -> u64 {
@@ -59,6 +62,7 @@ impl ScheduledContext {
             last_headers: Vec::new(),
             fatal_error: None,
             retry_not_before: now,
+            timeout_skips: 0,
         }
     }
 
@@ -105,6 +109,7 @@ impl ScheduledContext {
             last_headers: Vec::new(),
             fatal_error: None,
             retry_not_before: started_at,
+            timeout_skips: 0,
         }
     }
 }
@@ -224,15 +229,55 @@ pub(crate) fn override_scheduled_fetch_window_size(size: usize) -> ScheduledFetc
     ScheduledFetchWindowGuard { previous }
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE: RefCell<Option<usize>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct ScheduledTimeoutSkipCapGuard {
+    previous: Option<usize>,
+}
+
+#[cfg(test)]
+impl Drop for ScheduledTimeoutSkipCapGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE.with(|cap| {
+            *cap.borrow_mut() = previous;
+        });
+    }
+}
+
+#[cfg(test)]
+fn install_shared_timeout_skip_cap(cap: usize) -> ScheduledTimeoutSkipCapGuard {
+    let previous = SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE.with(|slot| slot.replace(Some(cap)));
+    ScheduledTimeoutSkipCapGuard { previous }
+}
+
+#[cfg(test)]
+pub(crate) fn override_scheduled_timeout_skip_cap(cap: usize) -> ScheduledTimeoutSkipCapGuard {
+    assert!(cap > 0, "scheduled timeout-skip cap must be positive");
+    SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE.with(|slot| {
+        let previous = slot.replace(Some(cap));
+        ScheduledTimeoutSkipCapGuard { previous }
+    })
+}
+
 pub(crate) struct ScheduledWorker {
     context: Option<SharedScheduledContext>,
     #[cfg(test)]
     response_hook: Option<ScheduledResponseHook>,
+    #[cfg(test)]
+    timeout_skip_cap: Option<usize>,
 }
 
 pub(crate) struct ScheduledWorkerGuard {
     #[cfg(test)]
     _response_hook: Option<ScheduledResponseHookGuard>,
+    #[cfg(test)]
+    _timeout_skip_cap: Option<ScheduledTimeoutSkipCapGuard>,
     _context: Option<ScheduledContextGuard>,
 }
 
@@ -242,16 +287,22 @@ impl ScheduledWorker {
             context: SCHEDULED_CONTEXT.with(|slot| slot.borrow().clone()),
             #[cfg(test)]
             response_hook: SCHEDULED_RESPONSE_HOOK.with(|slot| slot.borrow().clone()),
+            #[cfg(test)]
+            timeout_skip_cap: SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE.with(|slot| *slot.borrow()),
         }
     }
 
     fn install(&self) -> ScheduledWorkerGuard {
         #[cfg(test)]
         let response_hook = self.response_hook.clone().map(install_shared_response_hook);
+        #[cfg(test)]
+        let timeout_skip_cap = self.timeout_skip_cap.map(install_shared_timeout_skip_cap);
         let context = self.context.clone().map(install_shared_context);
         ScheduledWorkerGuard {
             #[cfg(test)]
             _response_hook: response_hook,
+            #[cfg(test)]
+            _timeout_skip_cap: timeout_skip_cap,
             _context: context,
         }
     }
@@ -356,6 +407,17 @@ fn scheduled_fetch_window_size() -> usize {
 #[cfg(not(test))]
 fn scheduled_fetch_window_size() -> usize {
     SCHEDULED_FETCH_WINDOW_SIZE
+}
+
+#[cfg(test)]
+pub(crate) fn scheduled_timeout_skip_cap() -> usize {
+    SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE
+        .with(|cap| cap.borrow().unwrap_or(SCHEDULED_MAX_TIMEOUT_SKIPS))
+}
+
+#[cfg(not(test))]
+pub(crate) fn scheduled_timeout_skip_cap() -> usize {
+    SCHEDULED_MAX_TIMEOUT_SKIPS
 }
 
 pub(crate) fn scheduled_try_for_each_window<T, R, F, A>(
