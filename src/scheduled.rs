@@ -13,7 +13,7 @@ use crate::parquet::{conflicts_table, edges_table, nodes_table, table_rows, writ
 use crate::rebuild::rebuild_scheduled_document;
 use crate::robot_profile::{profile_by_id, profile_for_robot_type, ROBOT_PROFILES};
 use crate::scheduled_fetch::{
-    scheduled_context_failure, scheduled_redact_error, scheduled_retrieved_at,
+    is_oversized_error, scheduled_context_failure, scheduled_redact_error, scheduled_retrieved_at,
 };
 use crate::scheduled_pages::fetch_listing_pages;
 use crate::search::{
@@ -173,16 +173,55 @@ fn collect_datasets(
                 continue;
             }
             let api_url = format!("https://huggingface.co/api/datasets/{repo}");
-            let sha = response_sha(&api_url, &fetch_text(&api_url)?)?;
+            let api_body = match fetch_text(&api_url) {
+                Err(error) if is_oversized_error(&error) => {
+                    notes.push(SkippedCandidate::new(
+                        repo.as_str(),
+                        &api_url,
+                        SkipReason::OversizedRemoteFile,
+                    )?);
+                    continue;
+                }
+                result => result?,
+            };
+            let sha = response_sha(&api_url, &api_body)?;
             let card_url =
                 format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/README.md");
-            let card = fetch_text(&card_url).ok();
+            let card_result = fetch_text(&card_url);
             let info_url =
                 format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/info.json");
-            let info = fetch_text(&info_url).ok();
+            let info_result = fetch_text(&info_url);
+            let mut oversized_metadata_url = None;
+            for (result, url) in [(&card_result, &card_url), (&info_result, &info_url)] {
+                let oversized = match result {
+                    Err(error) => is_oversized_error(error),
+                    Ok(_) => false,
+                };
+                if oversized {
+                    oversized_metadata_url = Some(url);
+                    break;
+                }
+            }
+            if let Some(url) = oversized_metadata_url {
+                notes.push(SkippedCandidate::new(
+                    repo.as_str(),
+                    url,
+                    SkipReason::OversizedRemoteFile,
+                )?);
+                continue;
+            }
+            let card = card_result.ok();
+            let info = info_result.ok();
             let tasks_url =
                 format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/tasks.parquet");
-            let tasks_bytes = fetch_bytes(&tasks_url).ok();
+            let mut tasks_oversized = false;
+            let tasks_bytes = match fetch_bytes(&tasks_url) {
+                Err(error) if is_oversized_error(&error) => {
+                    tasks_oversized = true;
+                    None
+                }
+                result => result.ok(),
+            };
 
             if let Some(skip) = dataset_skip(&repo, card.as_deref(), info.as_deref()) {
                 notes.push(skip);
@@ -191,6 +230,13 @@ fn collect_datasets(
             let (Some(card), Some(info)) = (card, info) else {
                 unreachable!("dataset_skip covers every missing metadata combination")
             };
+            if tasks_oversized {
+                notes.push(SkippedCandidate::new(
+                    format!("{repo}/meta/tasks.parquet"),
+                    &tasks_url,
+                    SkipReason::OversizedRemoteFile,
+                )?);
+            }
             record_dataset_robot_profile(&info, referenced_robots);
             let card_pin = format!("search/hf/{repo}/README.md");
             let info_pin = format!("search/hf/{repo}/info.json");
@@ -293,7 +339,18 @@ fn collect_models(
                 continue;
             }
             let api_url = format!("https://huggingface.co/api/models/{id}");
-            let sha = response_sha(&api_url, &fetch_text(&api_url)?)?;
+            let api_body = match fetch_text(&api_url) {
+                Err(error) if is_oversized_error(&error) => {
+                    notes.push(SkippedCandidate::new(
+                        id.as_str(),
+                        &api_url,
+                        SkipReason::OversizedRemoteFile,
+                    )?);
+                    continue;
+                }
+                result => result?,
+            };
+            let sha = response_sha(&api_url, &api_body)?;
             let card_url = format!("https://huggingface.co/{id}/resolve/{sha}/README.md");
             let card = fetch_text(&card_url).ok();
             record_outcome(

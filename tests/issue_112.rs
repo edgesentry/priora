@@ -231,7 +231,8 @@ fn reason_codes_are_a_closed_two_value_enum_and_raw_text_is_rejected() {
             "missing_metadata_file",
             "unsupported_repo_type",
             "search_truncated",
-            "unconfirmed_robot_type"
+            "unconfirmed_robot_type",
+            "oversized_remote_file"
         ]
     );
     for reason in SkipReason::ALL {

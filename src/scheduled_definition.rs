@@ -16,22 +16,69 @@ use crate::search::safe_repository_id;
 // snapshot crawl. Every value is validated and every ceiling refuses
 // overflow; nothing is clamped to make an over-budget definition look valid.
 
-// Large-profile ceilings: the large crawl reaches thousands of datasets
-// across many robot families within one counted request budget. Request caps
-// reflect worst-case per-item fetches (API record, README, info.json,
-// tasks.parquet per dataset; API record and README per model; HEAD, README
-// and LICENSE per repository; README and LICENSE per menagerie asset) plus
-// listing pages and redirect headroom.
-pub(crate) const LARGE_HF_DATASET_SEARCHES: usize = 24;
+// Large-profile ceilings: the large crawl reaches tens of thousands of
+// datasets across many robot families within one counted request budget. The
+// request arithmetic mirrors the medium profile: four requests per dataset
+// (API record, README, info.json and tasks.parquet), two per model (API
+// record and README), three per GitHub repository (HEAD, README and LICENSE),
+// and two per menagerie asset (README and LICENSE), plus the pinned sources,
+// listing pages, and per-source redirect/retry headroom. A conservative
+// 100-entry listing page keeps the budget valid when a host paginates a
+// larger requested limit; the extra query count covers partial pages.
+pub(crate) const LARGE_HF_DATASET_SEARCHES: usize = 32;
 pub(crate) const LARGE_HF_MODEL_SEARCHES: usize = 12;
 pub(crate) const LARGE_GITHUB_SEARCHES: usize = 12;
-pub(crate) const LARGE_HF_DATASETS_CEILING: usize = 8_000;
+pub(crate) const LARGE_HF_DATASETS_CEILING: usize = 22_000;
 pub(crate) const LARGE_HF_MODELS_CEILING: usize = 1_500;
 pub(crate) const LARGE_GITHUB_REPOSITORIES_CEILING: usize = 120;
 pub(crate) const LARGE_MENAGERIE_ASSETS_CEILING: usize = 100;
-pub(crate) const LARGE_HF_REQUEST_CAP: usize = 30_000;
-pub(crate) const LARGE_GITHUB_REQUEST_CAP: usize = 800;
-pub(crate) const LARGE_MENAGERIE_REQUEST_CAP: usize = 400;
+
+pub(crate) const LARGE_LISTING_PAGE_SIZE: usize = 100;
+
+const fn listing_pages_upper_bound(items: usize, queries: usize) -> usize {
+    items.div_ceil(LARGE_LISTING_PAGE_SIZE) + queries
+}
+
+pub(crate) const LARGE_HF_DATASET_LISTING_REQUESTS: usize =
+    listing_pages_upper_bound(LARGE_HF_DATASETS_CEILING, LARGE_HF_DATASET_SEARCHES);
+pub(crate) const LARGE_HF_MODEL_LISTING_REQUESTS: usize =
+    listing_pages_upper_bound(LARGE_HF_MODELS_CEILING, LARGE_HF_MODEL_SEARCHES);
+pub(crate) const LARGE_GITHUB_REPOSITORY_LISTING_REQUESTS: usize =
+    listing_pages_upper_bound(LARGE_GITHUB_REPOSITORIES_CEILING, LARGE_GITHUB_SEARCHES);
+
+// Hugging Face transport, split into API and resolver requests exactly as
+// the medium profile is. The four pinned API records and seven pinned
+// resolver files are part of every scheduled run.
+pub(crate) const LARGE_HF_API_REQUESTS: usize = 4
+    + LARGE_HF_DATASET_LISTING_REQUESTS
+    + LARGE_HF_MODEL_LISTING_REQUESTS
+    + LARGE_HF_DATASETS_CEILING
+    + LARGE_HF_MODELS_CEILING;
+pub(crate) const LARGE_HF_RESOLVER_REQUESTS: usize =
+    7 + 3 * LARGE_HF_DATASETS_CEILING + LARGE_HF_MODELS_CEILING;
+pub(crate) const LARGE_HF_NOMINAL_REQUESTS: usize =
+    LARGE_HF_API_REQUESTS + LARGE_HF_RESOLVER_REQUESTS;
+pub(crate) const LARGE_HF_HEADROOM: usize = LARGE_HF_NOMINAL_REQUESTS / 10;
+pub(crate) const LARGE_HF_REQUEST_CAP: usize = LARGE_HF_NOMINAL_REQUESTS + LARGE_HF_HEADROOM;
+
+// GitHub REST requests are the two pinned revisions, repository search pages,
+// and one HEAD per repository. Raw requests are the three pinned files plus
+// README and LICENSE per repository. Menagerie traffic is budgeted separately.
+pub(crate) const LARGE_GITHUB_NOMINAL_REQUESTS: usize =
+    (2 + LARGE_GITHUB_REPOSITORY_LISTING_REQUESTS + LARGE_GITHUB_REPOSITORIES_CEILING)
+        + (3 + 2 * LARGE_GITHUB_REPOSITORIES_CEILING);
+pub(crate) const LARGE_GITHUB_HEADROOM: usize = LARGE_GITHUB_NOMINAL_REQUESTS / 10;
+pub(crate) const LARGE_GITHUB_REQUEST_CAP: usize =
+    LARGE_GITHUB_NOMINAL_REQUESTS + LARGE_GITHUB_HEADROOM;
+
+pub(crate) const LARGE_MENAGERIE_REST_REQUESTS: usize = 2;
+pub(crate) const LARGE_MENAGERIE_RAW_REQUESTS: usize = 2 * LARGE_MENAGERIE_ASSETS_CEILING;
+pub(crate) const LARGE_MENAGERIE_NOMINAL_REQUESTS: usize =
+    LARGE_MENAGERIE_REST_REQUESTS + LARGE_MENAGERIE_RAW_REQUESTS;
+pub(crate) const LARGE_MENAGERIE_HEADROOM: usize = LARGE_MENAGERIE_NOMINAL_REQUESTS / 10;
+pub(crate) const LARGE_MENAGERIE_REQUEST_CAP: usize =
+    LARGE_MENAGERIE_NOMINAL_REQUESTS + LARGE_MENAGERIE_HEADROOM;
+
 pub(crate) const LARGE_REQUEST_CAP: usize =
     LARGE_HF_REQUEST_CAP + LARGE_GITHUB_REQUEST_CAP + LARGE_MENAGERIE_REQUEST_CAP;
 

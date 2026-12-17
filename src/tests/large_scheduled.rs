@@ -11,14 +11,16 @@ use crate::scheduled::{
     SCHEDULED_REQUEST_CAP,
 };
 use crate::scheduled_definition::{
-    LARGE_GITHUB_REPOSITORIES_CEILING, LARGE_HF_DATASETS_CEILING, LARGE_HF_DATASET_SEARCHES,
-    LARGE_HF_MODELS_CEILING, LARGE_HF_REQUEST_CAP, LARGE_MENAGERIE_ASSETS_CEILING,
+    LARGE_GITHUB_REPOSITORIES_CEILING, LARGE_GITHUB_REQUEST_CAP, LARGE_HF_DATASETS_CEILING,
+    LARGE_HF_DATASET_SEARCHES, LARGE_HF_MODELS_CEILING, LARGE_HF_REQUEST_CAP,
+    LARGE_LISTING_PAGE_SIZE, LARGE_MENAGERIE_ASSETS_CEILING, LARGE_MENAGERIE_REQUEST_CAP,
     LARGE_REQUEST_CAP,
 };
 use crate::scheduled_fetch::{
-    install_scheduled_context, install_scheduled_response_hook, ScheduledResponse,
+    install_scheduled_context, install_scheduled_response_hook, oversized_error, ScheduledResponse,
 };
-use crate::skipped::SkipReason;
+use crate::search::{GITHUB_REPOSITORIES_CEILING, HUGGINGFACE_DATASETS_CEILING};
+use crate::skipped::{read_skipped_table, SkipReason, SkippedCandidate};
 
 use super::scheduled_support::{
     fake_context, fake_time, response, scheduled_transport, ResponseMap,
@@ -230,6 +232,164 @@ fn pagination_stops_at_the_item_cap_and_records_truncation() {
     let _ = out;
 }
 
+fn oversized_definition() -> ScheduledDefinition {
+    ScheduledDefinition {
+        request_cap: SCHEDULED_REQUEST_CAP,
+        hf_request_cap: SCHEDULED_REQUEST_CAP,
+        github_request_cap: SCHEDULED_REQUEST_CAP,
+        hf_datasets: vec![ScheduledQuery {
+            query: "robots".to_owned(),
+            limit: 3,
+        }],
+        hf_models: Vec::new(),
+        github_repositories: Vec::new(),
+        mujoco_menagerie: ScheduledMenagerie {
+            request_cap: SCHEDULED_REQUEST_CAP,
+            repository: "google-deepmind/mujoco_menagerie".to_owned(),
+            limit: 1,
+        },
+    }
+}
+
+fn oversized_responses() -> ResponseMap {
+    let mut map = base_responses();
+    serve_menagerie_root_empty(&mut map);
+    map.insert(
+        page1_url(3),
+        listing_response(
+            &["oversized/alpha", "oversized/beta", "oversized/gamma"],
+            None,
+        ),
+    );
+    serve_dataset(&mut map, "oversized/alpha");
+    serve_dataset(&mut map, "oversized/gamma");
+    map
+}
+
+fn beta_api_url() -> String {
+    "https://huggingface.co/api/datasets/oversized/beta".to_owned()
+}
+
+fn gamma_tasks_url() -> String {
+    "https://huggingface.co/datasets/oversized/gamma/resolve/6666666666666666666666666666666666666666/meta/tasks.parquet".to_owned()
+}
+
+type OversizedRun = (
+    String,
+    Result<Vec<SkippedCandidate>, String>,
+    Vec<(String, bool)>,
+    TempDirGuard,
+);
+
+fn run_oversized_transport_case(tag: &str, beta_is_oversized: bool) -> OversizedRun {
+    let out = format!(
+        "{}/priora-oversized-scheduled-{tag}-{}",
+        std::env::temp_dir().display(),
+        std::process::id()
+    );
+    let _ = fs::remove_dir_all(&out);
+    let guard = TempDirGuard(out.clone());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let time = fake_time();
+    let beta_api = beta_api_url();
+    let gamma_tasks = gamma_tasks_url();
+    let transport = scheduled_transport(oversized_responses(), Rc::clone(&log));
+    let intercept_log = Rc::clone(&log);
+    let _response_guard = install_scheduled_response_hook(move |url, sends_token| {
+        if url == beta_api.as_str() {
+            intercept_log
+                .borrow_mut()
+                .push((url.to_owned(), sends_token));
+            return Err(if beta_is_oversized {
+                oversized_error(url)
+            } else {
+                "error: simulated non-oversized transport failure".to_owned()
+            });
+        }
+        if url == gamma_tasks.as_str() {
+            intercept_log
+                .borrow_mut()
+                .push((url.to_owned(), sends_token));
+            return Err(oversized_error(url));
+        }
+        transport(url, sends_token)
+    });
+    let _context_guard = install_scheduled_context(fake_context(
+        "oversized-token",
+        SCHEDULED_REQUEST_CAP,
+        &time,
+    ));
+    let result = scheduled_search_write_parquet_with_definition(&out, &oversized_definition());
+    let requests = log.borrow().clone();
+    (out, result, requests, guard)
+}
+
+fn request_count(requests: &[(String, bool)], url: &str) -> usize {
+    requests.iter().filter(|(seen, _)| seen == url).count()
+}
+
+#[test]
+fn oversized_dataset_records_are_skipped_without_aborting_scheduled_collection() {
+    let (out, result, requests, _guard) = run_oversized_transport_case("skip", true);
+    let notes = result.expect("oversized remote files must be skips, not fatal errors");
+    let expected = vec![
+        SkippedCandidate::new(
+            "oversized/beta",
+            beta_api_url(),
+            SkipReason::OversizedRemoteFile,
+        )
+        .expect("beta skip"),
+        SkippedCandidate::new(
+            "oversized/gamma/meta/tasks.parquet",
+            gamma_tasks_url(),
+            SkipReason::OversizedRemoteFile,
+        )
+        .expect("tasks skip"),
+    ];
+    assert_eq!(notes, expected);
+    assert_eq!(
+        read_skipped_table(&out).expect("persisted skipped rows"),
+        expected
+    );
+    assert_eq!(request_count(&requests, &beta_api_url()), 1);
+    assert_eq!(request_count(&requests, &gamma_tasks_url()), 1);
+
+    let rows = read_table(&format!("{out}/nodes.parquet")).expect("nodes");
+    let ids = rows
+        .iter()
+        .filter_map(|row| {
+            row.iter()
+                .find(|(key, _)| key == "id")
+                .and_then(|(_, value)| value.clone())
+        })
+        .collect::<Vec<_>>();
+    assert!(ids.iter().any(|id| id == "oversized/alpha"));
+    assert!(ids.iter().any(|id| id == "oversized/gamma"));
+    assert!(!ids.iter().any(|id| id == "oversized/beta"));
+    let gamma = rows
+        .iter()
+        .find(|row| {
+            row.iter()
+                .find(|(key, _)| key == "id")
+                .and_then(|(_, value)| value.as_deref())
+                == Some("oversized/gamma")
+        })
+        .expect("gamma dataset node");
+    assert!(!gamma.iter().any(|(key, value)| {
+        (key == "tasks_parquet" || key == "tasks_parquet_url") && value.is_some()
+    }));
+}
+
+#[test]
+fn a_non_oversized_dataset_transport_error_still_aborts_scheduled_collection() {
+    let (_out, result, _requests, _guard) = run_oversized_transport_case("fatal", false);
+    let error = result.expect_err("a generic transport error must remain fatal");
+    assert!(
+        error.contains("simulated non-oversized transport failure"),
+        "{error}"
+    );
+}
+
 #[test]
 fn large_scheduled_definition_parses_and_reaches_the_large_item_volumes() {
     let path = format!(
@@ -241,8 +401,8 @@ fn large_scheduled_definition_parses_and_reaches_the_large_item_volumes() {
         .expect("the committed large definition must parse");
     let dataset_items: usize = definition.hf_datasets.iter().map(|query| query.limit).sum();
     assert!(
-        dataset_items >= 5_000,
-        "the large definition must be able to yield >= 5,000 datasets, got {dataset_items}"
+        dataset_items >= 10_000,
+        "the large definition must be able to yield >= 10,000 datasets, got {dataset_items}"
     );
     assert!(definition.hf_datasets.len() >= 10);
     assert!(!definition.hf_models.is_empty());
@@ -259,8 +419,18 @@ fn large_scheduled_definition_parses_and_reaches_the_large_item_volumes() {
         .sum();
     assert!(repo_items <= LARGE_GITHUB_REPOSITORIES_CEILING);
     assert!(definition.mujoco_menagerie.limit <= LARGE_MENAGERIE_ASSETS_CEILING);
-    assert!(definition.hf_request_cap <= LARGE_HF_REQUEST_CAP);
-    assert!(definition.request_cap <= LARGE_REQUEST_CAP);
+    let total_items = dataset_items + model_items + repo_items + definition.mujoco_menagerie.limit;
+    assert!(
+        (20_000..=30_000).contains(&total_items),
+        "the large definition targets 20,000–30,000 nodes, got {total_items}"
+    );
+    assert_eq!(definition.hf_request_cap, LARGE_HF_REQUEST_CAP);
+    assert_eq!(definition.github_request_cap, LARGE_GITHUB_REQUEST_CAP);
+    assert_eq!(
+        definition.mujoco_menagerie.request_cap,
+        LARGE_MENAGERIE_REQUEST_CAP
+    );
+    assert_eq!(definition.request_cap, LARGE_REQUEST_CAP);
     assert_eq!(
         definition.hf_request_cap
             + definition.github_request_cap
@@ -268,6 +438,58 @@ fn large_scheduled_definition_parses_and_reaches_the_large_item_volumes() {
         definition.request_cap,
         "the large definition's total cap is exactly its per-source caps"
     );
+}
+
+fn listing_pages(queries: &[ScheduledQuery]) -> usize {
+    queries
+        .iter()
+        .map(|query| query.limit.div_ceil(LARGE_LISTING_PAGE_SIZE))
+        .sum()
+}
+
+#[test]
+fn large_definition_full_cap_request_arithmetic_fits_the_named_source_caps() {
+    let path = format!(
+        "{}/searches/large-scheduled.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = fs::read_to_string(&path).expect("read large definition");
+    let definition = load_scheduled_definition(&text, "searches/large-scheduled.json")
+        .expect("the committed large definition must parse");
+    let dataset_items: usize = definition.hf_datasets.iter().map(|query| query.limit).sum();
+    let model_items: usize = definition.hf_models.iter().map(|query| query.limit).sum();
+    let repository_items: usize = definition
+        .github_repositories
+        .iter()
+        .map(|query| query.limit)
+        .sum();
+
+    let hf_requests = 4
+        + 7
+        + 4 * dataset_items
+        + 2 * model_items
+        + listing_pages(&definition.hf_datasets)
+        + listing_pages(&definition.hf_models);
+    let github_requests =
+        2 + 3 + 3 * repository_items + listing_pages(&definition.github_repositories);
+    let menagerie_requests = 2 + 2 * definition.mujoco_menagerie.limit;
+
+    assert!(
+        hf_requests <= LARGE_HF_REQUEST_CAP,
+        "large definition needs {hf_requests} Hugging Face requests, over {LARGE_HF_REQUEST_CAP}"
+    );
+    assert!(
+        github_requests <= LARGE_GITHUB_REQUEST_CAP,
+        "large definition needs {github_requests} GitHub requests, over {LARGE_GITHUB_REQUEST_CAP}"
+    );
+    assert!(
+        menagerie_requests <= LARGE_MENAGERIE_REQUEST_CAP,
+        "large definition needs {menagerie_requests} menagerie requests, over {LARGE_MENAGERIE_REQUEST_CAP}"
+    );
+    assert!(hf_requests + github_requests + menagerie_requests <= LARGE_REQUEST_CAP);
+
+    assert_eq!(HUGGINGFACE_DATASETS_CEILING, 10);
+    assert_eq!(GITHUB_REPOSITORIES_CEILING, 3);
 }
 
 #[test]
