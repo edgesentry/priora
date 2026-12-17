@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::live::utc_now_iso;
-use crate::scheduled::SCHEDULED_FETCH_CONCURRENCY;
+use crate::scheduled::{SCHEDULED_FETCH_CONCURRENCY, SCHEDULED_FETCH_WINDOW_SIZE};
 #[cfg(test)]
 use crate::scheduled_fetch::ScheduledResponse;
 use crate::scheduled_fetch::SourceBudgets;
@@ -197,6 +197,33 @@ pub(crate) fn scheduled_response(
     hook.map(|hook| hook(url, sends_token))
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCHEDULED_FETCH_WINDOW_OVERRIDE: RefCell<Option<usize>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct ScheduledFetchWindowGuard {
+    previous: Option<usize>,
+}
+
+#[cfg(test)]
+impl Drop for ScheduledFetchWindowGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SCHEDULED_FETCH_WINDOW_OVERRIDE.with(|size| {
+            *size.borrow_mut() = previous;
+        });
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn override_scheduled_fetch_window_size(size: usize) -> ScheduledFetchWindowGuard {
+    assert!(size > 0, "scheduled fetch window size must be positive");
+    let previous = SCHEDULED_FETCH_WINDOW_OVERRIDE.with(|slot| slot.replace(Some(size)));
+    ScheduledFetchWindowGuard { previous }
+}
+
 pub(crate) struct ScheduledWorker {
     context: Option<SharedScheduledContext>,
     #[cfg(test)]
@@ -318,6 +345,39 @@ where
     #[cfg(not(test))]
     let concurrency = SCHEDULED_FETCH_CONCURRENCY;
     ordered_try_map(items, concurrency, work)
+}
+
+#[cfg(test)]
+fn scheduled_fetch_window_size() -> usize {
+    SCHEDULED_FETCH_WINDOW_OVERRIDE
+        .with(|size| size.borrow().unwrap_or(SCHEDULED_FETCH_WINDOW_SIZE))
+}
+
+#[cfg(not(test))]
+fn scheduled_fetch_window_size() -> usize {
+    SCHEDULED_FETCH_WINDOW_SIZE
+}
+
+pub(crate) fn scheduled_try_for_each_window<T, R, F, A>(
+    items: &[T],
+    work: F,
+    mut apply: A,
+) -> Result<(), String>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(usize, &T) -> Result<R, String> + Sync,
+    A: FnMut(R) -> Result<(), String>,
+{
+    let window_size = scheduled_fetch_window_size();
+    for (window_index, window) in items.chunks(window_size).enumerate() {
+        let offset = window_index * window_size;
+        let outcomes = scheduled_try_map(window, |index, item| work(offset + index, item));
+        for outcome in outcomes {
+            apply(outcome?)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

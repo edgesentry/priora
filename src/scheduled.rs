@@ -16,7 +16,7 @@ use crate::scheduled_fetch::{
     is_oversized_error, scheduled_context_failure, scheduled_redact_error, scheduled_retrieved_at,
 };
 use crate::scheduled_pages::fetch_listing_pages;
-use crate::scheduled_parallel::scheduled_try_map;
+use crate::scheduled_parallel::scheduled_try_for_each_window;
 use crate::search::{
     asset_admission, ensure_unique_ids, fetch_repository, github_repositories_query_url,
     github_repository_entries, hf_dataset_entries, hf_datasets_query_url, repo_pins,
@@ -34,6 +34,7 @@ pub(crate) const SCHEDULED_HF_MODELS_CEILING: usize = 15 + 40;
 pub(crate) const SCHEDULED_GITHUB_REPOSITORIES_CEILING: usize = 8 + 8;
 pub(crate) const SCHEDULED_MENAGERIE_ASSETS_CEILING: usize = 30;
 pub(crate) const SCHEDULED_FETCH_CONCURRENCY: usize = 8;
+pub(crate) const SCHEDULED_FETCH_WINDOW_SIZE: usize = 256;
 const PINNED_MENAGERIE_ASSET: &str = "robotstudio_so101";
 
 // Worst-case transport arithmetic, including the same pinned-six overhead as
@@ -301,10 +302,11 @@ fn collect_datasets(
             .into_iter()
             .filter(|repo| seen.insert(repo.clone()))
             .collect();
-        let outcomes = scheduled_try_map(&repos, |_, repo| dataset_outcome(repo, retrieved_at));
-        for outcome in outcomes {
-            record_item_outcome(outcome?, pins_dir, referenced_robots, entries, notes)?;
-        }
+        scheduled_try_for_each_window(
+            &repos,
+            |_, repo| dataset_outcome(repo, retrieved_at),
+            |outcome| record_item_outcome(outcome, pins_dir, referenced_robots, entries, notes),
+        )?;
     }
     Ok(())
 }
@@ -373,26 +375,27 @@ fn collect_models(
             .into_iter()
             .filter(|id| seen.insert(id.clone()))
             .collect();
-        let outcomes = scheduled_try_map(&ids, |_, id| {
-            let api_url = format!("https://huggingface.co/api/models/{id}");
-            let api_body = match fetch_text(&api_url) {
-                Err(error) if is_oversized_error(&error) => {
-                    return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
-                        id.as_str(),
-                        &api_url,
-                        SkipReason::OversizedRemoteFile,
-                    )?));
-                }
-                result => result?,
-            };
-            let sha = response_sha(&api_url, &api_body)?;
-            let card_url = format!("https://huggingface.co/{id}/resolve/{sha}/README.md");
-            let card = fetch_text(&card_url).ok();
-            model_outcome(id, &sha, card, retrieved_at)
-        });
-        for outcome in outcomes {
-            record_item_outcome(outcome?, pins_dir, referenced_robots, entries, notes)?;
-        }
+        scheduled_try_for_each_window(
+            &ids,
+            |_, id| {
+                let api_url = format!("https://huggingface.co/api/models/{id}");
+                let api_body = match fetch_text(&api_url) {
+                    Err(error) if is_oversized_error(&error) => {
+                        return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
+                            id.as_str(),
+                            &api_url,
+                            SkipReason::OversizedRemoteFile,
+                        )?));
+                    }
+                    result => result?,
+                };
+                let sha = response_sha(&api_url, &api_body)?;
+                let card_url = format!("https://huggingface.co/{id}/resolve/{sha}/README.md");
+                let card = fetch_text(&card_url).ok();
+                model_outcome(id, &sha, card, retrieved_at)
+            },
+            |outcome| record_item_outcome(outcome, pins_dir, referenced_robots, entries, notes),
+        )?;
     }
     Ok(())
 }
