@@ -38,6 +38,7 @@ pub mod scheduled_definition;
 pub mod scheduled_fetch;
 pub mod scheduled_pages;
 pub mod schema;
+pub(crate) mod schema_version;
 pub mod search;
 pub mod sha256;
 pub mod skipped;

@@ -9,10 +9,10 @@ use serde_json::Value;
 
 use crate::ask_search::ask_search_parquet_dir;
 use crate::bundle::{validate_snapshot_id, TABLES};
-use crate::embedded::SCHEMA_JSON;
 use crate::http_bundle::{fetch_static_bytes, validate_static_bundle_url};
 use crate::parquet::{read_table, read_table_bytes_with_columns, TableRow};
 use crate::schema::{is_utc_second_datetime, UTC_SECOND_DATETIME_RULE};
+use crate::schema_version::embedded_schema_version;
 use crate::search_index::{
     parse_index, render_index_answer, INDEX_FILE, INDEX_FORMAT, INDEX_VERSION,
 };
@@ -121,7 +121,7 @@ fn check_compatibility(doc: &Value, label: &str, schema_notice: bool) -> Result<
                 .to_owned(),
         );
     }
-    let embedded = format!("schema-sha256:{}", hex_digest(SCHEMA_JSON.as_bytes()));
+    let embedded = embedded_schema_version();
     if schema_notice && !schema.eq_ignore_ascii_case(&embedded) {
         eprintln!(
             "notice: published snapshot schema differs from the embedded schema; continuing with data format major 1"

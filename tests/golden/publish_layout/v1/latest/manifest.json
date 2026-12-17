@@ -2,12 +2,12 @@
   "format": "priora-snapshot-pointer",
   "data_format_major": "1",
   "snapshot_id": "so101-search",
-  "schema_version": "schema-sha256:70e467b57a67ac3770960cd2cecb59bcebe2369fc207b40de3556980b796e42a",
+  "schema_version": "schema-sha256:48a8b786d5c0815fb4c6c720ae58b23031254fff5d007688ff6d772cbb5307d5",
   "min_priora_version": "0.1.5",
   "snapshot_path": "snapshots/so101-search",
   "files": {
     "manifest.json": {
-      "sha256": "5fbaacc9f3fb251e07c340bcdbd8c78930351e65e3c0b94793e09956a36282d7"
+      "sha256": "0bf67ee1c91f4133d2e63d018a168b4e7a6bbe8b8075308f6f0cf3fef72b26a6"
     },
     "nodes.parquet": {
       "sha256": "07afe83db1b703db7f4db3418a7457fc0edcc29bdbf86d5bbcef362a8c2119fb"
