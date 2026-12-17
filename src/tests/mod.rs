@@ -21,6 +21,7 @@ mod rebuild;
 mod scheduled_offline;
 mod scheduled_parallel;
 mod scheduled_publication;
+mod scheduled_redirects;
 mod scheduled_support;
 mod scheduled_timeouts;
 mod scheduled_windows;
