@@ -1,15 +1,51 @@
 {
   "profile": "large",
-  "request_cap": 26750,
+  "request_cap": 101057,
   "huggingface": {
-    "request_cap": 26000,
+    "request_cap": 100419,
     "datasets": [
       {
         "query": "lerobot",
-        "limit": 500
+        "limit": 5000
+      },
+      {
+        "query": "so101",
+        "limit": 5000
+      },
+      {
+        "query": "so100",
+        "limit": 2500
+      },
+      {
+        "query": "libero",
+        "limit": 800
       },
       {
         "query": "aloha",
+        "limit": 800
+      },
+      {
+        "query": "franka",
+        "limit": 700
+      },
+      {
+        "query": "koch",
+        "limit": 600
+      },
+      {
+        "query": "piper",
+        "limit": 600
+      },
+      {
+        "query": "lekiwi",
+        "limit": 500
+      },
+      {
+        "query": "bimanual",
+        "limit": 500
+      },
+      {
+        "query": "panda",
         "limit": 400
       },
       {
@@ -17,43 +53,19 @@
         "limit": 400
       },
       {
-        "query": "franka",
-        "limit": 350
-      },
-      {
-        "query": "panda",
-        "limit": 300
-      },
-      {
-        "query": "koch",
-        "limit": 300
-      },
-      {
-        "query": "lekiwi",
-        "limit": 300
-      },
-      {
-        "query": "so-arm",
-        "limit": 300
-      },
-      {
-        "query": "stretch",
-        "limit": 250
-      },
-      {
-        "query": "reachy",
-        "limit": 250
-      },
-      {
-        "query": "xarm",
-        "limit": 250
+        "query": "humanoid",
+        "limit": 400
       },
       {
         "query": "ur5e",
-        "limit": 250
+        "limit": 300
       },
       {
-        "query": "widowx",
+        "query": "droid",
+        "limit": 300
+      },
+      {
+        "query": "xarm",
         "limit": 250
       },
       {
@@ -61,40 +73,52 @@
         "limit": 250
       },
       {
-        "query": "go2",
+        "query": "so-arm",
         "limit": 250
       },
       {
-        "query": "humanoid",
+        "query": "h1",
         "limit": 250
+      },
+      {
+        "query": "moss",
+        "limit": 150
+      },
+      {
+        "query": "iiwa",
+        "limit": 100
+      },
+      {
+        "query": "widowx",
+        "limit": 100
+      },
+      {
+        "query": "stretch",
+        "limit": 80
+      },
+      {
+        "query": "reachy",
+        "limit": 80
+      },
+      {
+        "query": "go2",
+        "limit": 80
       },
       {
         "query": "g1",
         "limit": 200
       },
       {
-        "query": "h1",
-        "limit": 200
-      },
-      {
         "query": "hopejr",
-        "limit": 200
-      },
-      {
-        "query": "moss",
-        "limit": 200
-      },
-      {
-        "query": "iiwa",
-        "limit": 200
+        "limit": 50
       },
       {
         "query": "mobile manipulation",
-        "limit": 150
+        "limit": 50
       },
       {
         "query": "anymal",
-        "limit": 150
+        "limit": 50
       }
     ],
     "models": [
@@ -141,7 +165,7 @@
     ]
   },
   "github": {
-    "request_cap": 500,
+    "request_cap": 416,
     "repositories": [
       {
         "query": "aloha urdf in:name,description,readme",
@@ -186,7 +210,7 @@
     ]
   },
   "mujoco_menagerie": {
-    "request_cap": 250,
+    "request_cap": 222,
     "repository": "google-deepmind/mujoco_menagerie",
     "limit": 100
   }

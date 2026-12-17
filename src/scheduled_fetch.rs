@@ -15,7 +15,16 @@ use crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET;
 // their original unauthenticated curl path and their original test hook.
 
 const MAX_ATTEMPTS: usize = 3;
+const OVERSIZED_MARKER: &str = "scheduled response over the 5000000-byte file-size cap";
 static NEXT_CURL_TEMP: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) fn oversized_error(url: &str) -> String {
+    format!("error: cannot fetch '{url}': {OVERSIZED_MARKER}")
+}
+
+pub(crate) fn is_oversized_error(error: &str) -> bool {
+    error.contains(OVERSIZED_MARKER)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScheduledSource {
@@ -358,6 +367,9 @@ fn curl_fetch(url: &str, token: &str) -> Result<ScheduledResponse, String> {
         .wait_with_output()
         .map_err(|error| format!("error: cannot wait for curl for '{url}': {error}"))?;
     if !output.status.success() {
+        if output.status.code() == Some(63) {
+            return Err(oversized_error(url));
+        }
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
             "error: cannot fetch '{url}': curl exited {}; {}",
