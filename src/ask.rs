@@ -392,7 +392,7 @@ pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Conne
                 (_, None) => {}
             }
         }
-        let props = Value::Map(props.into());
+        let props = Value::map(props);
         match kind {
             Some(kind) => node_rows.entry(kind).or_default().push(props),
             None => unlabeled_nodes.push(props),

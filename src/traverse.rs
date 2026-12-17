@@ -154,7 +154,7 @@ pub(crate) fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, St
                 Some(kind) => format!("CREATE (n:{} $props)", cypher_ident(kind)),
                 None => "CREATE (n $props)".to_owned(),
             };
-            let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
+            let params = BTreeMap::from([("props".to_owned(), Value::map(props))]);
             conn.query_with_params(&query, params)
                 .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
         }
