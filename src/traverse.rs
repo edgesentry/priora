@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 use relate::{Database, Value};
@@ -120,6 +120,29 @@ pub(crate) fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, St
 
     // Load nodes: one CREATE per node, `kind` as the label, all values as the
     // one `$props` parameter so snapshot data never enters the Cypher text.
+    let mut id_kinds = BTreeMap::new();
+    let mut kinds = BTreeSet::new();
+    if let Some(nodes) = doc.get("nodes").and_then(Json::as_arr) {
+        for node in nodes {
+            if let (Some(id), Some(kind)) = (
+                node.get("id").and_then(Json::as_str),
+                node.get("kind").and_then(Json::as_str),
+            ) {
+                id_kinds.insert(id.to_owned(), kind.to_owned());
+                kinds.insert(kind.to_owned());
+            }
+        }
+    }
+    for kind in &kinds {
+        let query = format!(
+            "CREATE INDEX priora_{}_snapshot_id IF NOT EXISTS FOR (n:{}) ON (n.snapshot_id)",
+            kind.replace(|character: char| !character.is_ascii_alphanumeric(), "_"),
+            cypher_ident(kind)
+        );
+        conn.query(&query).map_err(|error| {
+            format!("error: cannot create the graph id index for '{kind}': {error}")
+        })?;
+    }
     if let Some(nodes) = doc.get("nodes").and_then(Json::as_arr) {
         for (index, node) in nodes.iter().enumerate() {
             let name = match node.get("id").and_then(Json::as_str) {
@@ -152,9 +175,18 @@ pub(crate) fn traverse_snapshot(path: &str, robot_id: &str) -> Result<String, St
                     "error: {name} retrieved_at {UTC_SECOND_DATETIME_RULE}"
                 ));
             }
+            let endpoint = |id: &str, variable: &str, parameter: &str| match id_kinds.get(id) {
+                Some(kind) => format!(
+                    "({variable}:{} {{snapshot_id: ${parameter}}})",
+                    cypher_ident(kind)
+                ),
+                None => format!("({variable} {{snapshot_id: ${parameter}}})"),
+            };
             let query = format!(
-                "MATCH (a {{snapshot_id: $from}}), (b {{snapshot_id: $to}}) \
+                "MATCH {}, {} \
                  CREATE (a)-[:{} {{asserting_source: $src, retrieved_at: $retrieved_at}}]->(b)",
+                endpoint(from, "a", "from"),
+                endpoint(to, "b", "to"),
                 cypher_ident(relation)
             );
             let params = BTreeMap::from([

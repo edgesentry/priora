@@ -1,0 +1,15 @@
+{
+  "start": { "class": "SimulationAsset", "alias": "a" },
+  "traverse": [
+    { "relationship": "describes", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "r", "property": "id", "op": "in", "value": ["Koch-v1.1", "LeKiwi", "UR5e", "Unitree-H1"] }
+  ],
+  "return": [
+    { "alias": "a", "property": "id", "as_name": "asset" },
+    { "alias": "r", "property": "id", "as_name": "robot" },
+    { "alias": "a", "property": "format", "as_name": "format" }
+  ],
+  "order_by": { "alias": "asset", "descending": false }
+}

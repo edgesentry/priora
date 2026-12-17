@@ -1,0 +1,11 @@
+{
+  "start": { "class": "SimulationAsset", "alias": "a" },
+  "traverse": [
+    { "relationship": "describes", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "return": [
+    { "alias": "a", "property": "format", "as_name": "format" },
+    { "alias": "a", "property": "id", "aggregate": "count", "as_name": "assets" }
+  ],
+  "order_by": { "alias": "format", "descending": false }
+}

@@ -1,0 +1,16 @@
+{
+  "start": { "class": "Dataset", "alias": "d" },
+  "traverse": [
+    { "relationship": "has_task", "direction": "out", "to": { "class": "Task", "alias": "t" } }
+  ],
+  "filter": [
+    { "alias": "d", "property": "total_episodes", "op": "gt", "value": 180 }
+  ],
+  "return": [
+    { "alias": "t", "property": "id", "as_name": "task" },
+    { "alias": "t", "property": "label", "as_name": "label" },
+    { "alias": "d", "property": "id", "as_name": "dataset" },
+    { "alias": "d", "property": "total_episodes", "as_name": "episodes" }
+  ],
+  "order_by": { "alias": "task", "descending": false }
+}

@@ -2,6 +2,20 @@
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "so101-search-hardware-preflight",
+  "node_counts": {
+    "Dataset": 7,
+    "Model": 2,
+    "RealHardwareValidation": 2,
+    "Robot": 1,
+    "SimulationAsset": 4
+  },
+  "edge_counts": {
+    "derived_from": 1,
+    "describes": 2,
+    "performed_on": 1,
+    "uses": 3,
+    "validated_in": 2
+  },
   "tables": {
     "nodes.parquet": {
       "rows": 16

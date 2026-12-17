@@ -191,6 +191,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("conditions.rs", include_str!("conditions.rs")),
     ("conflict.rs", include_str!("conflict.rs")),
     ("diff_summary.rs", include_str!("diff_summary.rs")),
+    ("demo_check.rs", include_str!("demo_check.rs")),
     ("embedded.rs", include_str!("embedded.rs")),
     ("evaluations/mod.rs", include_str!("evaluations/mod.rs")),
     ("evaluations/ask.rs", include_str!("evaluations/ask.rs")),
@@ -228,9 +229,16 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("render.rs", include_str!("render.rs")),
     ("schema.rs", include_str!("schema.rs")),
     ("scheduled.rs", include_str!("scheduled.rs")),
+    (
+        "scheduled_definition.rs",
+        include_str!("scheduled_definition.rs"),
+    ),
+    ("scheduled_pages.rs", include_str!("scheduled_pages.rs")),
     ("search.rs", include_str!("search.rs")),
     ("sha256.rs", include_str!("sha256.rs")),
     ("skipped.rs", include_str!("skipped.rs")),
+    ("snapshot_stats.rs", include_str!("snapshot_stats.rs")),
+    ("table_counts.rs", include_str!("table_counts.rs")),
     ("traverse.rs", include_str!("traverse.rs")),
 ];
 

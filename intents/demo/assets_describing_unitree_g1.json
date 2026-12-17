@@ -1,0 +1,15 @@
+{
+  "start": { "class": "SimulationAsset", "alias": "a" },
+  "traverse": [
+    { "relationship": "describes", "direction": "out", "alias": "link", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "r", "property": "id", "op": "eq", "value": "Unitree-G1" }
+  ],
+  "return": [
+    { "alias": "a", "property": "id", "as_name": "asset" },
+    { "alias": "a", "property": "format", "as_name": "format" },
+    { "alias": "link", "property": "asserting_source", "as_name": "source" }
+  ],
+  "order_by": { "alias": "asset", "descending": false }
+}

@@ -1,0 +1,12 @@
+{
+  "start": { "class": "Task", "alias": "t" },
+  "traverse": [
+    { "relationship": "has_task", "direction": "in", "to": { "class": "Dataset", "alias": "d" } },
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "return": [
+    { "alias": "r", "property": "id", "as_name": "robot" },
+    { "alias": "t", "property": "id", "aggregate": "count", "as_name": "tasks" }
+  ],
+  "order_by": { "alias": "robot", "descending": false }
+}

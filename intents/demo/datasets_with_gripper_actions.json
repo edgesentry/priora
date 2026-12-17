@@ -1,0 +1,16 @@
+{
+  "start": { "class": "Dataset", "alias": "d" },
+  "traverse": [
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "d", "property": "action_names", "op": "contains", "value": "gripper" },
+    { "alias": "r", "property": "id", "op": "in", "value": ["SO-100", "SO-101", "ALOHA", "Koch-v1.1"] }
+  ],
+  "return": [
+    { "alias": "d", "property": "id", "as_name": "dataset" },
+    { "alias": "r", "property": "id", "as_name": "robot" },
+    { "alias": "d", "property": "action_names", "as_name": "actions" }
+  ],
+  "order_by": { "alias": "dataset", "descending": false }
+}

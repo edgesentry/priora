@@ -2,6 +2,17 @@
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "latchbench-so101",
+  "node_counts": {
+    "Model": 1,
+    "Robot": 1,
+    "SimulationAsset": 1,
+    "SimulationEvaluation": 1
+  },
+  "edge_counts": {
+    "describes": 1,
+    "evaluated_in": 1,
+    "run_on": 1
+  },
   "tables": {
     "nodes.parquet": {
       "rows": 4

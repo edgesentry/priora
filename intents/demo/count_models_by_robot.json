@@ -1,0 +1,12 @@
+{
+  "start": { "class": "Model", "alias": "m" },
+  "traverse": [
+    { "relationship": "derived_from", "direction": "out", "to": { "class": "Dataset", "alias": "d" } },
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "return": [
+    { "alias": "r", "property": "id", "as_name": "robot" },
+    { "alias": "m", "property": "id", "aggregate": "count", "as_name": "models" }
+  ],
+  "order_by": { "alias": "robot", "descending": false }
+}

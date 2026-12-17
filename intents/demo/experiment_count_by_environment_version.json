@@ -1,0 +1,13 @@
+{
+  "start": { "class": "Model", "alias": "m" },
+  "traverse": [
+    { "relationship": "evaluated_in", "direction": "out", "to": { "class": "SimulationEvaluation", "alias": "e" } },
+    { "relationship": "run_on", "direction": "out", "to": { "class": "SimulationAsset", "alias": "a" } },
+    { "relationship": "describes", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "return": [
+    { "alias": "e", "property": "environment_version", "as_name": "environment" },
+    { "alias": "e", "property": "id", "aggregate": "count", "as_name": "experiments" }
+  ],
+  "order_by": { "alias": "environment", "descending": false }
+}

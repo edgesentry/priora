@@ -1,5 +1,5 @@
 use relate::{Connection, Database, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
@@ -333,6 +333,37 @@ pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Conne
         .connect()
         .map_err(|error| format!("error: cannot connect to the in-memory graph: {error}"))?;
 
+    let mut id_kinds = BTreeMap::new();
+    let mut kinds = BTreeSet::new();
+    for row in nodes {
+        if let Some(id) = row
+            .iter()
+            .find(|(key, _)| key == "id")
+            .and_then(|(_, value)| value.as_deref())
+        {
+            if let Some(kind) = row
+                .iter()
+                .find(|(key, _)| key == "kind")
+                .and_then(|(_, value)| value.as_deref())
+            {
+                id_kinds.insert(id.to_owned(), kind.to_owned());
+                kinds.insert(kind.to_owned());
+            }
+        }
+    }
+    for kind in &kinds {
+        let query = format!(
+            "CREATE INDEX priora_{}_id IF NOT EXISTS FOR (n:{}) ON (n.id)",
+            kind.replace(|character: char| !character.is_ascii_alphanumeric(), "_"),
+            cypher_ident(kind)
+        );
+        conn.query(&query).map_err(|error| {
+            format!("error: cannot create the graph id index for '{kind}': {error}")
+        })?;
+    }
+
+    let mut node_rows: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut unlabeled_nodes = Vec::new();
     for (index, row) in nodes.iter().enumerate() {
         let name = match row.iter().find(|(key, _)| key == "id") {
             Some((_, Some(id))) => format!("node '{id}'"),
@@ -361,15 +392,31 @@ pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Conne
                 (_, None) => {}
             }
         }
-        let query = match &kind {
-            Some(kind) => format!("CREATE (n:{} $props)", cypher_ident(kind)),
-            None => "CREATE (n $props)".to_owned(),
-        };
-        let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
-        conn.query_with_params(&query, params)
-            .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
+        let props = Value::Map(props.into());
+        match kind {
+            Some(kind) => node_rows.entry(kind).or_default().push(props),
+            None => unlabeled_nodes.push(props),
+        }
+    }
+    for (kind, rows) in node_rows {
+        let query = format!(
+            "UNWIND $rows AS props CREATE (n:{}) SET n = props",
+            cypher_ident(&kind)
+        );
+        let params = BTreeMap::from([("rows".to_owned(), Value::List(rows.into()))]);
+        conn.query_with_params(&query, params).map_err(|error| {
+            format!("error: cannot load '{kind}' nodes into the graph: {error}")
+        })?;
+    }
+    if !unlabeled_nodes.is_empty() {
+        let params = BTreeMap::from([("rows".to_owned(), Value::List(unlabeled_nodes.into()))]);
+        conn.query_with_params("UNWIND $rows AS props CREATE (n) SET n = props", params)
+            .map_err(|error| {
+                format!("error: cannot load unlabeled nodes into the graph: {error}")
+            })?;
     }
 
+    let mut edge_rows: BTreeMap<(String, String, String), Vec<Value>> = BTreeMap::new();
     for (index, row) in edges.iter().enumerate() {
         let name = format!("edge {}", index + 1);
         let from = row_text(row, "from", &name)?;
@@ -377,22 +424,43 @@ pub(crate) fn load_graph(nodes: &[TableRow], edges: &[TableRow]) -> Result<Conne
         let relation = row_text(row, "relation", &name)?;
         let source = row_text(row, "asserting_source", &name)?;
         let retrieved_at = edge_retrieved_at(row, &name)?;
-        let query = format!(
-            "MATCH (a {{id: $from}}), (b {{id: $to}}) \
-             CREATE (a)-[:{} {{asserting_source: $src, retrieved_at: $retrieved_at}}]->(b)",
-            cypher_ident(relation)
+        let key = (
+            relation.to_owned(),
+            id_kinds.get(from).cloned().unwrap_or_default(),
+            id_kinds.get(to).cloned().unwrap_or_default(),
         );
-        let params = BTreeMap::from([
-            ("from".to_owned(), Value::String(from.into())),
-            ("to".to_owned(), Value::String(to.into())),
-            ("src".to_owned(), Value::String(source.into())),
-            (
-                "retrieved_at".to_owned(),
+        edge_rows.entry(key).or_default().push(Value::List(
+            vec![
+                Value::String(from.into()),
+                Value::String(to.into()),
+                Value::String(source.into()),
                 Value::String(retrieved_at.into()),
-            ),
-        ]);
-        conn.query_with_params(&query, params)
-            .map_err(|error| format!("error: cannot load {name} into the graph: {error}"))?;
+            ]
+            .into(),
+        ));
+    }
+    for ((relation, from_kind, to_kind), rows) in edge_rows {
+        let endpoint = |kind: &str, variable: &str, position: usize| {
+            if kind.is_empty() {
+                format!("({variable} {{id: row[{position}]}})")
+            } else {
+                format!(
+                    "({variable}:{} {{id: row[{position}]}})",
+                    cypher_ident(kind)
+                )
+            }
+        };
+        let query = format!(
+            "UNWIND $rows AS row MATCH {}, {} \
+             CREATE (a)-[:{} {{asserting_source: row[2], retrieved_at: row[3]}}]->(b)",
+            endpoint(&from_kind, "a", 0),
+            endpoint(&to_kind, "b", 1),
+            cypher_ident(&relation)
+        );
+        let params = BTreeMap::from([("rows".to_owned(), Value::List(rows.into()))]);
+        conn.query_with_params(&query, params).map_err(|error| {
+            format!("error: cannot load '{relation}' edges into the graph: {error}")
+        })?;
     }
     Ok(conn)
 }

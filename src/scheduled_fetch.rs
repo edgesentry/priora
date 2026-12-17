@@ -54,6 +54,7 @@ pub(crate) struct SourceBudgets {
 }
 
 impl SourceBudgets {
+    #[cfg(test)]
     pub(crate) const fn scheduled_default() -> Self {
         Self {
             huggingface: crate::scheduled::SCHEDULED_HF_REQUEST_CAP,
@@ -113,13 +114,17 @@ fn unix_seconds() -> u64 {
 }
 
 impl ScheduledContext {
-    pub(crate) fn production(token: String) -> Self {
+    pub(crate) fn production(
+        token: String,
+        request_budget: usize,
+        source_budgets: SourceBudgets,
+    ) -> Self {
         let now = unix_seconds();
         Self {
             token,
-            request_budget: crate::scheduled::SCHEDULED_HTTP_REQUESTS,
+            request_budget,
             requests: 0,
-            source_budgets: SourceBudgets::scheduled_default(),
+            source_budgets,
             hf_requests: 0,
             github_requests: 0,
             menagerie_requests: 0,
@@ -649,15 +654,36 @@ pub(crate) fn scheduled_retrieved_at() -> Result<String, String> {
     })
 }
 
-// Called immediately after a listing's fetch_text returns. No link target is
-// followed: the scheduled definition's first page is the entire crawl.
-pub(crate) fn scheduled_listing_has_next() -> bool {
+fn parse_link_next(value: &str) -> Option<&str> {
+    for part in value.split(',') {
+        let part = part.trim();
+        if !part.contains("rel=\"next\"") {
+            continue;
+        }
+        let start = part.find('<')?;
+        let end = part[start + 1..].find('>')?;
+        return Some(&part[start + 1..start + 1 + end]);
+    }
+    None
+}
+
+// The `rel="next"` cursor of the most recent listing response, confined to
+// the same https host so pagination can never carry the token or the crawl
+// to another host. Anything else is no cursor at all.
+pub(crate) fn scheduled_next_link(original_url: &str) -> Option<String> {
     SCHEDULED_CONTEXT.with(|slot| {
-        slot.borrow().as_ref().is_some_and(|context| {
-            context
-                .last_headers
-                .iter()
-                .any(|(name, value)| name == "link" && value.contains("rel=\"next\""))
-        })
+        let context = slot.borrow();
+        let context = context.as_ref()?;
+        let link = context
+            .last_headers
+            .iter()
+            .find(|(name, value)| name == "link" && value.contains("rel=\"next\""))
+            .map(|(_, value)| value.clone())?;
+        let target = parse_link_next(&link)?;
+        if url_host(original_url).is_some() && url_host(target) == url_host(original_url) {
+            Some(target.to_owned())
+        } else {
+            None
+        }
     })
 }

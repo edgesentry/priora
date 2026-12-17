@@ -2,8 +2,11 @@ use crate::bundle::{bundle, validate_bundle_rows};
 use crate::embedded::guard_output_not_committed_fixtures;
 use crate::live::TempDirGuard;
 use crate::parquet::{read_table, TableRow};
-use crate::scheduled::scheduled_search_write_parquet;
-use crate::scheduled_fetch::{install_scheduled_context, ScheduledContext};
+use crate::scheduled::{
+    load_committed_scheduled, load_scheduled_definition,
+    scheduled_search_write_parquet_with_definition, ScheduledDefinition,
+};
+use crate::scheduled_fetch::{install_scheduled_context, ScheduledContext, SourceBudgets};
 use crate::search::live_search_write_parquet;
 use std::fs;
 
@@ -67,8 +70,25 @@ pub(crate) fn collect_search_live(bundle_dir: &str, snapshot_id: &str) -> Result
     collect_search_from_parquet(&tables, bundle_dir, snapshot_id)
 }
 
-fn collect_search_scheduled(
+// The scheduled definition: the embedded committed medium crawl by default,
+// or any validated definition file named with '--definition'.
+pub(crate) fn resolve_scheduled_definition(
+    definition_path: Option<&str>,
+) -> Result<ScheduledDefinition, String> {
+    match definition_path {
+        None => load_committed_scheduled(),
+        Some(path) => {
+            let text = fs::read_to_string(path).map_err(|error| {
+                format!("error: cannot read scheduled search definition '{path}': {error}")
+            })?;
+            load_scheduled_definition(&text, path)
+        }
+    }
+}
+
+pub(crate) fn collect_search_scheduled(
     token: String,
+    definition: &ScheduledDefinition,
     bundle_dir: &str,
     snapshot_id: &str,
 ) -> Result<String, String> {
@@ -82,30 +102,60 @@ fn collect_search_scheduled(
     let _guard = TempDirGuard(temp.clone());
     let tables = format!("{temp}/tables");
     {
-        let _context = install_scheduled_context(ScheduledContext::production(token));
-        scheduled_search_write_parquet(&tables)?;
+        let budgets = SourceBudgets {
+            huggingface: definition.hf_request_cap,
+            github: definition.github_request_cap,
+            mujoco_menagerie: definition.mujoco_menagerie.request_cap,
+        };
+        let _context = install_scheduled_context(ScheduledContext::production(
+            token,
+            definition.request_cap,
+            budgets,
+        ));
+        scheduled_search_write_parquet_with_definition(&tables, definition)?;
     }
     collect_search_from_parquet(&tables, bundle_dir, snapshot_id)
 }
 
-pub(crate) fn collect_search(args: &[String]) -> Result<String, String> {
-    if args.len() != 4 {
-        return Err(format!(
-            "error: 'collect-search' needs exactly three arguments: a Parquet directory, 'live', or 'scheduled', a bundle directory, and a snapshot id\n\n{}",
+fn parse_definition_option(args: &[String]) -> Result<Option<&str>, String> {
+    match args.len() {
+        4 => Ok(None),
+        6 if args[4] == "--definition" => Ok(Some(args[5].as_str())),
+        6 => Err(format!(
+            "error: unexpected collect-search option '{}'; the only option is '--definition <PATH>'\n",
+            args[4]
+        )),
+        _ => Err(format!(
+            "error: 'collect-search' needs exactly three arguments: a Parquet directory, 'live', or 'scheduled', a bundle directory, and a snapshot id, plus an optional '--definition <PATH>'\n\n{}",
             crate::cli::USAGE
-        ));
+        )),
     }
+}
+
+pub(crate) fn collect_search(args: &[String]) -> Result<String, String> {
+    let definition_path = parse_definition_option(args)?;
     if args[1] == "live" {
+        if definition_path.is_some() {
+            return Err(
+                "error: '--definition' applies only to 'collect-search scheduled'\n".to_owned(),
+            );
+        }
         return collect_search_live(&args[2], &args[3]);
     }
     if args[1] == "scheduled" {
+        let definition = resolve_scheduled_definition(definition_path)?;
         let token = std::env::var(crate::scheduled::SCHEDULED_TOKEN_ENV)
             .ok()
             .filter(|token| !token.is_empty())
             .ok_or_else(|| {
                 "error: collect-search scheduled requires PRIORA_GITHUB_TOKEN; it does not fall back to unauthenticated GitHub REST\n".to_owned()
             })?;
-        return collect_search_scheduled(token, &args[2], &args[3]);
+        return collect_search_scheduled(token, &definition, &args[2], &args[3]);
+    }
+    if definition_path.is_some() {
+        return Err(
+            "error: '--definition' applies only to 'collect-search scheduled'\n".to_owned(),
+        );
     }
     collect_search_from_parquet(&args[1], &args[2], &args[3])
 }

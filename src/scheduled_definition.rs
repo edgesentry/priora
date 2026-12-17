@@ -1,0 +1,323 @@
+use crate::json::{Json, Parser};
+use crate::scheduled::{
+    SCHEDULED_GITHUB_REPOSITORIES_CEILING, SCHEDULED_GITHUB_REQUEST_CAP, SCHEDULED_GITHUB_SEARCHES,
+    SCHEDULED_HF_DATASETS_CEILING, SCHEDULED_HF_DATASET_SEARCHES, SCHEDULED_HF_MODELS_CEILING,
+    SCHEDULED_HF_MODEL_SEARCHES, SCHEDULED_HF_REQUEST_CAP, SCHEDULED_MENAGERIE_ASSETS_CEILING,
+    SCHEDULED_MENAGERIE_REQUEST_CAP, SCHEDULED_REQUEST_CAP,
+};
+use crate::search::safe_repository_id;
+
+// ---- scheduled search definition parsing ----
+//
+// A definition is a bounded crawl plan: per-source query lists with item
+// limits plus per-source and total request caps. Two ceiling profiles exist:
+// the medium profile of the committed so101 definition (its ceilings are the
+// request-arithmetic constants) and the large profile of the one-time large
+// snapshot crawl. Every value is validated and every ceiling refuses
+// overflow; nothing is clamped to make an over-budget definition look valid.
+
+// Large-profile ceilings: the large crawl reaches thousands of datasets
+// across many robot families within one counted request budget. Request caps
+// reflect worst-case per-item fetches (API record, README, info.json,
+// tasks.parquet per dataset; API record and README per model; HEAD, README
+// and LICENSE per repository; README and LICENSE per menagerie asset) plus
+// listing pages and redirect headroom.
+pub(crate) const LARGE_HF_DATASET_SEARCHES: usize = 24;
+pub(crate) const LARGE_HF_MODEL_SEARCHES: usize = 12;
+pub(crate) const LARGE_GITHUB_SEARCHES: usize = 12;
+pub(crate) const LARGE_HF_DATASETS_CEILING: usize = 8_000;
+pub(crate) const LARGE_HF_MODELS_CEILING: usize = 1_500;
+pub(crate) const LARGE_GITHUB_REPOSITORIES_CEILING: usize = 120;
+pub(crate) const LARGE_MENAGERIE_ASSETS_CEILING: usize = 100;
+pub(crate) const LARGE_HF_REQUEST_CAP: usize = 30_000;
+pub(crate) const LARGE_GITHUB_REQUEST_CAP: usize = 800;
+pub(crate) const LARGE_MENAGERIE_REQUEST_CAP: usize = 400;
+pub(crate) const LARGE_REQUEST_CAP: usize =
+    LARGE_HF_REQUEST_CAP + LARGE_GITHUB_REQUEST_CAP + LARGE_MENAGERIE_REQUEST_CAP;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ScheduledQuery {
+    pub(crate) query: String,
+    pub(crate) limit: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ScheduledMenagerie {
+    pub(crate) request_cap: usize,
+    pub(crate) repository: String,
+    pub(crate) limit: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ScheduledDefinition {
+    pub(crate) request_cap: usize,
+    pub(crate) hf_request_cap: usize,
+    pub(crate) github_request_cap: usize,
+    pub(crate) hf_datasets: Vec<ScheduledQuery>,
+    pub(crate) hf_models: Vec<ScheduledQuery>,
+    pub(crate) github_repositories: Vec<ScheduledQuery>,
+    pub(crate) mujoco_menagerie: ScheduledMenagerie,
+}
+
+#[derive(Clone, Copy)]
+struct CeilingProfile {
+    hf_dataset_searches: usize,
+    hf_model_searches: usize,
+    github_searches: usize,
+    hf_datasets: usize,
+    hf_models: usize,
+    github_repositories: usize,
+    menagerie_assets: usize,
+    hf_request_cap: usize,
+    github_request_cap: usize,
+    menagerie_request_cap: usize,
+    total_request_cap: usize,
+}
+
+fn medium_profile() -> CeilingProfile {
+    CeilingProfile {
+        hf_dataset_searches: SCHEDULED_HF_DATASET_SEARCHES,
+        hf_model_searches: SCHEDULED_HF_MODEL_SEARCHES,
+        github_searches: SCHEDULED_GITHUB_SEARCHES,
+        hf_datasets: SCHEDULED_HF_DATASETS_CEILING,
+        hf_models: SCHEDULED_HF_MODELS_CEILING,
+        github_repositories: SCHEDULED_GITHUB_REPOSITORIES_CEILING,
+        menagerie_assets: SCHEDULED_MENAGERIE_ASSETS_CEILING,
+        hf_request_cap: SCHEDULED_HF_REQUEST_CAP,
+        github_request_cap: SCHEDULED_GITHUB_REQUEST_CAP,
+        menagerie_request_cap: SCHEDULED_MENAGERIE_REQUEST_CAP,
+        total_request_cap: SCHEDULED_REQUEST_CAP,
+    }
+}
+
+fn large_profile() -> CeilingProfile {
+    CeilingProfile {
+        hf_dataset_searches: LARGE_HF_DATASET_SEARCHES,
+        hf_model_searches: LARGE_HF_MODEL_SEARCHES,
+        github_searches: LARGE_GITHUB_SEARCHES,
+        hf_datasets: LARGE_HF_DATASETS_CEILING,
+        hf_models: LARGE_HF_MODELS_CEILING,
+        github_repositories: LARGE_GITHUB_REPOSITORIES_CEILING,
+        menagerie_assets: LARGE_MENAGERIE_ASSETS_CEILING,
+        hf_request_cap: LARGE_HF_REQUEST_CAP,
+        github_request_cap: LARGE_GITHUB_REQUEST_CAP,
+        menagerie_request_cap: LARGE_MENAGERIE_REQUEST_CAP,
+        total_request_cap: LARGE_REQUEST_CAP,
+    }
+}
+
+fn read_profile(doc: &Json, path: &str) -> Result<CeilingProfile, String> {
+    let Some(raw) = doc.get("profile") else {
+        return Ok(medium_profile());
+    };
+    let Some(profile) = raw.as_str() else {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a 'profile' that is not a string"
+        ));
+    };
+    match profile {
+        "medium" => Ok(medium_profile()),
+        "large" => Ok(large_profile()),
+        other => Err(format!(
+            "error: scheduled search definition '{path}' names an unknown 'profile' '{other}'; use 'medium' or 'large'"
+        )),
+    }
+}
+
+fn read_query(entry: &Json, path: &str) -> Result<String, String> {
+    let query = entry.get("query").and_then(Json::as_str).ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no 'query' string")
+    })?;
+    if query.is_empty() {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names an empty 'query'"
+        ));
+    }
+    Ok(query.to_owned())
+}
+
+fn read_limit(entry: &Json, path: &str) -> Result<usize, String> {
+    let raw = entry.get("limit").ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no 'limit' cap")
+    })?;
+    let Json::Num(number) = raw else {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a 'limit' cap that is not a number"
+        ));
+    };
+    let value = number.parse::<usize>().map_err(|_| {
+        format!(
+            "error: scheduled search definition '{path}' names a 'limit' cap of {number}, which is not a whole number"
+        )
+    })?;
+    if value == 0 {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a 'limit' cap of 0; a positive cap is required"
+        ));
+    }
+    Ok(value)
+}
+
+fn read_queries(
+    parent: &Json,
+    key: &str,
+    query_ceiling: usize,
+    sum_ceiling: usize,
+    path: &str,
+) -> Result<Vec<ScheduledQuery>, String> {
+    let entries = parent.get(key).and_then(Json::as_arr).ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no '{key}' query array")
+    })?;
+    if entries.len() > query_ceiling {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names {} '{key}' queries, over the query-count ceiling of {query_ceiling}",
+            entries.len()
+        ));
+    }
+    let mut queries = Vec::new();
+    let mut sum = 0usize;
+    for entry in entries {
+        let limit = read_limit(entry, path)?;
+        sum = sum.checked_add(limit).ok_or_else(|| {
+            format!(
+                "error: scheduled search definition '{path}' names '{key}' limits over the hard ceiling of {sum_ceiling}"
+            )
+        })?;
+        queries.push(ScheduledQuery {
+            query: read_query(entry, path)?,
+            limit,
+        });
+    }
+    if sum > sum_ceiling {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names '{key}' limits summing to {sum}, over the hard ceiling of {sum_ceiling}"
+        ));
+    }
+    Ok(queries)
+}
+
+fn read_capped_request_cap(
+    node: &Json,
+    label: &str,
+    ceiling: usize,
+    path: &str,
+) -> Result<usize, String> {
+    let raw = node.get("request_cap").ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no '{label}' request_cap")
+    })?;
+    let Json::Num(number) = raw else {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a '{label}' request_cap that is not a number"
+        ));
+    };
+    let value = number.parse::<usize>().map_err(|_| {
+        format!(
+            "error: scheduled search definition '{path}' names a '{label}' request_cap of {number}, which is not a whole number"
+        )
+    })?;
+    if value == 0 {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a '{label}' request_cap of 0; a positive cap is required"
+        ));
+    }
+    if value > ceiling {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a '{label}' request_cap of {value}, over the hard ceiling of {ceiling}"
+        ));
+    }
+    Ok(value)
+}
+
+fn read_menagerie(
+    doc: &Json,
+    ceilings: &CeilingProfile,
+    path: &str,
+) -> Result<ScheduledMenagerie, String> {
+    let menagerie = doc.get("mujoco_menagerie").ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no 'mujoco_menagerie' search")
+    })?;
+    let request_cap = read_capped_request_cap(
+        menagerie,
+        "mujoco_menagerie",
+        ceilings.menagerie_request_cap,
+        path,
+    )?;
+    let repository = menagerie
+        .get("repository")
+        .and_then(Json::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "error: scheduled search definition '{path}' names no 'mujoco_menagerie.repository' string"
+            )
+        })?;
+    safe_repository_id(repository, path)?;
+    let limit = read_limit(menagerie, path)?;
+    if limit > ceilings.menagerie_assets {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a 'mujoco_menagerie' limit of {limit}, over the hard ceiling of {}",
+            ceilings.menagerie_assets
+        ));
+    }
+    Ok(ScheduledMenagerie {
+        request_cap,
+        repository: repository.to_owned(),
+        limit,
+    })
+}
+
+pub(crate) fn load_scheduled_definition(
+    text: &str,
+    path: &str,
+) -> Result<ScheduledDefinition, String> {
+    let doc = Parser::new(text)
+        .parse()
+        .map_err(|error| format!("error: invalid scheduled search definition '{path}': {error}"))?;
+    let ceilings = read_profile(&doc, path)?;
+    let request_cap = read_capped_request_cap(&doc, "total", ceilings.total_request_cap, path)?;
+    let hf = doc.get("huggingface").ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no 'huggingface' search")
+    })?;
+    let github = doc.get("github").ok_or_else(|| {
+        format!("error: scheduled search definition '{path}' names no 'github' search")
+    })?;
+    let hf_request_cap = read_capped_request_cap(hf, "huggingface", ceilings.hf_request_cap, path)?;
+    let github_request_cap =
+        read_capped_request_cap(github, "github", ceilings.github_request_cap, path)?;
+    let mujoco_menagerie = read_menagerie(&doc, &ceilings, path)?;
+    let sum_caps = hf_request_cap
+        .saturating_add(github_request_cap)
+        .saturating_add(mujoco_menagerie.request_cap);
+    if sum_caps > request_cap {
+        return Err(format!(
+            "error: scheduled search definition '{path}' per-source request_caps sum to {sum_caps}, over total request_cap {request_cap}"
+        ));
+    }
+    Ok(ScheduledDefinition {
+        request_cap,
+        hf_request_cap,
+        github_request_cap,
+        hf_datasets: read_queries(
+            hf,
+            "datasets",
+            ceilings.hf_dataset_searches,
+            ceilings.hf_datasets,
+            path,
+        )?,
+        hf_models: read_queries(
+            hf,
+            "models",
+            ceilings.hf_model_searches,
+            ceilings.hf_models,
+            path,
+        )?,
+        github_repositories: read_queries(
+            github,
+            "repositories",
+            ceilings.github_searches,
+            ceilings.github_repositories,
+            path,
+        )?,
+        mujoco_menagerie,
+    })
+}

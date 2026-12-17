@@ -1,0 +1,11 @@
+{
+  "start": { "class": "Dataset", "alias": "d" },
+  "traverse": [
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "return": [
+    { "alias": "r", "property": "id", "as_name": "robot" },
+    { "alias": "d", "property": "id", "aggregate": "count", "as_name": "datasets" }
+  ],
+  "order_by": { "alias": "robot", "descending": false }
+}

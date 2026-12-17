@@ -1,0 +1,15 @@
+{
+  "start": { "class": "Dataset", "alias": "d" },
+  "traverse": [
+    { "relationship": "uses", "direction": "out", "alias": "link", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "r", "property": "id", "op": "eq", "value": "ALOHA" }
+  ],
+  "return": [
+    { "alias": "d", "property": "id", "as_name": "dataset" },
+    { "alias": "d", "property": "robot_type", "as_name": "robot_type" },
+    { "alias": "link", "property": "asserting_source", "as_name": "source" }
+  ],
+  "order_by": { "alias": "dataset", "descending": false }
+}
