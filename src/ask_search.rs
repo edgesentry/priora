@@ -450,7 +450,7 @@ pub(crate) fn load_conflicts(
                     Value::String(source_url.as_str().into()),
                 );
             }
-            let params = BTreeMap::from([("props".to_owned(), Value::Map(props.into()))]);
+            let params = BTreeMap::from([("props".to_owned(), Value::map(props))]);
             conn.query_with_params("CREATE (n:Conflict $props)", params)
                 .map_err(|error| {
                     format!(
