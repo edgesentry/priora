@@ -37,6 +37,7 @@ pub mod scheduled;
 pub mod scheduled_definition;
 pub mod scheduled_fetch;
 pub mod scheduled_pages;
+pub mod scheduled_parallel;
 pub mod schema;
 pub(crate) mod schema_version;
 pub mod search;

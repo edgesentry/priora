@@ -16,6 +16,7 @@ use crate::scheduled_fetch::{
     is_oversized_error, scheduled_context_failure, scheduled_redact_error, scheduled_retrieved_at,
 };
 use crate::scheduled_pages::fetch_listing_pages;
+use crate::scheduled_parallel::scheduled_try_map;
 use crate::search::{
     asset_admission, ensure_unique_ids, fetch_repository, github_repositories_query_url,
     github_repository_entries, hf_dataset_entries, hf_datasets_query_url, repo_pins,
@@ -32,6 +33,7 @@ pub(crate) const SCHEDULED_HF_DATASETS_CEILING: usize = 40 + 15 + 80;
 pub(crate) const SCHEDULED_HF_MODELS_CEILING: usize = 15 + 40;
 pub(crate) const SCHEDULED_GITHUB_REPOSITORIES_CEILING: usize = 8 + 8;
 pub(crate) const SCHEDULED_MENAGERIE_ASSETS_CEILING: usize = 30;
+pub(crate) const SCHEDULED_FETCH_CONCURRENCY: usize = 8;
 const PINNED_MENAGERIE_ASSET: &str = "robotstudio_so101";
 
 // Worst-case transport arithmetic, including the same pinned-six overhead as
@@ -131,15 +133,49 @@ fn record_truncation(
     Ok(())
 }
 
-fn record_dataset_robot_profile(info_raw: &str, referenced_robots: &mut BTreeSet<&'static str>) {
-    let Ok(info) = Parser::new(info_raw).parse() else {
-        return;
-    };
-    if let Some(robot_type) = info.get("robot_type").and_then(Json::as_str) {
-        if let Some(profile) = profile_for_robot_type(robot_type) {
-            referenced_robots.insert(profile.id);
+#[derive(Default)]
+struct ScheduledItemOutcome {
+    entry: Option<Json>,
+    notes: Vec<SkippedCandidate>,
+    text_pins: Vec<(String, String)>,
+    byte_pins: Vec<(String, Vec<u8>)>,
+    robot_ids: Vec<&'static str>,
+}
+
+impl ScheduledItemOutcome {
+    fn note(note: SkippedCandidate) -> Self {
+        Self {
+            notes: vec![note],
+            ..Self::default()
         }
     }
+}
+
+fn record_item_outcome(
+    outcome: ScheduledItemOutcome,
+    pins_dir: &str,
+    referenced_robots: &mut BTreeSet<&'static str>,
+    entries: &mut Vec<Json>,
+    notes: &mut Vec<SkippedCandidate>,
+) -> Result<(), String> {
+    notes.extend(outcome.notes);
+    referenced_robots.extend(outcome.robot_ids);
+    for (relative, contents) in outcome.text_pins {
+        write_pin(pins_dir, &relative, &contents)?;
+    }
+    for (relative, contents) in outcome.byte_pins {
+        write_pin_bytes(pins_dir, &relative, &contents)?;
+    }
+    if let Some(entry) = outcome.entry {
+        entries.push(entry);
+    }
+    Ok(())
+}
+
+fn dataset_robot_profile(info_raw: &str) -> Option<&'static str> {
+    let info = Parser::new(info_raw).parse().ok()?;
+    let robot_type = info.get("robot_type").and_then(Json::as_str)?;
+    profile_for_robot_type(robot_type).map(|profile| profile.id)
 }
 
 fn record_readme_robot_profiles(readme: &str, referenced_robots: &mut BTreeSet<&'static str>) {
@@ -148,6 +184,98 @@ fn record_readme_robot_profiles(readme: &str, referenced_robots: &mut BTreeSet<&
             referenced_robots.insert(profile.id);
         }
     }
+}
+
+fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcome, String> {
+    let api_url = format!("https://huggingface.co/api/datasets/{repo}");
+    let api_body = match fetch_text(&api_url) {
+        Err(error) if is_oversized_error(&error) => {
+            return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
+                repo,
+                &api_url,
+                SkipReason::OversizedRemoteFile,
+            )?));
+        }
+        result => result?,
+    };
+    let sha = response_sha(&api_url, &api_body)?;
+    let card_url = format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/README.md");
+    let card_result = fetch_text(&card_url);
+    let info_url = format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/info.json");
+    let info_result = fetch_text(&info_url);
+    let oversized_metadata_url = [(&card_result, &card_url), (&info_result, &info_url)]
+        .into_iter()
+        .find_map(|(result, url)| match result {
+            Err(error) if is_oversized_error(error) => Some(url),
+            _ => None,
+        });
+    if let Some(url) = oversized_metadata_url {
+        return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
+            repo,
+            url,
+            SkipReason::OversizedRemoteFile,
+        )?));
+    }
+    let card = card_result.ok();
+    let info = info_result.ok();
+    let tasks_url =
+        format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/tasks.parquet");
+    let mut outcome = ScheduledItemOutcome::default();
+    let tasks_bytes = match fetch_bytes(&tasks_url) {
+        Err(error) if is_oversized_error(&error) => {
+            outcome.notes.push(SkippedCandidate::new(
+                format!("{repo}/meta/tasks.parquet"),
+                &tasks_url,
+                SkipReason::OversizedRemoteFile,
+            )?);
+            None
+        }
+        result => result.ok(),
+    };
+
+    if let Some(skip) = dataset_skip(repo, card.as_deref(), info.as_deref()) {
+        return Ok(ScheduledItemOutcome::note(skip));
+    }
+    let (Some(card), Some(info)) = (card, info) else {
+        unreachable!("dataset_skip covers every missing metadata combination")
+    };
+    if let Some(profile) = dataset_robot_profile(&info) {
+        outcome.robot_ids.push(profile);
+    }
+    let card_pin = format!("search/hf/{repo}/README.md");
+    let info_pin = format!("search/hf/{repo}/info.json");
+    outcome.text_pins = vec![(card_pin.clone(), card), (info_pin.clone(), info)];
+    let mut fields = vec![
+        ("id", string_value(repo)),
+        ("kind", string_value("Dataset")),
+        ("label", string_value(&format!("{repo} dataset"))),
+        (
+            "source_url",
+            string_value(&format!("https://huggingface.co/datasets/{repo}")),
+        ),
+        ("retrieved_at", string_value(retrieved_at)),
+        (
+            "info_json_url",
+            string_value(&format!(
+                "https://huggingface.co/datasets/{repo}/blob/{sha}/meta/info.json"
+            )),
+        ),
+        ("card", string_value(&card_pin)),
+        ("info_json", string_value(&info_pin)),
+    ];
+    if let Some(bytes) = tasks_bytes {
+        let tasks_pin = format!("search/hf/{repo}/tasks.parquet");
+        outcome.byte_pins.push((tasks_pin.clone(), bytes));
+        fields.push(("tasks_parquet", string_value(&tasks_pin)));
+        fields.push((
+            "tasks_parquet_url",
+            string_value(&format!(
+                "https://huggingface.co/datasets/{repo}/blob/{sha}/meta/tasks.parquet"
+            )),
+        ));
+    }
+    outcome.entry = Some(obj(fields));
+    Ok(outcome)
 }
 
 fn collect_datasets(
@@ -168,110 +296,14 @@ fn collect_datasets(
             &url,
             pages.truncated,
         )?;
-        for repo in pages.entries {
-            if !seen.insert(repo.clone()) {
-                continue;
-            }
-            let api_url = format!("https://huggingface.co/api/datasets/{repo}");
-            let api_body = match fetch_text(&api_url) {
-                Err(error) if is_oversized_error(&error) => {
-                    notes.push(SkippedCandidate::new(
-                        repo.as_str(),
-                        &api_url,
-                        SkipReason::OversizedRemoteFile,
-                    )?);
-                    continue;
-                }
-                result => result?,
-            };
-            let sha = response_sha(&api_url, &api_body)?;
-            let card_url =
-                format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/README.md");
-            let card_result = fetch_text(&card_url);
-            let info_url =
-                format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/info.json");
-            let info_result = fetch_text(&info_url);
-            let mut oversized_metadata_url = None;
-            for (result, url) in [(&card_result, &card_url), (&info_result, &info_url)] {
-                let oversized = match result {
-                    Err(error) => is_oversized_error(error),
-                    Ok(_) => false,
-                };
-                if oversized {
-                    oversized_metadata_url = Some(url);
-                    break;
-                }
-            }
-            if let Some(url) = oversized_metadata_url {
-                notes.push(SkippedCandidate::new(
-                    repo.as_str(),
-                    url,
-                    SkipReason::OversizedRemoteFile,
-                )?);
-                continue;
-            }
-            let card = card_result.ok();
-            let info = info_result.ok();
-            let tasks_url =
-                format!("https://huggingface.co/datasets/{repo}/resolve/{sha}/meta/tasks.parquet");
-            let mut tasks_oversized = false;
-            let tasks_bytes = match fetch_bytes(&tasks_url) {
-                Err(error) if is_oversized_error(&error) => {
-                    tasks_oversized = true;
-                    None
-                }
-                result => result.ok(),
-            };
-
-            if let Some(skip) = dataset_skip(&repo, card.as_deref(), info.as_deref()) {
-                notes.push(skip);
-                continue;
-            }
-            let (Some(card), Some(info)) = (card, info) else {
-                unreachable!("dataset_skip covers every missing metadata combination")
-            };
-            if tasks_oversized {
-                notes.push(SkippedCandidate::new(
-                    format!("{repo}/meta/tasks.parquet"),
-                    &tasks_url,
-                    SkipReason::OversizedRemoteFile,
-                )?);
-            }
-            record_dataset_robot_profile(&info, referenced_robots);
-            let card_pin = format!("search/hf/{repo}/README.md");
-            let info_pin = format!("search/hf/{repo}/info.json");
-            write_pin(pins_dir, &card_pin, &card)?;
-            write_pin(pins_dir, &info_pin, &info)?;
-            let mut fields = vec![
-                ("id", string_value(&repo)),
-                ("kind", string_value("Dataset")),
-                ("label", string_value(&format!("{repo} dataset"))),
-                (
-                    "source_url",
-                    string_value(&format!("https://huggingface.co/datasets/{repo}")),
-                ),
-                ("retrieved_at", string_value(retrieved_at)),
-                (
-                    "info_json_url",
-                    string_value(&format!(
-                        "https://huggingface.co/datasets/{repo}/blob/{sha}/meta/info.json"
-                    )),
-                ),
-                ("card", string_value(&card_pin)),
-                ("info_json", string_value(&info_pin)),
-            ];
-            if let Some(bytes) = tasks_bytes {
-                let tasks_pin = format!("search/hf/{repo}/tasks.parquet");
-                write_pin_bytes(pins_dir, &tasks_pin, &bytes)?;
-                fields.push(("tasks_parquet", string_value(&tasks_pin)));
-                fields.push((
-                    "tasks_parquet_url",
-                    string_value(&format!(
-                        "https://huggingface.co/datasets/{repo}/blob/{sha}/meta/tasks.parquet"
-                    )),
-                ));
-            }
-            entries.push(obj(fields));
+        let repos: Vec<_> = pages
+            .entries
+            .into_iter()
+            .filter(|repo| seen.insert(repo.clone()))
+            .collect();
+        let outcomes = scheduled_try_map(&repos, |_, repo| dataset_outcome(repo, retrieved_at));
+        for outcome in outcomes {
+            record_item_outcome(outcome?, pins_dir, referenced_robots, entries, notes)?;
         }
     }
     Ok(())
@@ -282,9 +314,9 @@ fn model_outcome(
     sha: &str,
     card: Option<String>,
     retrieved_at: &str,
-) -> Result<FetchOutcome, String> {
+) -> Result<ScheduledItemOutcome, String> {
     let Some(card) = card else {
-        return Ok(FetchOutcome::Note(SkippedCandidate::new(
+        return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
             id,
             format!("https://huggingface.co/{id}"),
             SkipReason::MissingMetadataFile,
@@ -306,9 +338,10 @@ fn model_outcome(
             string_value(&format!("https://huggingface.co/{id}/blob/{sha}/README.md")),
         ),
     ]);
-    Ok(FetchOutcome::Node {
-        entry,
-        pins: vec![(card_pin, card)],
+    Ok(ScheduledItemOutcome {
+        entry: Some(entry),
+        text_pins: vec![(card_pin, card)],
+        ..ScheduledItemOutcome::default()
     })
 }
 
@@ -317,6 +350,7 @@ fn collect_models(
     queries: &[ScheduledQuery],
     retrieved_at: &str,
     seen: &mut BTreeSet<String>,
+    referenced_robots: &mut BTreeSet<&'static str>,
     entries: &mut Vec<Json>,
     notes: &mut Vec<SkippedCandidate>,
 ) -> Result<(), String> {
@@ -334,31 +368,30 @@ fn collect_models(
             &url,
             pages.truncated,
         )?;
-        for id in pages.entries {
-            if !seen.insert(id.clone()) {
-                continue;
-            }
+        let ids: Vec<_> = pages
+            .entries
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .collect();
+        let outcomes = scheduled_try_map(&ids, |_, id| {
             let api_url = format!("https://huggingface.co/api/models/{id}");
             let api_body = match fetch_text(&api_url) {
                 Err(error) if is_oversized_error(&error) => {
-                    notes.push(SkippedCandidate::new(
+                    return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
                         id.as_str(),
                         &api_url,
                         SkipReason::OversizedRemoteFile,
-                    )?);
-                    continue;
+                    )?));
                 }
                 result => result?,
             };
             let sha = response_sha(&api_url, &api_body)?;
             let card_url = format!("https://huggingface.co/{id}/resolve/{sha}/README.md");
             let card = fetch_text(&card_url).ok();
-            record_outcome(
-                model_outcome(&id, &sha, card, retrieved_at)?,
-                pins_dir,
-                entries,
-                notes,
-            )?;
+            model_outcome(id, &sha, card, retrieved_at)
+        });
+        for outcome in outcomes {
+            record_item_outcome(outcome?, pins_dir, referenced_robots, entries, notes)?;
         }
     }
     Ok(())
@@ -572,6 +605,7 @@ fn scheduled_search_write_parquet_inner(
         &definition.hf_models,
         &retrieved_at,
         &mut seen,
+        &mut referenced_robots,
         &mut entries,
         &mut notes,
     )?;

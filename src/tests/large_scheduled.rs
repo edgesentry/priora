@@ -1,6 +1,5 @@
-use std::cell::RefCell;
 use std::fs;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use crate::collect_search::{collect_search_scheduled, resolve_scheduled_definition};
 use crate::live::TempDirGuard;
@@ -150,10 +149,10 @@ fn run_definition(
     );
     let _ = fs::remove_dir_all(&out);
     let guard = TempDirGuard(out.clone());
-    let log = Rc::new(RefCell::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
     let time = fake_time();
     let _response_guard =
-        install_scheduled_response_hook(scheduled_transport(responses, Rc::clone(&log)));
+        install_scheduled_response_hook(scheduled_transport(responses, Arc::clone(&log)));
     let _context_guard = install_scheduled_context(fake_context(
         "pagination-token",
         SCHEDULED_REQUEST_CAP,
@@ -161,7 +160,7 @@ fn run_definition(
     ));
     let notes = scheduled_search_write_parquet_with_definition(&out, definition)
         .expect("pagination definition run must succeed");
-    let requests = log.borrow().clone();
+    let requests = log.lock().unwrap().clone();
     (out, notes, requests, guard)
 }
 
@@ -289,16 +288,17 @@ fn run_oversized_transport_case(tag: &str, beta_is_oversized: bool) -> Oversized
     );
     let _ = fs::remove_dir_all(&out);
     let guard = TempDirGuard(out.clone());
-    let log = Rc::new(RefCell::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
     let time = fake_time();
     let beta_api = beta_api_url();
     let gamma_tasks = gamma_tasks_url();
-    let transport = scheduled_transport(oversized_responses(), Rc::clone(&log));
-    let intercept_log = Rc::clone(&log);
+    let transport = scheduled_transport(oversized_responses(), Arc::clone(&log));
+    let intercept_log = Arc::clone(&log);
     let _response_guard = install_scheduled_response_hook(move |url, sends_token| {
         if url == beta_api.as_str() {
             intercept_log
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push((url.to_owned(), sends_token));
             return Err(if beta_is_oversized {
                 oversized_error(url)
@@ -308,7 +308,8 @@ fn run_oversized_transport_case(tag: &str, beta_is_oversized: bool) -> Oversized
         }
         if url == gamma_tasks.as_str() {
             intercept_log
-                .borrow_mut()
+                .lock()
+                .unwrap()
                 .push((url.to_owned(), sends_token));
             return Err(oversized_error(url));
         }
@@ -320,7 +321,7 @@ fn run_oversized_transport_case(tag: &str, beta_is_oversized: bool) -> Oversized
         &time,
     ));
     let result = scheduled_search_write_parquet_with_definition(&out, &oversized_definition());
-    let requests = log.borrow().clone();
+    let requests = log.lock().unwrap().clone();
     (out, result, requests, guard)
 }
 
@@ -600,10 +601,10 @@ fn definition_option_end_to_end_uses_the_selected_file() {
     );
     let _ = fs::remove_dir_all(&out);
     let _out_guard = TempDirGuard(out.clone());
-    let log = Rc::new(RefCell::new(Vec::new()));
+    let log = Arc::new(Mutex::new(Vec::new()));
     let _response_guard = install_scheduled_response_hook(scheduled_transport(
         pagination_responses(4, None),
-        Rc::clone(&log),
+        Arc::clone(&log),
     ));
     collect_search_scheduled(
         "definition-token".to_owned(),
@@ -612,7 +613,7 @@ fn definition_option_end_to_end_uses_the_selected_file() {
         "definition-test-snapshot",
     )
     .expect("end-to-end scheduled collect with the selected definition");
-    let requests = log.borrow();
+    let requests = log.lock().unwrap();
     let first_page = page1_url(4);
     assert!(
         requests.iter().any(|(url, _)| url == &first_page),
