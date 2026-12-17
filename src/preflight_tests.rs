@@ -235,6 +235,10 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         include_str!("scheduled_definition.rs"),
     ),
     ("scheduled_pages.rs", include_str!("scheduled_pages.rs")),
+    (
+        "scheduled_parallel.rs",
+        include_str!("scheduled_parallel.rs"),
+    ),
     ("search.rs", include_str!("search.rs")),
     ("sha256.rs", include_str!("sha256.rs")),
     ("skipped.rs", include_str!("skipped.rs")),

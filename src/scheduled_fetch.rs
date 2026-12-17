@@ -1,12 +1,16 @@
-use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::live::{utc_now_iso, TempDirGuard};
+use crate::live::TempDirGuard;
 use crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET;
+pub(crate) use crate::scheduled_parallel::{install_scheduled_context, ScheduledContext};
+#[cfg(test)]
+pub(crate) use crate::scheduled_parallel::{
+    install_scheduled_response_hook, ScheduledContextGuard, ScheduledResponseHookGuard,
+};
+use crate::scheduled_parallel::{scheduled_context_installed, with_scheduled_context};
 
 // ---- scheduled-only HTTP: token scope, retries, and two hard budgets ----
 //
@@ -94,156 +98,6 @@ impl ScheduledResponse {
     pub(crate) fn into_bytes(self) -> Vec<u8> {
         self.raw_bytes.unwrap_or_else(|| self.body.into_bytes())
     }
-}
-
-type Now = Box<dyn Fn() -> u64>;
-type Sleeper = Box<dyn Fn(u64)>;
-
-pub(crate) struct ScheduledContext {
-    token: String,
-    request_budget: usize,
-    requests: usize,
-    source_budgets: SourceBudgets,
-    hf_requests: usize,
-    github_requests: usize,
-    menagerie_requests: usize,
-    started_at: u64,
-    now: Now,
-    sleep: Sleeper,
-    retrieved_at: String,
-    last_headers: Vec<(String, String)>,
-    fatal_error: Option<String>,
-}
-
-fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-
-impl ScheduledContext {
-    pub(crate) fn production(
-        token: String,
-        request_budget: usize,
-        source_budgets: SourceBudgets,
-    ) -> Self {
-        let now = unix_seconds();
-        Self {
-            token,
-            request_budget,
-            requests: 0,
-            source_budgets,
-            hf_requests: 0,
-            github_requests: 0,
-            menagerie_requests: 0,
-            started_at: now,
-            now: Box::new(unix_seconds),
-            sleep: Box::new(|seconds| std::thread::sleep(Duration::from_secs(seconds))),
-            retrieved_at: utc_now_iso(),
-            last_headers: Vec::new(),
-            fatal_error: None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        token: &str,
-        request_budget: usize,
-        retrieved_at: &str,
-        now: impl Fn() -> u64 + 'static,
-        sleep: impl Fn(u64) + 'static,
-    ) -> Self {
-        Self::for_test_with_source_caps(
-            token,
-            request_budget,
-            SourceBudgets::uniform(request_budget),
-            retrieved_at,
-            now,
-            sleep,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test_with_source_caps(
-        token: &str,
-        request_budget: usize,
-        source_budgets: SourceBudgets,
-        retrieved_at: &str,
-        now: impl Fn() -> u64 + 'static,
-        sleep: impl Fn(u64) + 'static,
-    ) -> Self {
-        let started_at = now();
-        Self {
-            token: token.to_owned(),
-            request_budget,
-            requests: 0,
-            source_budgets,
-            hf_requests: 0,
-            github_requests: 0,
-            menagerie_requests: 0,
-            started_at,
-            now: Box::new(now),
-            sleep: Box::new(sleep),
-            retrieved_at: retrieved_at.to_owned(),
-            last_headers: Vec::new(),
-            fatal_error: None,
-        }
-    }
-}
-
-thread_local! {
-    static SCHEDULED_CONTEXT: RefCell<Option<ScheduledContext>> = const { RefCell::new(None) };
-}
-
-pub(crate) struct ScheduledContextGuard {
-    previous: Option<ScheduledContext>,
-}
-
-impl Drop for ScheduledContextGuard {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        SCHEDULED_CONTEXT.with(|context| {
-            *context.borrow_mut() = previous;
-        });
-    }
-}
-
-pub(crate) fn install_scheduled_context(context: ScheduledContext) -> ScheduledContextGuard {
-    let previous = SCHEDULED_CONTEXT.with(|slot| slot.replace(Some(context)));
-    ScheduledContextGuard { previous }
-}
-
-#[cfg(test)]
-type ScheduledResponseHook = Box<dyn Fn(&str, bool) -> Result<ScheduledResponse, String>>;
-
-#[cfg(test)]
-thread_local! {
-    static SCHEDULED_RESPONSE_HOOK: RefCell<Option<ScheduledResponseHook>> =
-        const { RefCell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) struct ScheduledResponseHookGuard {
-    previous: Option<ScheduledResponseHook>,
-}
-
-#[cfg(test)]
-impl Drop for ScheduledResponseHookGuard {
-    fn drop(&mut self) {
-        let previous = self.previous.take();
-        SCHEDULED_RESPONSE_HOOK.with(|hook| {
-            *hook.borrow_mut() = previous;
-        });
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn install_scheduled_response_hook(
-    hook: impl Fn(&str, bool) -> Result<ScheduledResponse, String> + 'static,
-) -> ScheduledResponseHookGuard {
-    let previous = SCHEDULED_RESPONSE_HOOK.with(|slot| slot.replace(Some(Box::new(hook))));
-    ScheduledResponseHookGuard { previous }
 }
 
 fn url_host(url: &str) -> Option<&str> {
@@ -400,22 +254,16 @@ fn curl_fetch(url: &str, token: &str) -> Result<ScheduledResponse, String> {
 
 fn transport(url: &str, token: &str) -> Result<ScheduledResponse, String> {
     #[cfg(test)]
-    if let Some(result) = SCHEDULED_RESPONSE_HOOK.with(|hook| {
-        let hook = hook.borrow();
-        hook.as_ref()
-            .map(|response| response(url, sends_token(url, token)))
-    }) {
+    if let Some(result) =
+        crate::scheduled_parallel::scheduled_response(url, sends_token(url, token))
+    {
         return result;
     }
     curl_fetch(url, token)
 }
 
 fn begin_attempt(url: &str) -> Result<String, String> {
-    SCHEDULED_CONTEXT.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        let context = slot
-            .as_mut()
-            .expect("scheduled_fetch checks the context before fetching");
+    with_scheduled_context(|context| {
         if let Some(error) = &context.fatal_error {
             return Err(error.clone());
         }
@@ -452,6 +300,7 @@ fn begin_attempt(url: &str) -> Result<String, String> {
         *source_count += 1;
         Ok(context.token.clone())
     })
+    .expect("scheduled_fetch checks the context before fetching")
 }
 
 fn remember_headers(headers: &[(String, String)]) {
@@ -459,11 +308,7 @@ fn remember_headers(headers: &[(String, String)]) {
         .iter()
         .map(|(name, value)| (name.to_ascii_lowercase(), value.clone()))
         .collect();
-    SCHEDULED_CONTEXT.with(|slot| {
-        if let Some(context) = slot.borrow_mut().as_mut() {
-            context.last_headers = normalized;
-        }
-    });
+    with_scheduled_context(|context| context.last_headers = normalized);
 }
 
 fn header<'a>(response: &'a ScheduledResponse, name: &str) -> Option<&'a str> {
@@ -482,19 +327,11 @@ fn rate_limited(response: &ScheduledResponse) -> bool {
 }
 
 fn remember_fatal(error: &str) {
-    SCHEDULED_CONTEXT.with(|slot| {
-        if let Some(context) = slot.borrow_mut().as_mut() {
-            context.fatal_error = Some(error.to_owned());
-        }
-    });
+    with_scheduled_context(|context| context.fatal_error = Some(error.to_owned()));
 }
 
 pub(crate) fn scheduled_context_failure() -> Option<String> {
-    SCHEDULED_CONTEXT.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .and_then(|context| context.fatal_error.clone())
-    })
+    with_scheduled_context(|context| context.fatal_error.clone()).flatten()
 }
 
 fn redact_token(error: String, token: &str) -> String {
@@ -519,16 +356,13 @@ fn rate_limit_wait(response: &ScheduledResponse, now: u64) -> u64 {
     60
 }
 
-fn sleep_before_retry(url: &str, response: &ScheduledResponse) -> Result<(), String> {
-    let (wait, elapsed) = SCHEDULED_CONTEXT.with(|slot| {
-        let context = slot.borrow();
-        let context = context.as_ref().expect("scheduled context");
-        let now = (context.now)();
-        (
-            rate_limit_wait(response, now),
-            now.saturating_sub(context.started_at),
-        )
-    });
+fn sleep_outside_context_lock(wait: u64) {
+    let sleeper =
+        with_scheduled_context(|context| context.sleep.clone()).expect("scheduled context");
+    sleeper(wait);
+}
+
+fn check_retry_wait(url: &str, wait: u64, elapsed: u64) -> Result<(), String> {
     if elapsed.saturating_add(wait) > SCHEDULED_WALL_CLOCK_BUDGET {
         let error = format!(
             "error: scheduled collection cannot wait {wait}s for '{url}' within its 15-minute wall-clock budget ({SCHEDULED_WALL_CLOCK_BUDGET} seconds)"
@@ -536,10 +370,36 @@ fn sleep_before_retry(url: &str, response: &ScheduledResponse) -> Result<(), Str
         remember_fatal(&error);
         return Err(error);
     }
-    SCHEDULED_CONTEXT.with(|slot| {
-        let context = slot.borrow();
-        (context.as_ref().expect("scheduled context").sleep)(wait);
-    });
+    Ok(())
+}
+
+fn sleep_before_retry(url: &str, response: &ScheduledResponse) -> Result<(), String> {
+    let (wait, elapsed) = with_scheduled_context(|context| {
+        let now = (context.now)();
+        let wait = rate_limit_wait(response, now).max(context.retry_not_before.saturating_sub(now));
+        context.retry_not_before = context.retry_not_before.max(now.saturating_add(wait));
+        (wait, now.saturating_sub(context.started_at))
+    })
+    .expect("scheduled context");
+    check_retry_wait(url, wait, elapsed)?;
+    sleep_outside_context_lock(wait);
+    Ok(())
+}
+
+fn wait_for_shared_retry(url: &str) -> Result<(), String> {
+    let (wait, elapsed) = with_scheduled_context(|context| {
+        let now = (context.now)();
+        (
+            context.retry_not_before.saturating_sub(now),
+            now.saturating_sub(context.started_at),
+        )
+    })
+    .expect("scheduled context");
+    if wait == 0 {
+        return Ok(());
+    }
+    check_retry_wait(url, wait, elapsed)?;
+    sleep_outside_context_lock(wait);
     Ok(())
 }
 
@@ -583,6 +443,7 @@ fn fetch_scheduled_response(first_url: &str) -> Result<ScheduledResponse, String
     let mut attempt = 0;
     loop {
         let url = current.as_str();
+        wait_for_shared_retry(url)?;
         attempt += 1;
         let token = begin_attempt(url)?;
         let response = transport(url, &token).map_err(|error| redact_token(error, &token))?;
@@ -640,30 +501,20 @@ fn fetch_scheduled_bytes(first_url: &str) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn scheduled_fetch_text(url: &str) -> Option<Result<String, String>> {
-    let installed = SCHEDULED_CONTEXT.with(|slot| slot.borrow().is_some());
-    installed.then(|| fetch_scheduled(url))
+    scheduled_context_installed().then(|| fetch_scheduled(url))
 }
 
 pub(crate) fn scheduled_fetch_bytes(url: &str) -> Option<Result<Vec<u8>, String>> {
-    let installed = SCHEDULED_CONTEXT.with(|slot| slot.borrow().is_some());
-    installed.then(|| fetch_scheduled_bytes(url))
+    scheduled_context_installed().then(|| fetch_scheduled_bytes(url))
 }
 
 pub(crate) fn scheduled_redact_error(error: String) -> String {
-    SCHEDULED_CONTEXT.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map_or(error.clone(), |context| redact_token(error, &context.token))
-    })
+    with_scheduled_context(|context| redact_token(error.clone(), &context.token)).unwrap_or(error)
 }
 
 pub(crate) fn scheduled_retrieved_at() -> Result<String, String> {
-    SCHEDULED_CONTEXT.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .map(|context| context.retrieved_at.clone())
-            .ok_or_else(|| "error: scheduled collection has no scheduled fetch context".to_owned())
-    })
+    with_scheduled_context(|context| context.retrieved_at.clone())
+        .ok_or_else(|| "error: scheduled collection has no scheduled fetch context".to_owned())
 }
 
 fn parse_link_next(value: &str) -> Option<&str> {
@@ -683,9 +534,7 @@ fn parse_link_next(value: &str) -> Option<&str> {
 // the same https host so pagination can never carry the token or the crawl
 // to another host. Anything else is no cursor at all.
 pub(crate) fn scheduled_next_link(original_url: &str) -> Option<String> {
-    SCHEDULED_CONTEXT.with(|slot| {
-        let context = slot.borrow();
-        let context = context.as_ref()?;
+    with_scheduled_context(|context| {
         let link = context
             .last_headers
             .iter()
@@ -698,4 +547,5 @@ pub(crate) fn scheduled_next_link(original_url: &str) -> Option<String> {
             None
         }
     })
+    .flatten()
 }

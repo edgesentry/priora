@@ -1,0 +1,349 @@
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::live::utc_now_iso;
+use crate::scheduled::SCHEDULED_FETCH_CONCURRENCY;
+#[cfg(test)]
+use crate::scheduled_fetch::ScheduledResponse;
+use crate::scheduled_fetch::SourceBudgets;
+
+pub(crate) type Now = Arc<dyn Fn() -> u64 + Send + Sync>;
+pub(crate) type Sleeper = Arc<dyn Fn(u64) + Send + Sync>;
+type SharedScheduledContext = Arc<Mutex<ScheduledContext>>;
+
+pub(crate) struct ScheduledContext {
+    pub(crate) token: String,
+    pub(crate) request_budget: usize,
+    pub(crate) requests: usize,
+    pub(crate) source_budgets: SourceBudgets,
+    pub(crate) hf_requests: usize,
+    pub(crate) github_requests: usize,
+    pub(crate) menagerie_requests: usize,
+    pub(crate) started_at: u64,
+    pub(crate) now: Now,
+    pub(crate) sleep: Sleeper,
+    pub(crate) retrieved_at: String,
+    pub(crate) last_headers: Vec<(String, String)>,
+    pub(crate) fatal_error: Option<String>,
+    pub(crate) retry_not_before: u64,
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+impl ScheduledContext {
+    pub(crate) fn production(
+        token: String,
+        request_budget: usize,
+        source_budgets: SourceBudgets,
+    ) -> Self {
+        let now = unix_seconds();
+        Self {
+            token,
+            request_budget,
+            requests: 0,
+            source_budgets,
+            hf_requests: 0,
+            github_requests: 0,
+            menagerie_requests: 0,
+            started_at: now,
+            now: Arc::new(unix_seconds),
+            sleep: Arc::new(|seconds| std::thread::sleep(Duration::from_secs(seconds))),
+            retrieved_at: utc_now_iso(),
+            last_headers: Vec::new(),
+            fatal_error: None,
+            retry_not_before: now,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        token: &str,
+        request_budget: usize,
+        retrieved_at: &str,
+        now: impl Fn() -> u64 + Send + Sync + 'static,
+        sleep: impl Fn(u64) + Send + Sync + 'static,
+    ) -> Self {
+        Self::for_test_with_source_caps(
+            token,
+            request_budget,
+            SourceBudgets::uniform(request_budget),
+            retrieved_at,
+            now,
+            sleep,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test_with_source_caps(
+        token: &str,
+        request_budget: usize,
+        source_budgets: SourceBudgets,
+        retrieved_at: &str,
+        now: impl Fn() -> u64 + Send + Sync + 'static,
+        sleep: impl Fn(u64) + Send + Sync + 'static,
+    ) -> Self {
+        let started_at = now();
+        Self {
+            token: token.to_owned(),
+            request_budget,
+            requests: 0,
+            source_budgets,
+            hf_requests: 0,
+            github_requests: 0,
+            menagerie_requests: 0,
+            started_at,
+            now: Arc::new(now),
+            sleep: Arc::new(sleep),
+            retrieved_at: retrieved_at.to_owned(),
+            last_headers: Vec::new(),
+            fatal_error: None,
+            retry_not_before: started_at,
+        }
+    }
+}
+
+thread_local! {
+    static SCHEDULED_CONTEXT: RefCell<Option<SharedScheduledContext>> =
+        const { RefCell::new(None) };
+}
+
+pub(crate) struct ScheduledContextGuard {
+    previous: Option<SharedScheduledContext>,
+}
+
+impl Drop for ScheduledContextGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SCHEDULED_CONTEXT.with(|context| {
+            *context.borrow_mut() = previous;
+        });
+    }
+}
+
+fn install_shared_context(context: SharedScheduledContext) -> ScheduledContextGuard {
+    let previous = SCHEDULED_CONTEXT.with(|slot| slot.replace(Some(context)));
+    ScheduledContextGuard { previous }
+}
+
+pub(crate) fn install_scheduled_context(context: ScheduledContext) -> ScheduledContextGuard {
+    install_shared_context(Arc::new(Mutex::new(context)))
+}
+
+pub(crate) fn with_scheduled_context<R>(
+    apply: impl FnOnce(&mut ScheduledContext) -> R,
+) -> Option<R> {
+    let context = SCHEDULED_CONTEXT.with(|slot| slot.borrow().clone());
+    context.map(|context| {
+        let mut context = context.lock().expect("scheduled context mutex poisoned");
+        apply(&mut context)
+    })
+}
+
+pub(crate) fn scheduled_context_installed() -> bool {
+    SCHEDULED_CONTEXT.with(|slot| slot.borrow().is_some())
+}
+
+#[cfg(test)]
+type ScheduledResponseHook =
+    Arc<dyn Fn(&str, bool) -> Result<ScheduledResponse, String> + Send + Sync>;
+
+#[cfg(test)]
+thread_local! {
+    static SCHEDULED_RESPONSE_HOOK: RefCell<Option<ScheduledResponseHook>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct ScheduledResponseHookGuard {
+    previous: Option<ScheduledResponseHook>,
+}
+
+#[cfg(test)]
+impl Drop for ScheduledResponseHookGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SCHEDULED_RESPONSE_HOOK.with(|hook| {
+            *hook.borrow_mut() = previous;
+        });
+    }
+}
+
+#[cfg(test)]
+fn install_shared_response_hook(hook: ScheduledResponseHook) -> ScheduledResponseHookGuard {
+    let previous = SCHEDULED_RESPONSE_HOOK.with(|slot| slot.replace(Some(hook)));
+    ScheduledResponseHookGuard { previous }
+}
+
+#[cfg(test)]
+pub(crate) fn install_scheduled_response_hook(
+    hook: impl Fn(&str, bool) -> Result<ScheduledResponse, String> + Send + Sync + 'static,
+) -> ScheduledResponseHookGuard {
+    install_shared_response_hook(Arc::new(hook))
+}
+
+#[cfg(test)]
+pub(crate) fn scheduled_response(
+    url: &str,
+    sends_token: bool,
+) -> Option<Result<ScheduledResponse, String>> {
+    let hook = SCHEDULED_RESPONSE_HOOK.with(|slot| slot.borrow().clone());
+    hook.map(|hook| hook(url, sends_token))
+}
+
+pub(crate) struct ScheduledWorker {
+    context: Option<SharedScheduledContext>,
+    #[cfg(test)]
+    response_hook: Option<ScheduledResponseHook>,
+}
+
+pub(crate) struct ScheduledWorkerGuard {
+    #[cfg(test)]
+    _response_hook: Option<ScheduledResponseHookGuard>,
+    _context: Option<ScheduledContextGuard>,
+}
+
+impl ScheduledWorker {
+    fn current() -> Self {
+        Self {
+            context: SCHEDULED_CONTEXT.with(|slot| slot.borrow().clone()),
+            #[cfg(test)]
+            response_hook: SCHEDULED_RESPONSE_HOOK.with(|slot| slot.borrow().clone()),
+        }
+    }
+
+    fn install(&self) -> ScheduledWorkerGuard {
+        #[cfg(test)]
+        let response_hook = self.response_hook.clone().map(install_shared_response_hook);
+        let context = self.context.clone().map(install_shared_context);
+        ScheduledWorkerGuard {
+            #[cfg(test)]
+            _response_hook: response_hook,
+            _context: context,
+        }
+    }
+}
+
+pub(crate) fn ordered_try_map<T, R, F>(
+    items: &[T],
+    concurrency: usize,
+    work: F,
+) -> Vec<Result<R, String>>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(usize, &T) -> Result<R, String> + Sync,
+{
+    let concurrency = concurrency.max(1).min(items.len().max(1));
+    if concurrency == 1 {
+        let mut results = Vec::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            let failed = work(index, item);
+            let stop = failed.is_err();
+            results.push(failed);
+            if stop {
+                break;
+            }
+        }
+        return results;
+    }
+
+    let worker = ScheduledWorker::current();
+    let next = AtomicUsize::new(0);
+    let stop = AtomicBool::new(false);
+    let slots: Vec<Mutex<Option<Result<R, String>>>> =
+        (0..items.len()).map(|_| Mutex::new(None)).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..concurrency {
+            let worker = &worker;
+            let next = &next;
+            let stop = &stop;
+            let slots = &slots;
+            let work = &work;
+            scope.spawn(move || {
+                let _guard = worker.install();
+                loop {
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    if index >= items.len() {
+                        break;
+                    }
+                    let result = work(index, &items[index]);
+                    if result.is_err() {
+                        stop.store(true, Ordering::Release);
+                    }
+                    *slots[index]
+                        .lock()
+                        .expect("scheduled result mutex poisoned") = Some(result);
+                }
+            });
+        }
+    });
+
+    let mut results: Vec<_> = slots
+        .into_iter()
+        .map(|slot| slot.into_inner().expect("scheduled result mutex poisoned"))
+        .collect();
+    let result_len = results
+        .iter()
+        .position(|result| matches!(result, Some(Err(_))))
+        .map_or(results.len(), |index| index + 1);
+    results.truncate(result_len);
+    results
+        .into_iter()
+        .map(|result| result.expect("an earlier scheduled item must have failed"))
+        .collect()
+}
+
+pub(crate) fn scheduled_try_map<T, R, F>(items: &[T], work: F) -> Vec<Result<R, String>>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(usize, &T) -> Result<R, String> + Sync,
+{
+    #[cfg(test)]
+    let concurrency = if crate::live::fetch_hook_installed() {
+        1
+    } else {
+        SCHEDULED_FETCH_CONCURRENCY
+    };
+    #[cfg(not(test))]
+    let concurrency = SCHEDULED_FETCH_CONCURRENCY;
+    ordered_try_map(items, concurrency, work)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_helper_restores_index_order_under_reversed_delays() {
+        let items: Vec<usize> = (0..24).collect();
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
+        let results = ordered_try_map(&items, 4, |index, item| {
+            let in_flight = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_active.fetch_max(in_flight, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis((items.len() - index) as u64));
+            active.fetch_sub(1, Ordering::SeqCst);
+            Ok(index * 3 + item)
+        });
+        assert_eq!(
+            results
+                .into_iter()
+                .collect::<Result<Vec<_>, _>>()
+                .expect("all helper items succeed"),
+            (0..24).map(|index| index * 4).collect::<Vec<_>>()
+        );
+        assert!(max_active.load(Ordering::SeqCst) > 1);
+        assert!(max_active.load(Ordering::SeqCst) <= 4);
+    }
+}

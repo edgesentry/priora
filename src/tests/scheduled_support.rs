@@ -1,8 +1,7 @@
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::parquet::{write_table, Table, TableRow};
 use crate::scheduled::ScheduledQuery;
@@ -35,7 +34,7 @@ const MENAGERIE_SHA: &str = "9999999999999999999999999999999999999999";
 const CARD: &str = "---\nlicense: apache-2.0\n---\n# Recorded dataset\n";
 
 pub(super) type ResponseMap = BTreeMap<String, ScheduledResponse>;
-pub(super) type RequestLog = Rc<RefCell<Vec<(String, bool)>>>;
+pub(super) type RequestLog = Arc<Mutex<Vec<(String, bool)>>>;
 
 #[derive(Debug)]
 pub(super) struct FakeTime {
@@ -43,10 +42,10 @@ pub(super) struct FakeTime {
     pub(super) sleeps: Vec<u64>,
 }
 
-pub(super) type SharedTime = Rc<RefCell<FakeTime>>;
+pub(super) type SharedTime = Arc<Mutex<FakeTime>>;
 
 pub(super) fn fake_time() -> SharedTime {
-    Rc::new(RefCell::new(FakeTime {
+    Arc::new(Mutex::new(FakeTime {
         now: 1_800_000_000,
         sleeps: Vec::new(),
     }))
@@ -57,15 +56,15 @@ pub(super) fn fake_context(
     request_budget: usize,
     time: &SharedTime,
 ) -> ScheduledContext {
-    let clock = Rc::clone(time);
-    let sleeper = Rc::clone(time);
+    let clock = Arc::clone(time);
+    let sleeper = Arc::clone(time);
     ScheduledContext::for_test(
         token,
         request_budget,
         RETRIEVED,
-        move || clock.borrow().now,
+        move || clock.lock().unwrap().now,
         move |seconds| {
-            let mut time = sleeper.borrow_mut();
+            let mut time = sleeper.lock().unwrap();
             time.now += seconds;
             time.sleeps.push(seconds);
         },
@@ -78,16 +77,16 @@ pub(super) fn fake_context_with_source_caps(
     source_budgets: SourceBudgets,
     time: &SharedTime,
 ) -> ScheduledContext {
-    let clock = Rc::clone(time);
-    let sleeper = Rc::clone(time);
+    let clock = Arc::clone(time);
+    let sleeper = Arc::clone(time);
     ScheduledContext::for_test_with_source_caps(
         token,
         request_budget,
         source_budgets,
         RETRIEVED,
-        move || clock.borrow().now,
+        move || clock.lock().unwrap().now,
         move |seconds| {
-            let mut time = sleeper.borrow_mut();
+            let mut time = sleeper.lock().unwrap();
             time.now += seconds;
             time.sleeps.push(seconds);
         },
@@ -143,14 +142,14 @@ fn serve(map: &mut ResponseMap, url: String, body: String) {
     map.insert(url, response(200, body));
 }
 
-fn base_responses() -> ResponseMap {
+pub(super) fn base_responses() -> ResponseMap {
     offline_fetch_bodies()
         .into_iter()
         .map(|(url, body)| (url, response(200, body)))
         .collect()
 }
 
-fn listing(ids: &[&str]) -> String {
+pub(super) fn listing(ids: &[&str]) -> String {
     let entries = ids
         .iter()
         .map(|id| format!(r#"{{"id":"{id}","private":false,"gated":false}}"#))
@@ -206,7 +205,12 @@ fn serve_github_listing(map: &mut ResponseMap, query: &ScheduledQuery, ids: &[&s
     );
 }
 
-fn serve_dataset(map: &mut ResponseMap, id: &str, info: Option<&str>, tasks: Option<Vec<u8>>) {
+pub(super) fn serve_dataset(
+    map: &mut ResponseMap,
+    id: &str,
+    info: Option<&str>,
+    tasks: Option<Vec<u8>>,
+) {
     serve(
         map,
         format!("https://huggingface.co/api/datasets/{id}"),
@@ -276,7 +280,7 @@ fn serve_repository(map: &mut ResponseMap, id: &str, format: Option<&str>) {
     );
 }
 
-fn serve_menagerie_root(map: &mut ResponseMap, dirs: &[&str]) {
+pub(super) fn serve_menagerie_root(map: &mut ResponseMap, dirs: &[&str]) {
     serve(
         map,
         "https://api.github.com/repos/google-deepmind/mujoco_menagerie/commits/HEAD".to_owned(),
@@ -513,9 +517,9 @@ pub(super) fn recorded_scheduled_responses() -> ResponseMap {
 pub(super) fn scheduled_transport(
     responses: ResponseMap,
     log: RequestLog,
-) -> impl Fn(&str, bool) -> Result<ScheduledResponse, String> {
+) -> impl Fn(&str, bool) -> Result<ScheduledResponse, String> + Send + Sync {
     move |url, sends_token| {
-        log.borrow_mut().push((url.to_owned(), sends_token));
+        log.lock().unwrap().push((url.to_owned(), sends_token));
         responses.get(url).cloned().ok_or_else(|| {
             format!("error: the scheduled offline transport has no response for '{url}'")
         })
