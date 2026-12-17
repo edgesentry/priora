@@ -1,0 +1,17 @@
+{
+  "start": { "class": "SimulationEvaluation", "alias": "e" },
+  "traverse": [
+    { "relationship": "run_on", "direction": "out", "to": { "class": "SimulationAsset", "alias": "a" } },
+    { "relationship": "describes", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "e", "property": "seed", "op": "in", "value": ["1000", "1025", "1050", "1075"] }
+  ],
+  "return": [
+    { "alias": "e", "property": "id", "as_name": "evaluation" },
+    { "alias": "e", "property": "seed", "as_name": "seed" },
+    { "alias": "a", "property": "id", "as_name": "asset" },
+    { "alias": "r", "property": "id", "as_name": "robot" }
+  ],
+  "order_by": { "alias": "evaluation", "descending": false }
+}

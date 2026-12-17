@@ -2,6 +2,20 @@
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "so101-search-e1",
+  "node_counts": {
+    "Dataset": 7,
+    "Model": 2,
+    "Robot": 1,
+    "SimulationAsset": 5,
+    "SimulationEvaluation": 2
+  },
+  "edge_counts": {
+    "derived_from": 1,
+    "describes": 3,
+    "evaluated_in": 2,
+    "run_on": 2,
+    "uses": 3
+  },
   "tables": {
     "nodes.parquet": {
       "rows": 17

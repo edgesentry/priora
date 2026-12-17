@@ -10,6 +10,7 @@ use crate::parquet::{is_typed_integer_column, read_table, TableRow};
 use crate::robot_profile::matches_resolved_robot;
 use crate::schema::{check_texts, is_utc_second_datetime, UTC_SECOND_DATETIME_RULE};
 use crate::skipped::SKIPPED_FILE;
+use crate::table_counts::{counts_json, edge_counts, node_counts};
 
 const FORMAT: &str = "priora-static-bundle";
 pub(crate) const LOCAL_OVERLAY_PREFIX: &str = "local:";
@@ -529,7 +530,12 @@ fn bundle_path(dir: &str, name: &str) -> PathBuf {
     Path::new(dir).join(name)
 }
 
-fn manifest(snapshot_id: &str, counts: &[usize; 3]) -> Json {
+fn manifest(
+    snapshot_id: &str,
+    counts: &[usize; 3],
+    nodes: &[TableRow],
+    edges: &[TableRow],
+) -> Json {
     let tables = TABLES
         .iter()
         .zip(counts.iter())
@@ -544,6 +550,8 @@ fn manifest(snapshot_id: &str, counts: &[usize; 3]) -> Json {
         ("format", string_value(FORMAT)),
         ("format_version", string_value("1")),
         ("snapshot_id", string_value(snapshot_id)),
+        ("node_counts", counts_json(&node_counts(nodes))),
+        ("edge_counts", counts_json(&edge_counts(edges))),
         ("tables", Json::Obj(tables)),
     ])
 }
@@ -620,7 +628,7 @@ pub(crate) fn bundle(
     let counts = [nodes.len(), edges.len(), conflicts.len()];
     fs::write(
         &manifest_path,
-        serialize_snapshot(&manifest(snapshot_id, &counts)),
+        serialize_snapshot(&manifest(snapshot_id, &counts, &nodes, &edges)),
     )
     .map_err(|error| {
         format!(

@@ -1,0 +1,18 @@
+{
+  "start": { "class": "Model", "alias": "m" },
+  "traverse": [
+    { "relationship": "derived_from", "direction": "out", "to": { "class": "Dataset", "alias": "d" } },
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "d", "property": "total_episodes", "op": "gte", "value": 100 },
+    { "alias": "r", "property": "id", "op": "in", "value": ["SO-100", "SO-101", "ALOHA", "Koch-v1.1", "Franka-Panda"] }
+  ],
+  "return": [
+    { "alias": "m", "property": "id", "as_name": "model" },
+    { "alias": "d", "property": "id", "as_name": "dataset" },
+    { "alias": "d", "property": "total_episodes", "as_name": "episodes" },
+    { "alias": "r", "property": "id", "as_name": "robot" }
+  ],
+  "order_by": { "alias": "model", "descending": false }
+}

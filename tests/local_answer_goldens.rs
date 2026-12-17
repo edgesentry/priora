@@ -11,6 +11,7 @@ fn sorted_entries(dir: &Path) -> Vec<PathBuf> {
     let mut entries = fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
         .map(|entry| entry.expect("directory entry").path())
+        .filter(|path| path.is_file())
         .collect::<Vec<_>>();
     entries.sort();
     entries

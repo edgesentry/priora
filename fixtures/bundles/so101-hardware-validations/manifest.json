@@ -2,6 +2,14 @@
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "so101-hardware-validations",
+  "node_counts": {
+    "OpenedHardwareValidationSource": 8,
+    "RealHardwareValidationAbsence": 1,
+    "Robot": 1
+  },
+  "edge_counts": {
+    "documents_absence_for": 1
+  },
   "tables": {
     "nodes.parquet": {
       "rows": 10

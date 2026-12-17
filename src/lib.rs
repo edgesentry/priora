@@ -9,6 +9,7 @@ pub mod collect_search;
 pub mod compare;
 pub mod conditions;
 pub mod conflict;
+pub mod demo_check;
 pub mod diff_summary;
 pub mod embedded;
 pub mod evaluations;
@@ -33,11 +34,15 @@ pub mod render;
 pub mod robot_profile;
 pub mod runtime;
 pub mod scheduled;
+pub mod scheduled_definition;
 pub mod scheduled_fetch;
+pub mod scheduled_pages;
 pub mod schema;
 pub mod search;
 pub mod sha256;
 pub mod skipped;
+pub mod snapshot_stats;
+pub mod table_counts;
 pub mod traverse;
 
 #[cfg(test)]

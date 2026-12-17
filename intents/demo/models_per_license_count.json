@@ -1,0 +1,12 @@
+{
+  "start": { "class": "Model", "alias": "m" },
+  "traverse": [
+    { "relationship": "derived_from", "direction": "out", "to": { "class": "Dataset", "alias": "d" } },
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "return": [
+    { "alias": "m", "property": "license", "as_name": "license" },
+    { "alias": "m", "property": "id", "aggregate": "count", "as_name": "models" }
+  ],
+  "order_by": { "alias": "license", "descending": false }
+}

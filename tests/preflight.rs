@@ -685,6 +685,24 @@ fn hardware_validation_extension() -> (Vec<TableRow>, Vec<TableRow>) {
     )
 }
 
+fn manifest_counts(rows: &[TableRow], column: &str) -> String {
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for row in rows {
+        if let Some(value) = row
+            .iter()
+            .find(|(key, _)| key == column)
+            .and_then(|(_, value)| value.as_deref())
+        {
+            *counts.entry(value.to_owned()).or_insert(0) += 1;
+        }
+    }
+    counts
+        .iter()
+        .map(|(key, count)| format!("    \"{key}\": {count}"))
+        .collect::<Vec<_>>()
+        .join(",\n")
+}
+
 fn write_so101_search_e1_bundle(dest: &Path) {
     fs::create_dir_all(dest).expect("fixture dir");
     for table in ["nodes.parquet", "edges.parquet", "conflicts.parquet"] {
@@ -708,6 +726,12 @@ fn write_so101_search_e1_bundle(dest: &Path) {
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "so101-search-e1",
+  "node_counts": {{
+{node_counts}
+  }},
+  "edge_counts": {{
+{edge_counts}
+  }},
   "tables": {{
     "nodes.parquet": {{
       "rows": {nodes}
@@ -722,7 +746,9 @@ fn write_so101_search_e1_bundle(dest: &Path) {
 }}
 "#,
             nodes = nodes.len(),
-            edges = edges.len()
+            edges = edges.len(),
+            node_counts = manifest_counts(&nodes, "kind"),
+            edge_counts = manifest_counts(&edges, "relation")
         ),
     )
     .expect("manifest");
@@ -751,6 +777,12 @@ fn write_so101_search_hardware_preflight_bundle(dest: &Path) {
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "so101-search-hardware-preflight",
+  "node_counts": {{
+{node_counts}
+  }},
+  "edge_counts": {{
+{edge_counts}
+  }},
   "tables": {{
     "nodes.parquet": {{
       "rows": {nodes}
@@ -765,7 +797,9 @@ fn write_so101_search_hardware_preflight_bundle(dest: &Path) {
 }}
 "#,
             nodes = nodes.len(),
-            edges = edges.len()
+            edges = edges.len(),
+            node_counts = manifest_counts(&nodes, "kind"),
+            edge_counts = manifest_counts(&edges, "relation")
         ),
     )
     .expect("manifest");

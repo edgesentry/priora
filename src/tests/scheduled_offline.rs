@@ -489,7 +489,16 @@ fn recorded_scheduled_slice_matches_committed_fixture_and_admission_rules() {
             "duplicate id was fetched more than once: {url}"
         );
     }
-    assert!(requests.iter().all(|(url, _)| !url.contains("page=2")));
+    // The truncated so101 listing's next cursor is followed exactly once; the
+    // missing second page is a recorded SearchTruncated note, not a failure.
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|(url, _)| url.contains("page=2"))
+            .count(),
+        1,
+        "the next cursor must be followed exactly once: {requests:?}"
+    );
 
     let conflicts = read_table(&format!("{}/conflicts.parquet", run.out)).expect("conflicts");
     assert!(conflicts.iter().any(|row| {

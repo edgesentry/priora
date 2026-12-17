@@ -13,9 +13,9 @@ use crate::parquet::{conflicts_table, edges_table, nodes_table, table_rows, writ
 use crate::rebuild::rebuild_scheduled_document;
 use crate::robot_profile::{profile_by_id, profile_for_robot_type, ROBOT_PROFILES};
 use crate::scheduled_fetch::{
-    scheduled_context_failure, scheduled_listing_has_next, scheduled_redact_error,
-    scheduled_retrieved_at,
+    scheduled_context_failure, scheduled_redact_error, scheduled_retrieved_at,
 };
+use crate::scheduled_pages::fetch_listing_pages;
 use crate::search::{
     asset_admission, ensure_unique_ids, fetch_repository, github_repositories_query_url,
     github_repository_entries, hf_dataset_entries, hf_datasets_query_url, repo_pins,
@@ -93,224 +93,9 @@ pub(crate) const SCHEDULED_TOKEN_ENV: &str = "PRIORA_GITHUB_TOKEN";
 
 static NEXT_TEMP: AtomicUsize = AtomicUsize::new(0);
 
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ScheduledQuery {
-    pub(crate) query: String,
-    pub(crate) limit: usize,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ScheduledMenagerie {
-    pub(crate) request_cap: usize,
-    pub(crate) repository: String,
-    pub(crate) limit: usize,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ScheduledDefinition {
-    pub(crate) request_cap: usize,
-    pub(crate) hf_request_cap: usize,
-    pub(crate) github_request_cap: usize,
-    pub(crate) hf_datasets: Vec<ScheduledQuery>,
-    pub(crate) hf_models: Vec<ScheduledQuery>,
-    pub(crate) github_repositories: Vec<ScheduledQuery>,
-    pub(crate) mujoco_menagerie: ScheduledMenagerie,
-}
-
-fn read_query(entry: &Json, path: &str) -> Result<String, String> {
-    let query = entry.get("query").and_then(Json::as_str).ok_or_else(|| {
-        format!("error: scheduled search definition '{path}' names no 'query' string")
-    })?;
-    if query.is_empty() {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names an empty 'query'"
-        ));
-    }
-    Ok(query.to_owned())
-}
-
-fn read_limit(entry: &Json, path: &str) -> Result<usize, String> {
-    let raw = entry.get("limit").ok_or_else(|| {
-        format!("error: scheduled search definition '{path}' names no 'limit' cap")
-    })?;
-    let Json::Num(number) = raw else {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names a 'limit' cap that is not a number"
-        ));
-    };
-    let value = number.parse::<usize>().map_err(|_| {
-        format!(
-            "error: scheduled search definition '{path}' names a 'limit' cap of {number}, which is not a whole number"
-        )
-    })?;
-    if value == 0 {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names a 'limit' cap of 0; a positive cap is required"
-        ));
-    }
-    Ok(value)
-}
-
-fn read_queries(
-    parent: &Json,
-    key: &str,
-    query_ceiling: usize,
-    sum_ceiling: usize,
-    path: &str,
-) -> Result<Vec<ScheduledQuery>, String> {
-    let entries = parent.get(key).and_then(Json::as_arr).ok_or_else(|| {
-        format!("error: scheduled search definition '{path}' names no '{key}' query array")
-    })?;
-    if entries.len() > query_ceiling {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names {} '{key}' queries, over the query-count ceiling of {query_ceiling}",
-            entries.len()
-        ));
-    }
-    let mut queries = Vec::new();
-    let mut sum = 0usize;
-    for entry in entries {
-        let limit = read_limit(entry, path)?;
-        sum = sum.checked_add(limit).ok_or_else(|| {
-            format!(
-                "error: scheduled search definition '{path}' names '{key}' limits over the hard ceiling of {sum_ceiling}"
-            )
-        })?;
-        queries.push(ScheduledQuery {
-            query: read_query(entry, path)?,
-            limit,
-        });
-    }
-    if sum > sum_ceiling {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names '{key}' limits summing to {sum}, over the hard ceiling of {sum_ceiling}"
-        ));
-    }
-    Ok(queries)
-}
-
-fn read_capped_request_cap(
-    node: &Json,
-    label: &str,
-    ceiling: usize,
-    path: &str,
-) -> Result<usize, String> {
-    let raw = node.get("request_cap").ok_or_else(|| {
-        format!("error: scheduled search definition '{path}' names no '{label}' request_cap")
-    })?;
-    let Json::Num(number) = raw else {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names a '{label}' request_cap that is not a number"
-        ));
-    };
-    let value = number.parse::<usize>().map_err(|_| {
-        format!(
-            "error: scheduled search definition '{path}' names a '{label}' request_cap of {number}, which is not a whole number"
-        )
-    })?;
-    if value == 0 {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names a '{label}' request_cap of 0; a positive cap is required"
-        ));
-    }
-    if value > ceiling {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names a '{label}' request_cap of {value}, over the hard ceiling of {ceiling}"
-        ));
-    }
-    Ok(value)
-}
-
-fn read_menagerie(doc: &Json, path: &str) -> Result<ScheduledMenagerie, String> {
-    let menagerie = doc.get("mujoco_menagerie").ok_or_else(|| {
-        format!("error: scheduled search definition '{path}' names no 'mujoco_menagerie' search")
-    })?;
-    let request_cap = read_capped_request_cap(
-        menagerie,
-        "mujoco_menagerie",
-        SCHEDULED_MENAGERIE_REQUEST_CAP,
-        path,
-    )?;
-    let repository = menagerie
-        .get("repository")
-        .and_then(Json::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            format!(
-                "error: scheduled search definition '{path}' names no 'mujoco_menagerie.repository' string"
-            )
-        })?;
-    safe_repository_id(repository, path)?;
-    let limit = read_limit(menagerie, path)?;
-    if limit > SCHEDULED_MENAGERIE_ASSETS_CEILING {
-        return Err(format!(
-            "error: scheduled search definition '{path}' names a 'mujoco_menagerie' limit of {limit}, over the hard ceiling of {SCHEDULED_MENAGERIE_ASSETS_CEILING}"
-        ));
-    }
-    Ok(ScheduledMenagerie {
-        request_cap,
-        repository: repository.to_owned(),
-        limit,
-    })
-}
-
-// Every entry is validated and every ceiling refuses overflow; no value is
-// clamped to make an over-budget definition appear valid.
-pub(crate) fn load_scheduled_definition(
-    text: &str,
-    path: &str,
-) -> Result<ScheduledDefinition, String> {
-    let doc = Parser::new(text)
-        .parse()
-        .map_err(|error| format!("error: invalid scheduled search definition '{path}': {error}"))?;
-    let request_cap = read_capped_request_cap(&doc, "total", SCHEDULED_REQUEST_CAP, path)?;
-    let hf = doc.get("huggingface").ok_or_else(|| {
-        format!("error: scheduled search definition '{path}' names no 'huggingface' search")
-    })?;
-    let github = doc.get("github").ok_or_else(|| {
-        format!("error: scheduled search definition '{path}' names no 'github' search")
-    })?;
-    let hf_request_cap =
-        read_capped_request_cap(hf, "huggingface", SCHEDULED_HF_REQUEST_CAP, path)?;
-    let github_request_cap =
-        read_capped_request_cap(github, "github", SCHEDULED_GITHUB_REQUEST_CAP, path)?;
-    let mujoco_menagerie = read_menagerie(&doc, path)?;
-    let sum_caps = hf_request_cap
-        .saturating_add(github_request_cap)
-        .saturating_add(mujoco_menagerie.request_cap);
-    if sum_caps > request_cap {
-        return Err(format!(
-            "error: scheduled search definition '{path}' per-source request_caps sum to {sum_caps}, over total request_cap {request_cap}"
-        ));
-    }
-    Ok(ScheduledDefinition {
-        request_cap,
-        hf_request_cap,
-        github_request_cap,
-        hf_datasets: read_queries(
-            hf,
-            "datasets",
-            SCHEDULED_HF_DATASET_SEARCHES,
-            SCHEDULED_HF_DATASETS_CEILING,
-            path,
-        )?,
-        hf_models: read_queries(
-            hf,
-            "models",
-            SCHEDULED_HF_MODEL_SEARCHES,
-            SCHEDULED_HF_MODELS_CEILING,
-            path,
-        )?,
-        github_repositories: read_queries(
-            github,
-            "repositories",
-            SCHEDULED_GITHUB_SEARCHES,
-            SCHEDULED_GITHUB_REPOSITORIES_CEILING,
-            path,
-        )?,
-        mujoco_menagerie,
-    })
-}
+pub(crate) use crate::scheduled_definition::{
+    load_scheduled_definition, ScheduledDefinition, ScheduledMenagerie, ScheduledQuery,
+};
 
 pub(crate) fn load_committed_scheduled() -> Result<ScheduledDefinition, String> {
     load_scheduled_definition(SEARCH_SO101_SCHEDULED_JSON, "searches/so101-scheduled.json")
@@ -338,8 +123,9 @@ fn record_truncation(
     notes: &mut Vec<SkippedCandidate>,
     id: String,
     url: &str,
+    truncated: bool,
 ) -> Result<(), String> {
-    if scheduled_listing_has_next() {
+    if truncated {
         notes.push(SkippedCandidate::new(id, url, SkipReason::SearchTruncated)?);
     }
     Ok(())
@@ -375,22 +161,17 @@ fn collect_datasets(
 ) -> Result<(), String> {
     for query in queries {
         let url = hf_datasets_query_url(&query.query, query.limit);
-        let listing = fetch_text(&url)?;
+        let pages = fetch_listing_pages(&url, query.limit, hf_dataset_entries)?;
         record_truncation(
             notes,
             format!("huggingface/datasets?search={}", query.query),
             &url,
+            pages.truncated,
         )?;
-        let datasets = hf_dataset_entries(&listing, &url)?;
-        let mut taken = 0;
-        for repo in datasets {
-            if taken == query.limit {
-                break;
-            }
+        for repo in pages.entries {
             if !seen.insert(repo.clone()) {
                 continue;
             }
-            taken += 1;
             let api_url = format!("https://huggingface.co/api/datasets/{repo}");
             let sha = response_sha(&api_url, &fetch_text(&api_url)?)?;
             let card_url =
@@ -499,23 +280,18 @@ fn collect_models(
             crate::search::encode_query(&query.query),
             query.limit
         );
-        let listing = fetch_text(&url)?;
+        // Model listings carry the same id/private/gated fields as datasets.
+        let pages = fetch_listing_pages(&url, query.limit, hf_dataset_entries)?;
         record_truncation(
             notes,
             format!("huggingface/models?search={}", query.query),
             &url,
+            pages.truncated,
         )?;
-        // Model listings carry the same id/private/gated fields as datasets.
-        let models = hf_dataset_entries(&listing, &url)?;
-        let mut taken = 0;
-        for id in models {
-            if taken == query.limit {
-                break;
-            }
+        for id in pages.entries {
             if !seen.insert(id.clone()) {
                 continue;
             }
-            taken += 1;
             let api_url = format!("https://huggingface.co/api/models/{id}");
             let sha = response_sha(&api_url, &fetch_text(&api_url)?)?;
             let card_url = format!("https://huggingface.co/{id}/resolve/{sha}/README.md");
@@ -542,22 +318,17 @@ fn collect_repositories(
 ) -> Result<(), String> {
     for query in queries {
         let url = github_repositories_query_url(&query.query, query.limit);
-        let listing = fetch_text(&url)?;
+        let pages = fetch_listing_pages(&url, query.limit, github_repository_entries)?;
         record_truncation(
             notes,
             format!("github/repositories?q={}", query.query),
             &url,
+            pages.truncated,
         )?;
-        let repos = github_repository_entries(&listing, &url)?;
-        let mut taken = 0;
-        for full_name in repos {
-            if taken == query.limit {
-                break;
-            }
+        for full_name in pages.entries {
             if !seen.insert(full_name.clone()) {
                 continue;
             }
-            taken += 1;
             let fetched = fetch_repository(&full_name)?;
             record_readme_robot_profiles(&fetched.readme, referenced_robots);
             record_outcome(repo_pins(&fetched, retrieved_at), pins_dir, entries, notes)?;
@@ -704,9 +475,11 @@ fn materialize_referenced_robots(
 // rebuild with the unchanged source-asserted rules plus #193 experiment fields,
 // and emit the graph, skip sidecar, and source attribution only after every
 // fetch and the rebuild have succeeded.
-fn scheduled_search_write_parquet_inner(out_dir: &str) -> Result<Vec<SkippedCandidate>, String> {
+fn scheduled_search_write_parquet_inner(
+    out_dir: &str,
+    definition: &ScheduledDefinition,
+) -> Result<Vec<SkippedCandidate>, String> {
     guard_output_not_committed_fixtures(out_dir, "collect-search scheduled")?;
-    let definition = load_committed_scheduled()?;
     let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = format!(
         "{}/priora-scheduled-search-{}-{serial}",
@@ -801,8 +574,17 @@ fn scheduled_search_write_parquet_inner(out_dir: &str) -> Result<Vec<SkippedCand
     Ok(notes)
 }
 
+#[cfg(test)]
 pub(crate) fn scheduled_search_write_parquet(
     out_dir: &str,
 ) -> Result<Vec<SkippedCandidate>, String> {
-    scheduled_search_write_parquet_inner(out_dir).map_err(scheduled_redact_error)
+    let definition = load_committed_scheduled()?;
+    scheduled_search_write_parquet_inner(out_dir, &definition).map_err(scheduled_redact_error)
+}
+
+pub(crate) fn scheduled_search_write_parquet_with_definition(
+    out_dir: &str,
+    definition: &ScheduledDefinition,
+) -> Result<Vec<SkippedCandidate>, String> {
+    scheduled_search_write_parquet_inner(out_dir, definition).map_err(scheduled_redact_error)
 }

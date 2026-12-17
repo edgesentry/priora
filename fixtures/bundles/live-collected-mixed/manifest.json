@@ -2,6 +2,17 @@
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "live-collected-mixed",
+  "node_counts": {
+    "Dataset": 3,
+    "Model": 1,
+    "Robot": 1,
+    "SimulationAsset": 1
+  },
+  "edge_counts": {
+    "derived_from": 1,
+    "describes": 1,
+    "uses": 2
+  },
   "tables": {
     "nodes.parquet": {
       "rows": 6

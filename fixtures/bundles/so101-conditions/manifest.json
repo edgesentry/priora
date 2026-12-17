@@ -2,6 +2,13 @@
   "format": "priora-static-bundle",
   "format_version": "1",
   "snapshot_id": "so101-conditions",
+  "node_counts": {
+    "Dataset": 4,
+    "Robot": 1
+  },
+  "edge_counts": {
+    "uses": 3
+  },
   "tables": {
     "nodes.parquet": {
       "rows": 5

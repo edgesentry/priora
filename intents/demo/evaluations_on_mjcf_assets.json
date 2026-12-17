@@ -1,0 +1,17 @@
+{
+  "start": { "class": "SimulationEvaluation", "alias": "e" },
+  "traverse": [
+    { "relationship": "run_on", "direction": "out", "to": { "class": "SimulationAsset", "alias": "a" } },
+    { "relationship": "describes", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "a", "property": "format", "op": "eq", "value": "MJCF" },
+    { "alias": "r", "property": "id", "op": "in", "value": ["SO-101", "ALOHA", "Unitree-G1", "UR5e"] }
+  ],
+  "return": [
+    { "alias": "e", "property": "id", "as_name": "evaluation" },
+    { "alias": "a", "property": "id", "as_name": "asset" },
+    { "alias": "r", "property": "id", "as_name": "robot" }
+  ],
+  "order_by": { "alias": "evaluation", "descending": false }
+}

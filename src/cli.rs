@@ -329,6 +329,8 @@ pub const SUBCOMMANDS: &[&str] = &[
     "schema",
     "query",
     "export-metadata",
+    "snapshot-stats",
+    "demo-check",
 ];
 
 pub(crate) const USAGE: &str = "\
@@ -354,12 +356,14 @@ Usage: priora [OPTIONS]
        priora publish-layout <BUNDLE_DIR> <OUT_DIR>
        priora publish-upload-plan <TREE_DIR>
        priora compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
-       priora collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID>
+       priora collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID> [--definition <PATH>]
        priora preflight [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
        priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
        priora export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>]
+       priora snapshot-stats <BUNDLE_DIR> [--require-large]
+       priora demo-check <BUNDLE_DIR> [DEMO_INTENT_DIR]
 
 Commands:
   list <SNAPSHOT.json>                  List nodes, edges, and conflicts from a local snapshot
@@ -411,9 +415,10 @@ Commands:
   compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
                                         Compare two static bundles (local directories or
                                         static HTTP URLs) in-process with no query server
-  collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID>
+  collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID> [--definition <PATH>]
                                         Emit a versioned static bundle from recorded tables or live search;
-                                        scheduled runs searches/so101-scheduled.json with PRIORA_GITHUB_TOKEN and a 950-request, 15-minute budget
+                                        scheduled runs searches/so101-scheduled.json with PRIORA_GITHUB_TOKEN and a 950-request, 15-minute budget;
+                                        --definition <PATH> selects another validated scheduled search definition
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, evaluation links, and
@@ -1076,6 +1081,8 @@ pub fn run(args: &[String]) -> Result<String, String> {
         }
         Some("query") => run_query(args),
         Some("export-metadata") => run_export_metadata(args),
+        Some("snapshot-stats") => crate::snapshot_stats::snapshot_stats_cli(args),
+        Some("demo-check") => crate::demo_check::demo_check_cli(args),
         Some(other) => Err(format!("error: unexpected argument '{other}'\n\n{USAGE}")),
     }
 }

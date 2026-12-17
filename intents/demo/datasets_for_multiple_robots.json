@@ -1,0 +1,15 @@
+{
+  "start": { "class": "Dataset", "alias": "d" },
+  "traverse": [
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "r", "property": "id", "op": "in", "value": ["SO-101", "ALOHA", "Unitree-G1", "Franka-Panda"] }
+  ],
+  "return": [
+    { "alias": "d", "property": "id", "as_name": "dataset" },
+    { "alias": "r", "property": "id", "as_name": "robot" },
+    { "alias": "d", "property": "total_episodes", "as_name": "episodes" }
+  ],
+  "order_by": { "alias": "dataset", "descending": false }
+}

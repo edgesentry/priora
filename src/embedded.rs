@@ -79,6 +79,115 @@ pub(crate) fn committed_intent_path_label(name: &str) -> String {
     format!("intents/{name}.json")
 }
 
+/// The committed demo questions of intents/demo/, embedded so `demo-check`
+/// never reads the source tree at runtime.
+pub(crate) const DEMO_INTENTS: &[(&str, &str)] = &[
+    (
+        "assets_describing_unitree_g1.json",
+        include_str!("../intents/demo/assets_describing_unitree_g1.json"),
+    ),
+    (
+        "assets_for_multiple_robots.json",
+        include_str!("../intents/demo/assets_for_multiple_robots.json"),
+    ),
+    (
+        "assets_per_format_count.json",
+        include_str!("../intents/demo/assets_per_format_count.json"),
+    ),
+    (
+        "count_assets_by_robot.json",
+        include_str!("../intents/demo/count_assets_by_robot.json"),
+    ),
+    (
+        "count_datasets_by_robot.json",
+        include_str!("../intents/demo/count_datasets_by_robot.json"),
+    ),
+    (
+        "count_evaluations_by_robot.json",
+        include_str!("../intents/demo/count_evaluations_by_robot.json"),
+    ),
+    (
+        "count_models_by_robot.json",
+        include_str!("../intents/demo/count_models_by_robot.json"),
+    ),
+    (
+        "count_tasks_by_robot.json",
+        include_str!("../intents/demo/count_tasks_by_robot.json"),
+    ),
+    (
+        "datasets_for_multiple_robots.json",
+        include_str!("../intents/demo/datasets_for_multiple_robots.json"),
+    ),
+    (
+        "datasets_using_aloha.json",
+        include_str!("../intents/demo/datasets_using_aloha.json"),
+    ),
+    (
+        "datasets_using_so101.json",
+        include_str!("../intents/demo/datasets_using_so101.json"),
+    ),
+    (
+        "datasets_with_gripper_actions.json",
+        include_str!("../intents/demo/datasets_with_gripper_actions.json"),
+    ),
+    (
+        "evaluations_for_model_version.json",
+        include_str!("../intents/demo/evaluations_for_model_version.json"),
+    ),
+    (
+        "evaluations_on_mjcf_assets.json",
+        include_str!("../intents/demo/evaluations_on_mjcf_assets.json"),
+    ),
+    (
+        "experiment_count_by_environment_version.json",
+        include_str!("../intents/demo/experiment_count_by_environment_version.json"),
+    ),
+    (
+        "experiment_paths_seed_filter.json",
+        include_str!("../intents/demo/experiment_paths_seed_filter.json"),
+    ),
+    (
+        "high_episode_dataset_count_by_robot.json",
+        include_str!("../intents/demo/high_episode_dataset_count_by_robot.json"),
+    ),
+    (
+        "models_for_aloha_datasets.json",
+        include_str!("../intents/demo/models_for_aloha_datasets.json"),
+    ),
+    (
+        "models_for_so101_datasets.json",
+        include_str!("../intents/demo/models_for_so101_datasets.json"),
+    ),
+    (
+        "models_per_license_count.json",
+        include_str!("../intents/demo/models_per_license_count.json"),
+    ),
+    (
+        "models_with_high_episode_datasets.json",
+        include_str!("../intents/demo/models_with_high_episode_datasets.json"),
+    ),
+    (
+        "simulation_paths_for_franka_panda.json",
+        include_str!("../intents/demo/simulation_paths_for_franka_panda.json"),
+    ),
+    (
+        "simulation_paths_for_koch.json",
+        include_str!("../intents/demo/simulation_paths_for_koch.json"),
+    ),
+    (
+        "tasks_of_episode_rich_datasets.json",
+        include_str!("../intents/demo/tasks_of_episode_rich_datasets.json"),
+    ),
+    (
+        "total_dataset_count.json",
+        include_str!("../intents/demo/total_dataset_count.json"),
+    ),
+    (
+        "urdf_simulation_paths_for_unitree.json",
+        include_str!("../intents/demo/urdf_simulation_paths_for_unitree.json"),
+    ),
+];
+
 pub(crate) fn normalize_lexical_path(path: &Path) -> PathBuf {
     let mut normalized = PathBuf::new();
     for component in path.components() {

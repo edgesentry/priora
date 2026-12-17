@@ -1,0 +1,16 @@
+{
+  "start": { "class": "Model", "alias": "m" },
+  "traverse": [
+    { "relationship": "derived_from", "direction": "out", "to": { "class": "Dataset", "alias": "d" } },
+    { "relationship": "uses", "direction": "out", "to": { "class": "Robot", "alias": "r" } }
+  ],
+  "filter": [
+    { "alias": "r", "property": "id", "op": "eq", "value": "ALOHA" }
+  ],
+  "return": [
+    { "alias": "m", "property": "id", "as_name": "model" },
+    { "alias": "m", "property": "license", "as_name": "license" },
+    { "alias": "d", "property": "id", "as_name": "dataset" }
+  ],
+  "order_by": { "alias": "model", "descending": false }
+}
