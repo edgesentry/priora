@@ -20,6 +20,7 @@ use crate::search::github_repositories_query_url;
 use crate::skipped::{read_skipped_table, SkipReason, SkippedCandidate};
 
 use super::scheduled_support::*;
+use super::support::{github_readme_api_url, github_readme_json, github_readme_json_bytes};
 
 pub(super) const DATASET_SHA: &str = DATASET_SHA_FOR_TESTS;
 pub(super) const MODEL_SHA: &str = "7777777777777777777777777777777777777777";
@@ -61,8 +62,8 @@ pub(super) type Intercept = Arc<
 
 pub(super) struct Run {
     pub(super) out: String,
-    result: Result<ScheduledCollectionResult, String>,
-    log: Vec<String>,
+    pub(super) result: Result<ScheduledCollectionResult, String>,
+    pub(super) log: Vec<String>,
     time: SharedTime,
     _guards: Vec<TempDirGuard>,
     _response_guard: ScheduledResponseHookGuard,
@@ -199,7 +200,7 @@ pub(super) fn model_card_url(id: &str) -> String {
 }
 
 pub(super) fn repo_readme_url(id: &str) -> String {
-    format!("https://raw.githubusercontent.com/{id}/{REPO_SHA}/README.md")
+    github_readme_api_url(id, REPO_SHA)
 }
 
 pub(super) fn menagerie_readme_url(dir: &str) -> String {
@@ -351,7 +352,10 @@ pub(super) fn gbk_model_github_and_menagerie_readmes_are_skipped_while_siblings_
         );
         responses.insert(
             repo_readme_url(id),
-            response(200, "URDF model for SO-101.\n"),
+            response(
+                200,
+                github_readme_json("README.md", "URDF model for SO-101.\n"),
+            ),
         );
         responses.insert(
             format!("https://raw.githubusercontent.com/{id}/{REPO_SHA}/LICENSE"),
@@ -360,7 +364,10 @@ pub(super) fn gbk_model_github_and_menagerie_readmes_are_skipped_while_siblings_
     }
     responses.insert(
         repo_readme_url(&repos[0]),
-        bytes_response(200, gbk_text_bytes("URDF ")),
+        response(
+            200,
+            github_readme_json_bytes("README.md", &gbk_text_bytes("URDF ")),
+        ),
     );
     serve_menagerie_root(&mut responses, &["gbk_asset", "ok_asset"]);
     for dir in ["gbk_asset", "ok_asset"] {

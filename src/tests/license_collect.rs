@@ -375,6 +375,7 @@ fn assert_so101_ros_physical_ai_linkage(tag: &str, readme: &str, expect_describe
     let fetched = FetchedRepo {
         full_name: "legalaspro/so101-ros-physical-ai".to_owned(),
         sha: sha.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: readme.to_owned(),
         license: Some(license.to_owned()),
     };

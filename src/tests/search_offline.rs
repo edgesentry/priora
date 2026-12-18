@@ -65,9 +65,9 @@ fn a_full_cap_offline_live_search_stays_within_the_documented_request_budget() {
         GITHUB_REST_REQUESTS_CEILING,
     );
 
-    // The six requests the worst-case comment documents, exactly: the
-    // two pinned revisions, the one search, and one revision HEAD per
-    // repository at the cap's ceiling.
+    // The nine requests the worst-case comment documents, exactly: the
+    // two pinned revisions, the one search, and one revision HEAD plus one
+    // README resolution per repository at the cap's ceiling.
     let definition = load_committed_search().expect("the committed search should load");
     let mut expected_rest = vec![
         "https://api.github.com/repos/TheRobotStudio/SO-ARM100/commits/HEAD".to_owned(),
@@ -77,6 +77,9 @@ fn a_full_cap_offline_live_search_stays_within_the_documented_request_budget() {
         "https://api.github.com/repos/someone/so101-urdf-a/commits/HEAD".to_owned(),
         "https://api.github.com/repos/someone/so101-urdf-b/commits/HEAD".to_owned(),
         "https://api.github.com/repos/someone/so101-urdf-c/commits/HEAD".to_owned(),
+        github_readme_api_url("someone/so101-urdf-a", WIDENED_ASSET_SHA),
+        github_readme_api_url("someone/so101-urdf-b", WIDENED_ASSET_SHA),
+        github_readme_api_url("someone/so101-urdf-c", WIDENED_ASSET_SHA),
     ];
     rest_requests.sort();
     expected_rest.sort();
@@ -86,15 +89,15 @@ fn a_full_cap_offline_live_search_stays_within_the_documented_request_budget() {
     );
 
     // raw.githubusercontent.com file fetches are recorded — the three
-    // pinned files plus a README and a LICENSE per search repository —
-    // but their host is not api.github.com, so none of them counted
-    // against the REST ceiling above.
+    // pinned files plus a LICENSE per search repository — but their host
+    // is not api.github.com, so none of them counted against the REST
+    // ceiling above.
     let raw_files = first_run
         .iter()
         .filter(|url| url_host(url) == "raw.githubusercontent.com")
         .count();
     assert_eq!(
-        raw_files, 9,
+        raw_files, 6,
         "the documented raw file fetches, none of them a REST request"
     );
 
@@ -116,7 +119,7 @@ fn a_full_cap_offline_live_search_stays_within_the_documented_request_budget() {
     assert_eq!(
         first_run.len(),
         57,
-        "the whole documented worst case: 6 GitHub REST + 15 Hugging Face API + 27 resolver + 9 raw"
+        "the whole documented worst case: 9 GitHub REST + 15 Hugging Face API + 27 resolver + 6 raw"
     );
 
     // The guard's drop restores the curl default, so no later run can
@@ -248,6 +251,7 @@ fn a_readme_named_asset_without_the_spelling_still_gets_its_dispute_edge() {
     let unnamed = FetchedRepo {
         full_name: "someone/robot-description".to_owned(),
         sha: WIDENED_ASSET_SHA.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: UNNAMED_ASSET_README.to_owned(),
         license: None,
     };
@@ -267,6 +271,7 @@ fn a_readme_named_asset_without_the_spelling_still_gets_its_dispute_edge() {
     let linked = FetchedRepo {
         full_name: "someone/linked-asset".to_owned(),
         sha: WIDENED_ASSET_SHA.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: LINKED_ASSET_README.to_owned(),
         license: None,
     };

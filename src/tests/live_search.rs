@@ -323,6 +323,7 @@ fn a_repository_without_asset_evidence_is_fetched_but_not_an_asset() {
     let plain = FetchedRepo {
         full_name: "someone/plain-repo".to_owned(),
         sha: WIDENED_ASSET_SHA.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: "Just some code.".to_owned(),
         license: Some(APACHE_HEADER.to_owned()),
     };
@@ -337,6 +338,7 @@ fn a_repository_without_asset_evidence_is_fetched_but_not_an_asset() {
     let no_name = FetchedRepo {
         full_name: "someone/other-urdf".to_owned(),
         sha: WIDENED_ASSET_SHA.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: "A URDF model of another arm.".to_owned(),
         license: None,
     };
@@ -348,6 +350,7 @@ fn a_repository_without_asset_evidence_is_fetched_but_not_an_asset() {
     let admitted = FetchedRepo {
         full_name: "someone/so101-urdf".to_owned(),
         sha: WIDENED_ASSET_SHA.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: WIDENED_ASSET_README.to_owned(),
         license: None,
     };
@@ -531,6 +534,7 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
     let asset = FetchedRepo {
         full_name: "someone/so101-urdf".to_owned(),
         sha: WIDENED_ASSET_SHA.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: WIDENED_ASSET_README.to_owned(),
         license: None,
     };
@@ -543,6 +547,7 @@ fn a_widened_search_slice_answers_the_unlinked_with_conflict_rows() {
     let plain = FetchedRepo {
         full_name: "someone/plain-repo".to_owned(),
         sha: WIDENED_ASSET_SHA.to_owned(),
+        readme_path: "README.md".to_owned(),
         readme: "Just some code.".to_owned(),
         license: Some(APACHE_HEADER.to_owned()),
     };
