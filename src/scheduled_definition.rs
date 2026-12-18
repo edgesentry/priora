@@ -3,7 +3,7 @@ use crate::scheduled::{
     SCHEDULED_GITHUB_REPOSITORIES_CEILING, SCHEDULED_GITHUB_REQUEST_CAP, SCHEDULED_GITHUB_SEARCHES,
     SCHEDULED_HF_DATASETS_CEILING, SCHEDULED_HF_DATASET_SEARCHES, SCHEDULED_HF_MODELS_CEILING,
     SCHEDULED_HF_MODEL_SEARCHES, SCHEDULED_HF_REQUEST_CAP, SCHEDULED_MENAGERIE_ASSETS_CEILING,
-    SCHEDULED_MENAGERIE_REQUEST_CAP, SCHEDULED_REQUEST_CAP,
+    SCHEDULED_MENAGERIE_REQUEST_CAP, SCHEDULED_REQUEST_CAP, SCHEDULED_WALL_CLOCK_BUDGET,
 };
 use crate::search::safe_repository_id;
 
@@ -98,6 +98,7 @@ pub(crate) struct ScheduledMenagerie {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct ScheduledDefinition {
     pub(crate) request_cap: usize,
+    pub(crate) wall_clock_budget_secs: u64,
     pub(crate) hf_request_cap: usize,
     pub(crate) github_request_cap: usize,
     pub(crate) hf_datasets: Vec<ScheduledQuery>,
@@ -119,6 +120,7 @@ struct CeilingProfile {
     github_request_cap: usize,
     menagerie_request_cap: usize,
     total_request_cap: usize,
+    wall_clock_budget_cap: u64,
 }
 
 fn medium_profile() -> CeilingProfile {
@@ -134,6 +136,7 @@ fn medium_profile() -> CeilingProfile {
         github_request_cap: SCHEDULED_GITHUB_REQUEST_CAP,
         menagerie_request_cap: SCHEDULED_MENAGERIE_REQUEST_CAP,
         total_request_cap: SCHEDULED_REQUEST_CAP,
+        wall_clock_budget_cap: SCHEDULED_WALL_CLOCK_BUDGET,
     }
 }
 
@@ -150,6 +153,7 @@ fn large_profile() -> CeilingProfile {
         github_request_cap: LARGE_GITHUB_REQUEST_CAP,
         menagerie_request_cap: LARGE_MENAGERIE_REQUEST_CAP,
         total_request_cap: LARGE_REQUEST_CAP,
+        wall_clock_budget_cap: 120 * 60,
     }
 }
 
@@ -275,6 +279,38 @@ fn read_capped_request_cap(
     Ok(value)
 }
 
+fn read_wall_clock_budget(
+    doc: &Json,
+    ceilings: &CeilingProfile,
+    path: &str,
+) -> Result<u64, String> {
+    let Some(raw) = doc.get("wall_clock_budget_secs") else {
+        return Ok(SCHEDULED_WALL_CLOCK_BUDGET);
+    };
+    let Json::Num(number) = raw else {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a wall_clock_budget_secs that is not a number"
+        ));
+    };
+    let value = number.parse::<u64>().map_err(|_| {
+        format!(
+            "error: scheduled search definition '{path}' names a wall_clock_budget_secs of {number}, which is not a whole number"
+        )
+    })?;
+    let cap = ceilings.wall_clock_budget_cap;
+    if value == 0 {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a wall_clock_budget_secs of 0 seconds; a positive budget within the profile cap of {cap} seconds is required"
+        ));
+    }
+    if value > cap {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a wall_clock_budget_secs of {value} seconds, over the profile cap of {cap} seconds"
+        ));
+    }
+    Ok(value)
+}
+
 fn read_menagerie(
     doc: &Json,
     ceilings: &CeilingProfile,
@@ -322,6 +358,7 @@ pub(crate) fn load_scheduled_definition(
         .map_err(|error| format!("error: invalid scheduled search definition '{path}': {error}"))?;
     let ceilings = read_profile(&doc, path)?;
     let request_cap = read_capped_request_cap(&doc, "total", ceilings.total_request_cap, path)?;
+    let wall_clock_budget_secs = read_wall_clock_budget(&doc, &ceilings, path)?;
     let hf = doc.get("huggingface").ok_or_else(|| {
         format!("error: scheduled search definition '{path}' names no 'huggingface' search")
     })?;
@@ -342,6 +379,7 @@ pub(crate) fn load_scheduled_definition(
     }
     Ok(ScheduledDefinition {
         request_cap,
+        wall_clock_budget_secs,
         hf_request_cap,
         github_request_cap,
         hf_datasets: read_queries(

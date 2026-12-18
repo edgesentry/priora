@@ -107,11 +107,9 @@ pub(crate) fn collect_search_scheduled(
             github: definition.github_request_cap,
             mujoco_menagerie: definition.mujoco_menagerie.request_cap,
         };
-        let _context = install_scheduled_context(ScheduledContext::production(
-            token,
-            definition.request_cap,
-            budgets,
-        ));
+        let mut context = ScheduledContext::production(token, definition.request_cap, budgets);
+        context.wall_clock_budget_secs = definition.wall_clock_budget_secs;
+        let _context = install_scheduled_context(context);
         scheduled_search_write_parquet_with_definition(&tables, definition)?;
     }
     collect_search_from_parquet(&tables, bundle_dir, snapshot_id)

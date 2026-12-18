@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::live::TempDirGuard;
-use crate::scheduled::{SCHEDULED_TIMEOUT_MAX_RETRIES, SCHEDULED_WALL_CLOCK_BUDGET};
+use crate::scheduled::SCHEDULED_TIMEOUT_MAX_RETRIES;
 pub(crate) use crate::scheduled_parallel::{install_scheduled_context, ScheduledContext};
 #[cfg(test)]
 pub(crate) use crate::scheduled_parallel::{
@@ -460,9 +460,16 @@ fn sleep_outside_context_lock(wait: u64) {
 }
 
 fn check_retry_wait(url: &str, wait: u64, elapsed: u64) -> Result<(), String> {
-    if elapsed.saturating_add(wait) > SCHEDULED_WALL_CLOCK_BUDGET {
+    let budget = with_scheduled_context(|context| context.wall_clock_budget_secs)
+        .expect("scheduled context");
+    if elapsed.saturating_add(wait) > budget {
+        let budget_text = if budget % 60 == 0 {
+            format!("{}-minute wall-clock budget", budget / 60)
+        } else {
+            "wall-clock budget".to_owned()
+        };
         let error = format!(
-            "error: scheduled collection cannot wait {wait}s for '{url}' within its 15-minute wall-clock budget ({SCHEDULED_WALL_CLOCK_BUDGET} seconds)"
+            "error: scheduled collection cannot wait {wait}s for '{url}' within its {budget_text} ({budget} seconds)"
         );
         remember_fatal(&error);
         return Err(error);

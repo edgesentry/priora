@@ -85,6 +85,7 @@ fn serve_menagerie_root_empty(map: &mut ResponseMap) {
 fn pagination_definition(limit: usize) -> ScheduledDefinition {
     ScheduledDefinition {
         request_cap: SCHEDULED_REQUEST_CAP,
+        wall_clock_budget_secs: crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET,
         hf_request_cap: SCHEDULED_REQUEST_CAP,
         github_request_cap: SCHEDULED_REQUEST_CAP,
         hf_datasets: vec![ScheduledQuery {
@@ -234,6 +235,7 @@ fn pagination_stops_at_the_item_cap_and_records_truncation() {
 fn oversized_definition() -> ScheduledDefinition {
     ScheduledDefinition {
         request_cap: SCHEDULED_REQUEST_CAP,
+        wall_clock_budget_secs: crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET,
         hf_request_cap: SCHEDULED_REQUEST_CAP,
         github_request_cap: SCHEDULED_REQUEST_CAP,
         hf_datasets: vec![ScheduledQuery {
