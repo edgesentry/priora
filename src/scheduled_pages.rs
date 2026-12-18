@@ -1,6 +1,7 @@
 use crate::live::fetch_text;
 use crate::scheduled_fetch::{
-    is_timeout_error, is_transient_transport_error, is_unavailable_http_error, scheduled_next_link,
+    is_timeout_error, is_transient_transport_error, is_unavailable_http_error,
+    is_wall_clock_budget_error, scheduled_next_link,
 };
 
 // ---- cursor pagination for scheduled listing requests ----
@@ -12,6 +13,7 @@ use crate::scheduled_fetch::{
 // page is one counted request against the same per-source budget; when the
 // budget is exhausted the fetch error stays fatal, exactly as before.
 
+#[derive(Clone)]
 pub(crate) struct ListingPages {
     pub(crate) entries: Vec<String>,
     // A next cursor remained unfollowed (item cap reached) or a page fetch
@@ -39,6 +41,7 @@ pub(crate) fn fetch_listing_pages(
                     || is_timeout_error(&error)
                     || is_transient_transport_error(&error)
                     || is_unavailable_http_error(&error)
+                    || is_wall_clock_budget_error(&error)
                 {
                     return Err(error);
                 }

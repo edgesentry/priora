@@ -43,6 +43,7 @@ fn dataset_definition(count: usize) -> ScheduledDefinition {
             repository: "google-deepmind/mujoco_menagerie".to_owned(),
             limit: 1,
         },
+        max_items: None,
     }
 }
 

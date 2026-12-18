@@ -234,6 +234,15 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         "scheduled_definition.rs",
         include_str!("scheduled_definition.rs"),
     ),
+    (
+        "scheduled_checkpoint.rs",
+        include_str!("scheduled_checkpoint.rs"),
+    ),
+    ("scheduled_items.rs", include_str!("scheduled_items.rs")),
+    (
+        "scheduled_menagerie.rs",
+        include_str!("scheduled_menagerie.rs"),
+    ),
     ("scheduled_pages.rs", include_str!("scheduled_pages.rs")),
     (
         "scheduled_parallel.rs",

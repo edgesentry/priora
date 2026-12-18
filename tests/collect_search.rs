@@ -410,7 +410,7 @@ fn wrong_argument_count_fails_cleanly() {
         ),
         (
             vec!["collect-search", "a", "b", "c", "d"],
-            "'collect-search' needs exactly three arguments",
+            "unexpected collect-search option 'd'",
         ),
         (
             vec!["collect-search", "live"],

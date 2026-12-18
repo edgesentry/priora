@@ -332,7 +332,7 @@ Usage: priora [OPTIONS]
        priora publish-layout <BUNDLE_DIR> <OUT_DIR>
        priora publish-upload-plan <TREE_DIR>
        priora compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
-       priora collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID> [--definition <PATH>]
+       priora collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID> [--definition <PATH>] [--max-items <N>] [--state-dir <DIR>]
        priora preflight [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
@@ -391,11 +391,18 @@ Commands:
   compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
                                         Compare two static bundles (local directories or
                                         static HTTP URLs) in-process with no query server
-  collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID> [--definition <PATH>]
+  collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID> [--definition <PATH>] [--max-items <N>] [--state-dir <DIR>]
                                         Emit a versioned static bundle from recorded tables or live search;
                                         scheduled runs searches/so101-scheduled.json with PRIORA_GITHUB_TOKEN and a 950-request cap;
                                         its default wall-clock budget is 15 minutes; a definition may set wall_clock_budget_secs;
-                                        --definition <PATH> selects another validated scheduled search definition
+                                        --definition <PATH> selects another validated scheduled search definition;
+                                        --max-items <N> stops the scheduled collection cleanly after N non-pinned
+                                        search items with a valid partial bundle (overriding the definition's
+                                        optional max_items), and exhausting the wall-clock budget stops it the
+                                        same way; --state-dir <DIR> keeps the staged pins and an atomic
+                                        checkpoint.json under DIR so an interrupted or partial run resumes
+                                        without re-fetching what it already collected (the checkpoint belongs
+                                        to one scheduled definition and refuses any other)
   preflight <BUNDLE_DIR> <OVERLAY.json>
                                         Join a bundle with a local overlay in-process and print
                                         affected public assets, models, evaluation links, and
