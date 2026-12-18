@@ -48,8 +48,14 @@
         "fps_typed": "string",
         "camera_keys": "string",
         "action_names": "string",
+        "action_names_omitted": "boolean",
+        "action_names_count": "integer",
+        "action_names_bytes": "integer",
         "action_shape": "string",
         "state_names": "string",
+        "state_names_omitted": "boolean",
+        "state_names_count": "integer",
+        "state_names_bytes": "integer",
         "state_shape": "string"
       },
       "unique_properties": []

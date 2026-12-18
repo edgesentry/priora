@@ -11,6 +11,7 @@ mod large_support;
 mod license_collect;
 mod live_ask;
 mod live_search;
+mod oversized_names;
 mod parquet_bytes;
 mod proptest_bundle;
 mod proptest_conflict;

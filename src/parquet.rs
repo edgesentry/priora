@@ -16,6 +16,7 @@ use crate::json::{text, Json};
 pub(crate) use crate::parquet_tasks::{
     read_table_bytes, read_table_bytes_with_columns, read_table_column_names_bytes,
 };
+pub(crate) use crate::typed_columns::{TYPED_BOOLEAN_COLUMNS, TYPED_INTEGER_COLUMNS};
 
 // ---- parquet: priora's graph tables and optional skip sidecar ----
 //
@@ -34,16 +35,9 @@ pub(crate) use crate::parquet_tasks::{
 // different value. Any other non-string column is an error, as today.
 const TYPED_NUMBER_COLUMN: &str = "fps_typed";
 
-// Columns the tables carry as typed 64-bit integers rather than UTF-8 strings:
-// the nodes writer emits them as optional Parquet INT64 parsed from the stored
-// integer text, and every reader renders the INT64 back to base-10 text.
-pub(crate) const TYPED_INTEGER_COLUMNS: [&str; 2] = ["total_episodes", "total_tasks"];
-
 pub(crate) fn is_typed_integer_column(name: &str) -> bool {
     TYPED_INTEGER_COLUMNS.contains(&name)
 }
-
-pub(crate) const TYPED_BOOLEAN_COLUMNS: [&str; 1] = ["tasks_omitted"];
 
 pub(crate) fn is_typed_boolean_column(name: &str) -> bool {
     TYPED_BOOLEAN_COLUMNS.contains(&name)
