@@ -29,6 +29,7 @@ fn dataset_ids(prefix: &str, count: usize) -> Vec<String> {
 fn dataset_definition(count: usize) -> ScheduledDefinition {
     ScheduledDefinition {
         request_cap: SCHEDULED_REQUEST_CAP,
+        wall_clock_budget_secs: crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET,
         hf_request_cap: SCHEDULED_REQUEST_CAP,
         github_request_cap: SCHEDULED_REQUEST_CAP,
         hf_datasets: vec![ScheduledQuery {

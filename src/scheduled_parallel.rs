@@ -19,6 +19,7 @@ type SharedScheduledContext = Arc<Mutex<ScheduledContext>>;
 pub(crate) struct ScheduledContext {
     pub(crate) token: String,
     pub(crate) request_budget: usize,
+    pub(crate) wall_clock_budget_secs: u64,
     pub(crate) requests: usize,
     pub(crate) source_budgets: SourceBudgets,
     pub(crate) hf_requests: usize,
@@ -53,6 +54,7 @@ impl ScheduledContext {
         Self {
             token,
             request_budget,
+            wall_clock_budget_secs: crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET,
             requests: 0,
             source_budgets,
             hf_requests: 0,
@@ -102,6 +104,7 @@ impl ScheduledContext {
         Self {
             token: token.to_owned(),
             request_budget,
+            wall_clock_budget_secs: crate::scheduled::SCHEDULED_WALL_CLOCK_BUDGET,
             requests: 0,
             source_budgets,
             hf_requests: 0,

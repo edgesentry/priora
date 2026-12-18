@@ -26,6 +26,7 @@ mod scheduled_support;
 mod scheduled_timeouts;
 mod scheduled_transport_retry;
 mod scheduled_unavailable;
+mod scheduled_wall_clock_budget;
 mod scheduled_windows;
 mod search_offline;
 mod support;
