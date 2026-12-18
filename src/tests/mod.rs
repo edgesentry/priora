@@ -4,6 +4,7 @@ mod derived_from;
 mod emit;
 mod json_nesting;
 mod large_demo;
+mod large_hf_redirect_budget;
 mod large_scheduled;
 mod large_snapshot;
 mod large_support;

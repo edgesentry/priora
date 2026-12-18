@@ -1,9 +1,9 @@
 {
   "profile": "large",
   "wall_clock_budget_secs": 3600,
-  "request_cap": 101057,
+  "request_cap": 175314,
   "huggingface": {
-    "request_cap": 100419,
+    "request_cap": 174676,
     "datasets": [
       {
         "query": "lerobot",

@@ -467,12 +467,13 @@ fn large_definition_full_cap_request_arithmetic_fits_the_named_source_caps() {
         .map(|query| query.limit)
         .sum();
 
-    let hf_requests = 4
-        + 7
-        + 4 * dataset_items
-        + 2 * model_items
+    let hf_api_requests = 4
+        + dataset_items
+        + model_items
         + listing_pages(&definition.hf_datasets)
         + listing_pages(&definition.hf_models);
+    let hf_resolver_requests = 7 + 3 * dataset_items + model_items;
+    let hf_requests = hf_api_requests + 2 * hf_resolver_requests;
     let github_requests =
         2 + 3 + 3 * repository_items + listing_pages(&definition.github_repositories);
     let menagerie_requests = 2 + 2 * definition.mujoco_menagerie.limit;

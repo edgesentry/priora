@@ -20,11 +20,13 @@ use crate::search::safe_repository_id;
 // datasets across many robot families within one counted request budget. The
 // request arithmetic mirrors the medium profile: four requests per dataset
 // (API record, README, info.json and tasks.parquet), two per model (API
-// record and README), three per GitHub repository (HEAD, README and LICENSE),
-// and two per menagerie asset (README and LICENSE), plus the pinned sources,
-// listing pages, and per-source redirect/retry headroom. A conservative
-// 100-entry listing page keeps the budget valid when a host paginates a
-// larger requested limit; the extra query count covers partial pages.
+// record and README), three per GitHub repository (HEAD, README and
+// LICENSE), and two per menagerie asset (README and LICENSE), plus the pinned
+// sources, listing pages, and per-source redirect/retry headroom. Each
+// Hugging Face resolver file costs one redirect hop that is counted against
+// the request budget. A conservative 100-entry listing page keeps the budget
+// valid when a host paginates a larger requested limit; the extra query count
+// covers partial pages.
 pub(crate) const LARGE_HF_DATASET_SEARCHES: usize = 32;
 pub(crate) const LARGE_HF_MODEL_SEARCHES: usize = 12;
 pub(crate) const LARGE_GITHUB_SEARCHES: usize = 12;
@@ -56,8 +58,9 @@ pub(crate) const LARGE_HF_API_REQUESTS: usize = 4
     + LARGE_HF_MODELS_CEILING;
 pub(crate) const LARGE_HF_RESOLVER_REQUESTS: usize =
     7 + 3 * LARGE_HF_DATASETS_CEILING + LARGE_HF_MODELS_CEILING;
+pub(crate) const LARGE_HF_RESOLVER_REDIRECT_HOPS: usize = LARGE_HF_RESOLVER_REQUESTS;
 pub(crate) const LARGE_HF_NOMINAL_REQUESTS: usize =
-    LARGE_HF_API_REQUESTS + LARGE_HF_RESOLVER_REQUESTS;
+    LARGE_HF_API_REQUESTS + LARGE_HF_RESOLVER_REQUESTS + LARGE_HF_RESOLVER_REDIRECT_HOPS;
 pub(crate) const LARGE_HF_HEADROOM: usize = LARGE_HF_NOMINAL_REQUESTS / 10;
 pub(crate) const LARGE_HF_REQUEST_CAP: usize = LARGE_HF_NOMINAL_REQUESTS + LARGE_HF_HEADROOM;
 
