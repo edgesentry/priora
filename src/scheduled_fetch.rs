@@ -11,7 +11,8 @@ pub(crate) use crate::scheduled_parallel::{
     install_scheduled_response_hook, ScheduledContextGuard, ScheduledResponseHookGuard,
 };
 use crate::scheduled_parallel::{
-    scheduled_context_installed, scheduled_timeout_skip_cap, scheduled_unavailable_item_skip_cap,
+    scheduled_context_installed, scheduled_timeout_skip_cap,
+    scheduled_transient_transport_skip_cap, scheduled_unavailable_item_skip_cap,
     with_scheduled_context,
 };
 
@@ -24,6 +25,8 @@ use crate::scheduled_parallel::{
 const MAX_ATTEMPTS: usize = 3;
 const OVERSIZED_MARKER: &str = "scheduled response over the 5000000-byte file-size cap";
 const TIMEOUT_MARKER: &str = "scheduled remote request timed out";
+const TRANSIENT_TRANSPORT_MARKER: &str =
+    "scheduled remote request failed with a transient transport error";
 static NEXT_CURL_TEMP: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn oversized_error(url: &str) -> String {
@@ -40,6 +43,26 @@ pub(crate) fn timeout_error(url: &str) -> String {
 
 pub(crate) fn is_timeout_error(error: &str) -> bool {
     error.contains(TIMEOUT_MARKER)
+}
+
+// Maps a failed curl exit status to its scheduled marker error. Exit 28 is a
+// timeout, exit 63 is the file-size cap, and exits 6, 7, 35, 52 and 56 are
+// transient DNS/transport failures. Every other exit keeps the raw message.
+pub(crate) fn curl_exit_error(url: &str, code: Option<i32>) -> Option<String> {
+    match code {
+        Some(28) => Some(timeout_error(url)),
+        Some(63) => Some(oversized_error(url)),
+        Some(6 | 7 | 35 | 52 | 56) => Some(transient_transport_error(url)),
+        _ => None,
+    }
+}
+
+pub(crate) fn transient_transport_error(url: &str) -> String {
+    format!("error: cannot fetch '{url}': {TRANSIENT_TRANSPORT_MARKER}")
+}
+
+pub(crate) fn is_transient_transport_error(error: &str) -> bool {
+    error.contains(TRANSIENT_TRANSPORT_MARKER)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -295,11 +318,8 @@ fn curl_fetch(url: &str, token: &str) -> Result<ScheduledResponse, String> {
         .wait_with_output()
         .map_err(|error| format!("error: cannot wait for curl for '{url}': {error}"))?;
     if !output.status.success() {
-        if output.status.code() == Some(28) {
-            return Err(timeout_error(url));
-        }
-        if output.status.code() == Some(63) {
-            return Err(oversized_error(url));
+        if let Some(error) = curl_exit_error(url, output.status.code()) {
+            return Err(error);
         }
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!(
@@ -584,8 +604,8 @@ fn fetch_scheduled_bytes(first_url: &str) -> Result<Vec<u8>, String> {
     Ok(fetch_scheduled_response(first_url)?.into_bytes())
 }
 
-fn sleep_before_timeout_retry(url: &str, timeout_retries: usize) -> Result<(), String> {
-    let wait = (1u64 << (timeout_retries - 1)).min(4);
+fn sleep_before_transport_retry(url: &str, retries: usize) -> Result<(), String> {
+    let wait = (1u64 << (retries - 1)).min(4);
     let elapsed = with_scheduled_context(|context| {
         let now = (context.now)();
         now.saturating_sub(context.started_at)
@@ -596,21 +616,24 @@ fn sleep_before_timeout_retry(url: &str, timeout_retries: usize) -> Result<(), S
     Ok(())
 }
 
-fn fetch_item_with_timeout_retries<T>(
+fn fetch_with_transport_retries<T>(
     url: &str,
+    retry_timeouts: bool,
     fetch: impl Fn(&str) -> Result<T, String>,
 ) -> Result<T, String> {
-    let mut timeout_retries = 0;
+    let mut retries = 0;
     loop {
         match fetch(url) {
             Err(error)
-                if is_timeout_error(&error) && timeout_retries < SCHEDULED_TIMEOUT_MAX_RETRIES =>
+                if retries < SCHEDULED_TIMEOUT_MAX_RETRIES
+                    && (is_transient_transport_error(&error)
+                        || (retry_timeouts && is_timeout_error(&error))) =>
             {
-                timeout_retries += 1;
+                retries += 1;
                 if let Some(fatal) = scheduled_context_failure() {
                     return Err(fatal);
                 }
-                sleep_before_timeout_retry(url, timeout_retries)?;
+                sleep_before_transport_retry(url, retries)?;
             }
             result => return result,
         }
@@ -618,7 +641,7 @@ fn fetch_item_with_timeout_retries<T>(
 }
 
 pub(crate) fn scheduled_fetch_item_text(url: &str) -> Result<String, String> {
-    fetch_item_with_timeout_retries(url, fetch_scheduled)
+    fetch_with_transport_retries(url, true, fetch_scheduled)
 }
 
 pub(crate) fn record_timeout_skip(url: &str) -> Result<(), String> {
@@ -638,6 +661,25 @@ pub(crate) fn record_timeout_skip(url: &str) -> Result<(), String> {
         Ok(())
     })
     .expect("scheduled timeout skips require a scheduled context")
+}
+
+pub(crate) fn record_transient_transport_skip(url: &str) -> Result<(), String> {
+    let cap = scheduled_transient_transport_skip_cap();
+    with_scheduled_context(|context| {
+        if let Some(error) = &context.fatal_error {
+            return Err(error.clone());
+        }
+        context.transient_transport_skips += 1;
+        if context.transient_transport_skips > cap {
+            let error = format!(
+                "error: scheduled collection exceeds its {cap}-item transient-transport-skip cap at '{url}'"
+            );
+            context.fatal_error = Some(error.clone());
+            return Err(error);
+        }
+        Ok(())
+    })
+    .expect("scheduled transient transport skips require a scheduled context")
 }
 
 pub(crate) fn record_unavailable_item_skip(url: &str) -> Result<(), String> {
@@ -660,12 +702,12 @@ pub(crate) fn record_unavailable_item_skip(url: &str) -> Result<(), String> {
 }
 
 pub(crate) fn scheduled_fetch_text(url: &str) -> Option<Result<String, String>> {
-    scheduled_context_installed().then(|| fetch_scheduled(url))
+    scheduled_context_installed().then(|| fetch_with_transport_retries(url, false, fetch_scheduled))
 }
 
 pub(crate) fn scheduled_fetch_bytes(url: &str) -> Option<Result<Vec<u8>, String>> {
     scheduled_context_installed()
-        .then(|| fetch_item_with_timeout_retries(url, fetch_scheduled_bytes))
+        .then(|| fetch_with_transport_retries(url, true, fetch_scheduled_bytes))
 }
 
 pub(crate) fn scheduled_redact_error(error: String) -> String {

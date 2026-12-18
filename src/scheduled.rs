@@ -13,9 +13,10 @@ use crate::parquet::{conflicts_table, edges_table, nodes_table, table_rows, writ
 use crate::rebuild::rebuild_scheduled_document;
 use crate::robot_profile::{profile_by_id, profile_for_robot_type, ROBOT_PROFILES};
 use crate::scheduled_fetch::{
-    is_oversized_error, is_timeout_error, record_timeout_skip, record_unavailable_item_skip,
-    scheduled_context_failure, scheduled_fetch_item_text, scheduled_redact_error,
-    scheduled_retrieved_at, unavailable_hf_item_status, unavailable_hf_metadata_status,
+    is_oversized_error, is_timeout_error, is_transient_transport_error, record_timeout_skip,
+    record_transient_transport_skip, record_unavailable_item_skip, scheduled_context_failure,
+    scheduled_fetch_item_text, scheduled_redact_error, scheduled_retrieved_at,
+    unavailable_hf_item_status, unavailable_hf_metadata_status,
 };
 use crate::scheduled_pages::fetch_listing_pages;
 use crate::scheduled_parallel::scheduled_try_for_each_window;
@@ -39,6 +40,7 @@ pub(crate) const SCHEDULED_FETCH_CONCURRENCY: usize = 8;
 pub(crate) const SCHEDULED_FETCH_WINDOW_SIZE: usize = 256;
 pub(crate) const SCHEDULED_TIMEOUT_MAX_RETRIES: usize = 2;
 pub(crate) const SCHEDULED_MAX_TIMEOUT_SKIPS: usize = 25;
+pub(crate) const SCHEDULED_MAX_TRANSIENT_TRANSPORT_SKIPS: usize = 25;
 pub(crate) const SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS: usize = 100;
 const PINNED_MENAGERIE_ASSET: &str = "robotstudio_so101";
 
@@ -157,12 +159,24 @@ impl ScheduledItemOutcome {
     }
 }
 
-fn timeout_item_outcome(id: &str, url: &str) -> Result<ScheduledItemOutcome, String> {
-    record_timeout_skip(url)?;
+fn retryable_transport_error(error: &str) -> bool {
+    is_timeout_error(error) || is_transient_transport_error(error)
+}
+
+fn transport_item_outcome(
+    id: &str,
+    url: &str,
+    error: &str,
+) -> Result<ScheduledItemOutcome, String> {
+    let reason = if is_timeout_error(error) {
+        record_timeout_skip(url)?;
+        SkipReason::TimedOutRemoteRequest
+    } else {
+        record_transient_transport_skip(url)?;
+        SkipReason::TransientTransportError
+    };
     Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
-        id,
-        url,
-        SkipReason::TimedOutRemoteRequest,
+        id, url, reason,
     )?))
 }
 
@@ -224,8 +238,8 @@ fn record_readme_robot_profiles(readme: &str, referenced_robots: &mut BTreeSet<&
 fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcome, String> {
     let api_url = format!("https://huggingface.co/api/datasets/{repo}");
     let api_body = match scheduled_fetch_item_text(&api_url) {
-        Err(error) if is_timeout_error(&error) => {
-            return timeout_item_outcome(repo, &api_url);
+        Err(error) if retryable_transport_error(&error) => {
+            return transport_item_outcome(repo, &api_url, &error);
         }
         Err(error) if is_oversized_error(&error) => {
             return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
@@ -256,14 +270,14 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
     if let Some(url) = unavailable_metadata_url {
         return unavailable_item_outcome(repo, url);
     }
-    let timed_out_metadata_url = [(&card_result, &card_url), (&info_result, &info_url)]
+    let transport_metadata_failure = [(&card_result, &card_url), (&info_result, &info_url)]
         .into_iter()
         .find_map(|(result, url)| match result {
-            Err(error) if is_timeout_error(error) => Some(url),
+            Err(error) if retryable_transport_error(error) => Some((url, error)),
             _ => None,
         });
-    if let Some(url) = timed_out_metadata_url {
-        return timeout_item_outcome(repo, url);
+    if let Some((url, error)) = transport_metadata_failure {
+        return transport_item_outcome(repo, url, error);
     }
     let oversized_metadata_url = [(&card_result, &card_url), (&info_result, &info_url)]
         .into_iter()
@@ -288,8 +302,8 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
         return Err(error);
     }
     let tasks_bytes = match tasks_result {
-        Err(error) if is_timeout_error(&error) => {
-            return timeout_item_outcome(repo, &tasks_url);
+        Err(error) if retryable_transport_error(&error) => {
+            return transport_item_outcome(repo, &tasks_url, &error);
         }
         Err(error) if is_oversized_error(&error) => {
             outcome.notes.push(SkippedCandidate::new(
@@ -451,8 +465,8 @@ fn collect_models(
             |_, id| {
                 let api_url = format!("https://huggingface.co/api/models/{id}");
                 let api_body = match scheduled_fetch_item_text(&api_url) {
-                    Err(error) if is_timeout_error(&error) => {
-                        return timeout_item_outcome(id, &api_url);
+                    Err(error) if retryable_transport_error(&error) => {
+                        return transport_item_outcome(id, &api_url, &error);
                     }
                     Err(error) if is_oversized_error(&error) => {
                         return Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
@@ -473,8 +487,8 @@ fn collect_models(
                     return Err(error);
                 }
                 let card = match card_result {
-                    Err(error) if is_timeout_error(&error) => {
-                        return timeout_item_outcome(id, &card_url);
+                    Err(error) if retryable_transport_error(&error) => {
+                        return transport_item_outcome(id, &card_url, &error);
                     }
                     Err(error) if is_oversized_error(&error) => None,
                     Err(error) if unavailable_hf_metadata_status(&card_url, &error) => {

@@ -20,17 +20,19 @@ pub enum SkipReason {
     UnconfirmedRobotType,
     OversizedRemoteFile,
     TimedOutRemoteRequest,
+    TransientTransportError,
     UnavailableRemoteItem,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::MissingMetadataFile,
         Self::UnsupportedRepoType,
         Self::SearchTruncated,
         Self::UnconfirmedRobotType,
         Self::OversizedRemoteFile,
         Self::TimedOutRemoteRequest,
+        Self::TransientTransportError,
         Self::UnavailableRemoteItem,
     ];
 
@@ -42,6 +44,7 @@ impl SkipReason {
             Self::UnconfirmedRobotType => "unconfirmed_robot_type",
             Self::OversizedRemoteFile => "oversized_remote_file",
             Self::TimedOutRemoteRequest => "timed_out_remote_request",
+            Self::TransientTransportError => "transient_transport_error",
             Self::UnavailableRemoteItem => "unavailable_remote_item",
         }
     }
@@ -54,6 +57,7 @@ impl SkipReason {
             "unconfirmed_robot_type" => Ok(Self::UnconfirmedRobotType),
             "oversized_remote_file" => Ok(Self::OversizedRemoteFile),
             "timed_out_remote_request" => Ok(Self::TimedOutRemoteRequest),
+            "transient_transport_error" => Ok(Self::TransientTransportError),
             "unavailable_remote_item" => Ok(Self::UnavailableRemoteItem),
             _ => Err(format!("unknown skipped reason code '{code}'")),
         }

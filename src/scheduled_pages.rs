@@ -1,5 +1,7 @@
 use crate::live::fetch_text;
-use crate::scheduled_fetch::{is_timeout_error, is_unavailable_http_error, scheduled_next_link};
+use crate::scheduled_fetch::{
+    is_timeout_error, is_transient_transport_error, is_unavailable_http_error, scheduled_next_link,
+};
 
 // ---- cursor pagination for scheduled listing requests ----
 //
@@ -19,8 +21,9 @@ pub(crate) struct ListingPages {
 
 /// Fetch a listing endpoint page by page. `parse` turns one page body into
 /// the page's item ids. At most `item_cap` ids are accumulated; pagination
-/// stops when the cursor is exhausted, the cap is reached, or a non-timeout
-/// later-page error is recorded as truncation. Any page timeout is fatal.
+/// stops when the cursor is exhausted, the cap is reached, or a later-page
+/// error allows truncation. Timeouts, transient transport failures, and
+/// unavailable statuses are fatal on every page.
 pub(crate) fn fetch_listing_pages(
     first_url: &str,
     item_cap: usize,
@@ -34,12 +37,13 @@ pub(crate) fn fetch_listing_pages(
             Err(error) => {
                 if entries.is_empty()
                     || is_timeout_error(&error)
+                    || is_transient_transport_error(&error)
                     || is_unavailable_http_error(&error)
                 {
                     return Err(error);
                 }
-                // Other later non-timeout failures leave a partial first crawl
-                // rather than no crawl at all: truncation, not a hard failure.
+                // Other later failures leave a partial first crawl rather than
+                // no crawl at all: truncation, not a hard failure.
                 return Ok(ListingPages {
                     entries,
                     truncated: true,
