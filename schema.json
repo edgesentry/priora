@@ -43,6 +43,7 @@
         "robot_type": "string",
         "total_episodes": "integer",
         "total_tasks": "integer",
+        "tasks_omitted": "boolean",
         "fps": "string",
         "fps_typed": "string",
         "camera_keys": "string",

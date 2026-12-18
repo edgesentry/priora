@@ -1,9 +1,10 @@
 //! Source attribution sidecar (`attribution.json`) for published snapshots.
 //!
-//! Names every upstream catalog and collected source node alongside its public
-//! `source_url` and asserted license (`"unasserted"` when the upstream source
-//! declares no license — never guessed). Carries only short, bounded metadata
-//! and never dataset files, videos, weights, or page bodies.
+//! Names every upstream catalog and collected dataset-level source node alongside
+//! its public `source_url` and asserted license (`"unasserted"` when the upstream
+//! source declares no license — never guessed). Shared `Task` nodes are omitted.
+//! Carries only short, bounded metadata and never dataset files, videos, weights,
+//! or page bodies.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -76,6 +77,9 @@ pub fn build_attribution_entries(nodes: &[TableRow]) -> Result<Vec<AttributionEn
         let Some(kind) = cell(row, "kind") else {
             continue;
         };
+        if kind == "Task" {
+            continue;
+        }
         let Some(source_url) = cell(row, "source_url") else {
             continue;
         };
@@ -223,7 +227,12 @@ pub fn validate_attribution_bytes(bytes: &[u8], source: &str) -> Result<(), Stri
             }
         }
         check_bounded_str(item, "id", MAX_FIELD_LEN, &context)?;
-        check_bounded_str(item, "kind", MAX_FIELD_LEN, &context)?;
+        let kind = check_bounded_str(item, "kind", MAX_FIELD_LEN, &context)?;
+        if kind == "Task" {
+            return Err(format!(
+                "error: {context} has kind 'Task'; shared task nodes are not attribution entries"
+            ));
+        }
         let url = check_bounded_str(item, "source_url", MAX_URL_LEN, &context)?;
         if !is_https_url(url) {
             return Err(format!(

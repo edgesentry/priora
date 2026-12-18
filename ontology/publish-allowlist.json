@@ -43,6 +43,7 @@
         "status": {},
         "statement": {},
         "subject": {},
+        "tasks_omitted": { "requires": "tasks_parquet_url" },
         "tasks_parquet_url": { "max_len": 512 },
         "total_episodes": { "requires": "info_json_url" },
         "total_tasks": { "requires": "info_json_url" },

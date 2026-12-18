@@ -23,6 +23,7 @@ pub mod json;
 pub mod live;
 pub mod metadata_mapping;
 pub mod parquet;
+pub(crate) mod parquet_tasks;
 pub mod preflight;
 pub mod publish_check;
 pub mod publish_layout;
@@ -49,8 +50,11 @@ pub mod sha256;
 pub mod skipped;
 pub mod snapshot_stats;
 pub mod table_counts;
+mod task_nodes;
 pub mod traverse;
 
+#[cfg(test)]
+mod bundle_tests;
 #[cfg(test)]
 mod helper_tests;
 #[cfg(test)]
