@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::live::utc_now_iso;
 use crate::scheduled::{
     SCHEDULED_FETCH_CONCURRENCY, SCHEDULED_FETCH_WINDOW_SIZE, SCHEDULED_MAX_TIMEOUT_SKIPS,
-    SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS,
+    SCHEDULED_MAX_TRANSIENT_TRANSPORT_SKIPS, SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS,
 };
 #[cfg(test)]
 use crate::scheduled_fetch::ScheduledResponse;
@@ -32,6 +32,7 @@ pub(crate) struct ScheduledContext {
     pub(crate) fatal_error: Option<String>,
     pub(crate) retry_not_before: u64,
     pub(crate) timeout_skips: usize,
+    pub(crate) transient_transport_skips: usize,
     pub(crate) unavailable_item_skips: usize,
 }
 
@@ -65,6 +66,7 @@ impl ScheduledContext {
             fatal_error: None,
             retry_not_before: now,
             timeout_skips: 0,
+            transient_transport_skips: 0,
             unavailable_item_skips: 0,
         }
     }
@@ -113,6 +115,7 @@ impl ScheduledContext {
             fatal_error: None,
             retry_not_before: started_at,
             timeout_skips: 0,
+            transient_transport_skips: 0,
             unavailable_item_skips: 0,
         }
     }
@@ -271,6 +274,50 @@ pub(crate) fn override_scheduled_timeout_skip_cap(cap: usize) -> ScheduledTimeou
 
 #[cfg(test)]
 thread_local! {
+    static SCHEDULED_TRANSIENT_TRANSPORT_SKIP_CAP_OVERRIDE: RefCell<Option<usize>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct ScheduledTransientTransportSkipCapGuard {
+    previous: Option<usize>,
+}
+
+#[cfg(test)]
+impl Drop for ScheduledTransientTransportSkipCapGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SCHEDULED_TRANSIENT_TRANSPORT_SKIP_CAP_OVERRIDE.with(|cap| {
+            *cap.borrow_mut() = previous;
+        });
+    }
+}
+
+#[cfg(test)]
+fn install_shared_transient_transport_skip_cap(
+    cap: usize,
+) -> ScheduledTransientTransportSkipCapGuard {
+    let previous =
+        SCHEDULED_TRANSIENT_TRANSPORT_SKIP_CAP_OVERRIDE.with(|slot| slot.replace(Some(cap)));
+    ScheduledTransientTransportSkipCapGuard { previous }
+}
+
+#[cfg(test)]
+pub(crate) fn override_scheduled_transient_transport_skip_cap(
+    cap: usize,
+) -> ScheduledTransientTransportSkipCapGuard {
+    assert!(
+        cap > 0,
+        "scheduled transient-transport-skip cap must be positive"
+    );
+    SCHEDULED_TRANSIENT_TRANSPORT_SKIP_CAP_OVERRIDE.with(|slot| {
+        let previous = slot.replace(Some(cap));
+        ScheduledTransientTransportSkipCapGuard { previous }
+    })
+}
+
+#[cfg(test)]
+thread_local! {
     static SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE: RefCell<Option<usize>> =
         const { RefCell::new(None) };
 }
@@ -318,6 +365,8 @@ pub(crate) struct ScheduledWorker {
     #[cfg(test)]
     timeout_skip_cap: Option<usize>,
     #[cfg(test)]
+    transient_transport_skip_cap: Option<usize>,
+    #[cfg(test)]
     unavailable_item_skip_cap: Option<usize>,
 }
 
@@ -326,6 +375,8 @@ pub(crate) struct ScheduledWorkerGuard {
     _response_hook: Option<ScheduledResponseHookGuard>,
     #[cfg(test)]
     _timeout_skip_cap: Option<ScheduledTimeoutSkipCapGuard>,
+    #[cfg(test)]
+    _transient_transport_skip_cap: Option<ScheduledTransientTransportSkipCapGuard>,
     #[cfg(test)]
     _unavailable_item_skip_cap: Option<ScheduledUnavailableItemSkipCapGuard>,
     _context: Option<ScheduledContextGuard>,
@@ -340,6 +391,9 @@ impl ScheduledWorker {
             #[cfg(test)]
             timeout_skip_cap: SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE.with(|slot| *slot.borrow()),
             #[cfg(test)]
+            transient_transport_skip_cap: SCHEDULED_TRANSIENT_TRANSPORT_SKIP_CAP_OVERRIDE
+                .with(|slot| *slot.borrow()),
+            #[cfg(test)]
             unavailable_item_skip_cap: SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE
                 .with(|slot| *slot.borrow()),
         }
@@ -351,6 +405,10 @@ impl ScheduledWorker {
         #[cfg(test)]
         let timeout_skip_cap = self.timeout_skip_cap.map(install_shared_timeout_skip_cap);
         #[cfg(test)]
+        let transient_transport_skip_cap = self
+            .transient_transport_skip_cap
+            .map(install_shared_transient_transport_skip_cap);
+        #[cfg(test)]
         let unavailable_item_skip_cap = self
             .unavailable_item_skip_cap
             .map(install_shared_unavailable_item_skip_cap);
@@ -360,6 +418,8 @@ impl ScheduledWorker {
             _response_hook: response_hook,
             #[cfg(test)]
             _timeout_skip_cap: timeout_skip_cap,
+            #[cfg(test)]
+            _transient_transport_skip_cap: transient_transport_skip_cap,
             #[cfg(test)]
             _unavailable_item_skip_cap: unavailable_item_skip_cap,
             _context: context,
@@ -477,6 +537,19 @@ pub(crate) fn scheduled_timeout_skip_cap() -> usize {
 #[cfg(not(test))]
 pub(crate) fn scheduled_timeout_skip_cap() -> usize {
     SCHEDULED_MAX_TIMEOUT_SKIPS
+}
+
+#[cfg(test)]
+pub(crate) fn scheduled_transient_transport_skip_cap() -> usize {
+    SCHEDULED_TRANSIENT_TRANSPORT_SKIP_CAP_OVERRIDE.with(|cap| {
+        cap.borrow()
+            .unwrap_or(SCHEDULED_MAX_TRANSIENT_TRANSPORT_SKIPS)
+    })
+}
+
+#[cfg(not(test))]
+pub(crate) fn scheduled_transient_transport_skip_cap() -> usize {
+    SCHEDULED_MAX_TRANSIENT_TRANSPORT_SKIPS
 }
 
 #[cfg(test)]

@@ -441,12 +441,13 @@ fn non_timeout_transport_error_does_not_retry_or_start_later_windows() {
                     hook_later.fetch_add(1, Ordering::SeqCst);
                 }
             }
-            (url == hook_target).then(|| Err(format!("error: cannot fetch '{url}': curl exited 7")))
+            (url == hook_target)
+                .then(|| Err(format!("error: cannot fetch '{url}': curl exited 60")))
         },
     );
 
-    let error = run.result.as_ref().expect_err("curl exit 7 must abort");
-    assert!(error.contains("curl exited 7"), "{error}");
+    let error = run.result.as_ref().expect_err("curl exit 60 must abort");
+    assert!(error.contains("curl exited 60"), "{error}");
     assert_eq!(run.attempts(&target), 1);
     assert!(api_calls.load(Ordering::SeqCst) <= 4);
     assert_eq!(later_calls.load(Ordering::SeqCst), 0);
