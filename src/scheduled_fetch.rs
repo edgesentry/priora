@@ -27,6 +27,7 @@ const OVERSIZED_MARKER: &str = "scheduled response over the 5000000-byte file-si
 const TIMEOUT_MARKER: &str = "scheduled remote request timed out";
 const TRANSIENT_TRANSPORT_MARKER: &str =
     "scheduled remote request failed with a transient transport error";
+const INVALID_UTF8_MARKER: &str = "returned bytes that are not UTF-8";
 static NEXT_CURL_TEMP: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn oversized_error(url: &str) -> String {
@@ -63,6 +64,33 @@ pub(crate) fn transient_transport_error(url: &str) -> String {
 
 pub(crate) fn is_transient_transport_error(error: &str) -> bool {
     error.contains(TRANSIENT_TRANSPORT_MARKER)
+}
+
+pub(crate) fn is_invalid_utf8_error(error: &str) -> bool {
+    error.contains(INVALID_UTF8_MARKER)
+}
+
+pub(crate) fn is_wall_clock_budget_error(error: &str) -> bool {
+    error.contains("wall-clock budget")
+}
+
+pub(crate) fn clear_wall_clock_fatal_error() {
+    with_scheduled_context(|context| {
+        if context
+            .fatal_error
+            .as_deref()
+            .is_some_and(is_wall_clock_budget_error)
+        {
+            context.fatal_error = None;
+        }
+    });
+}
+
+pub(crate) fn scheduled_wall_clock_exceeded() -> bool {
+    with_scheduled_context(|context| {
+        (context.now)().saturating_sub(context.started_at) >= context.wall_clock_budget_secs
+    })
+    .unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -600,8 +628,7 @@ fn fetch_scheduled_response(first_url: &str) -> Result<ScheduledResponse, String
 fn fetch_scheduled(first_url: &str) -> Result<String, String> {
     let response = fetch_scheduled_response(first_url)?;
     if let Some(bytes) = response.raw_bytes {
-        String::from_utf8(bytes)
-            .map_err(|_| format!("error: '{first_url}' returned bytes that are not UTF-8"))
+        String::from_utf8(bytes).map_err(|_| format!("error: '{first_url}' {INVALID_UTF8_MARKER}"))
     } else {
         Ok(response.body)
     }

@@ -23,6 +23,8 @@ mod scheduled_offline;
 mod scheduled_parallel;
 mod scheduled_publication;
 mod scheduled_redirects;
+mod scheduled_resume;
+mod scheduled_resume_cli;
 mod scheduled_support;
 mod scheduled_timeouts;
 mod scheduled_transport_retry;

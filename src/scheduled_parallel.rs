@@ -492,6 +492,16 @@ where
         .into_iter()
         .map(|slot| slot.into_inner().expect("scheduled result mutex poisoned"))
         .collect();
+    // A wall-clock budget stop is graceful: sibling workers may already have
+    // finished later items, so keep every finished slot in listing order and
+    // drop only the slots that never ran. Any other error keeps the original
+    // behaviour of stopping at the first failed item.
+    let wall_clock_stop = results.iter().any(|result| {
+        matches!(result, Some(Err(error)) if crate::scheduled_fetch::is_wall_clock_budget_error(error))
+    });
+    if wall_clock_stop {
+        return results.into_iter().flatten().collect();
+    }
     let result_len = results
         .iter()
         .position(|result| matches!(result, Some(Err(_))))
@@ -521,13 +531,13 @@ where
 }
 
 #[cfg(test)]
-fn scheduled_fetch_window_size() -> usize {
+pub(crate) fn scheduled_fetch_window_size() -> usize {
     SCHEDULED_FETCH_WINDOW_OVERRIDE
         .with(|size| size.borrow().unwrap_or(SCHEDULED_FETCH_WINDOW_SIZE))
 }
 
 #[cfg(not(test))]
-fn scheduled_fetch_window_size() -> usize {
+pub(crate) fn scheduled_fetch_window_size() -> usize {
     SCHEDULED_FETCH_WINDOW_SIZE
 }
 
@@ -566,6 +576,7 @@ pub(crate) fn scheduled_unavailable_item_skip_cap() -> usize {
     SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS
 }
 
+#[cfg(test)]
 pub(crate) fn scheduled_try_for_each_window<T, R, F, A>(
     items: &[T],
     work: F,

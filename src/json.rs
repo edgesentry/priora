@@ -1,6 +1,6 @@
 // A tiny JSON reader keeps the CLI dependency-free: no crates to fetch and no network use.
 #[allow(dead_code)]
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Json {
     Null,
     Bool(bool),

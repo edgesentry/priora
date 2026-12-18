@@ -235,7 +235,8 @@ fn reason_codes_are_a_closed_two_value_enum_and_raw_text_is_rejected() {
             "oversized_remote_file",
             "timed_out_remote_request",
             "transient_transport_error",
-            "unavailable_remote_item"
+            "unavailable_remote_item",
+            "invalid_utf8_remote_file"
         ]
     );
     for reason in SkipReason::ALL {

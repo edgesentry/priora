@@ -85,20 +85,20 @@ pub(crate) const LARGE_MENAGERIE_REQUEST_CAP: usize =
 pub(crate) const LARGE_REQUEST_CAP: usize =
     LARGE_HF_REQUEST_CAP + LARGE_GITHUB_REQUEST_CAP + LARGE_MENAGERIE_REQUEST_CAP;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScheduledQuery {
     pub(crate) query: String,
     pub(crate) limit: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScheduledMenagerie {
     pub(crate) request_cap: usize,
     pub(crate) repository: String,
     pub(crate) limit: usize,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ScheduledDefinition {
     pub(crate) request_cap: usize,
     pub(crate) wall_clock_budget_secs: u64,
@@ -108,6 +108,7 @@ pub(crate) struct ScheduledDefinition {
     pub(crate) hf_models: Vec<ScheduledQuery>,
     pub(crate) github_repositories: Vec<ScheduledQuery>,
     pub(crate) mujoco_menagerie: ScheduledMenagerie,
+    pub(crate) max_items: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -314,6 +315,28 @@ fn read_wall_clock_budget(
     Ok(value)
 }
 
+fn read_max_items(doc: &Json, path: &str) -> Result<Option<usize>, String> {
+    let Some(raw) = doc.get("max_items") else {
+        return Ok(None);
+    };
+    let Json::Num(number) = raw else {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a max_items cap that is not a number"
+        ));
+    };
+    let value = number.parse::<usize>().map_err(|_| {
+        format!(
+            "error: scheduled search definition '{path}' names a max_items cap of {number}, which is not a positive whole number"
+        )
+    })?;
+    if value == 0 {
+        return Err(format!(
+            "error: scheduled search definition '{path}' names a max_items cap of 0; a positive cap is required"
+        ));
+    }
+    Ok(Some(value))
+}
+
 fn read_menagerie(
     doc: &Json,
     ceilings: &CeilingProfile,
@@ -372,6 +395,7 @@ pub(crate) fn load_scheduled_definition(
     let github_request_cap =
         read_capped_request_cap(github, "github", ceilings.github_request_cap, path)?;
     let mujoco_menagerie = read_menagerie(&doc, &ceilings, path)?;
+    let max_items = read_max_items(&doc, path)?;
     let sum_caps = hf_request_cap
         .saturating_add(github_request_cap)
         .saturating_add(mujoco_menagerie.request_cap);
@@ -407,5 +431,6 @@ pub(crate) fn load_scheduled_definition(
             path,
         )?,
         mujoco_menagerie,
+        max_items,
     })
 }

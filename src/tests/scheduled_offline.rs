@@ -745,11 +745,28 @@ fn an_optional_fetch_cannot_swallow_a_secondary_rate_limit() {
         "rate-token",
         SCHEDULED_HTTP_REQUESTS,
     );
-    let error = run
+    // Since #228 a retry wait that would exceed the wall-clock budget stops the
+    // collection gracefully and emits the items collected so far.
+    let notes = run
         .result
         .as_ref()
-        .expect_err("the optional README fetch hit a rate limit");
-    assert!(error.contains("15-minute"), "{error}");
+        .expect("the optional README fetch rate limit stops gracefully");
     assert!(run.time.lock().unwrap().sleeps.is_empty());
-    assert!(!Path::new(&run.out).exists());
+    assert!(Path::new(&run.out).join("nodes.parquet").exists());
+    let ids = read_table(&format!("{}/nodes.parquet", run.out))
+        .expect("nodes")
+        .iter()
+        .filter_map(|row| cell(row, "id").map(str::to_owned))
+        .collect::<Vec<_>>();
+    assert!(
+        !ids.iter().any(|id| id == SHARED_DATASET),
+        "rate-limited dataset must not be collected: {ids:?}"
+    );
+    assert!(
+        !notes
+            .iter()
+            .any(|note| note.id == SHARED_DATASET
+                && note.reason == SkipReason::MissingMetadataFile),
+        "rate limit must not be recorded as missing metadata: {notes:?}"
+    );
 }

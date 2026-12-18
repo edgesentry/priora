@@ -22,10 +22,11 @@ pub enum SkipReason {
     TimedOutRemoteRequest,
     TransientTransportError,
     UnavailableRemoteItem,
+    InvalidUtf8RemoteFile,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::MissingMetadataFile,
         Self::UnsupportedRepoType,
         Self::SearchTruncated,
@@ -34,6 +35,7 @@ impl SkipReason {
         Self::TimedOutRemoteRequest,
         Self::TransientTransportError,
         Self::UnavailableRemoteItem,
+        Self::InvalidUtf8RemoteFile,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -46,6 +48,7 @@ impl SkipReason {
             Self::TimedOutRemoteRequest => "timed_out_remote_request",
             Self::TransientTransportError => "transient_transport_error",
             Self::UnavailableRemoteItem => "unavailable_remote_item",
+            Self::InvalidUtf8RemoteFile => "invalid_utf8_remote_file",
         }
     }
 
@@ -59,6 +62,7 @@ impl SkipReason {
             "timed_out_remote_request" => Ok(Self::TimedOutRemoteRequest),
             "transient_transport_error" => Ok(Self::TransientTransportError),
             "unavailable_remote_item" => Ok(Self::UnavailableRemoteItem),
+            "invalid_utf8_remote_file" => Ok(Self::InvalidUtf8RemoteFile),
             _ => Err(format!("unknown skipped reason code '{code}'")),
         }
     }
