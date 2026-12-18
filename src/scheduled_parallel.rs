@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::live::utc_now_iso;
 use crate::scheduled::{
     SCHEDULED_FETCH_CONCURRENCY, SCHEDULED_FETCH_WINDOW_SIZE, SCHEDULED_MAX_TIMEOUT_SKIPS,
+    SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS,
 };
 #[cfg(test)]
 use crate::scheduled_fetch::ScheduledResponse;
@@ -31,6 +32,7 @@ pub(crate) struct ScheduledContext {
     pub(crate) fatal_error: Option<String>,
     pub(crate) retry_not_before: u64,
     pub(crate) timeout_skips: usize,
+    pub(crate) unavailable_item_skips: usize,
 }
 
 fn unix_seconds() -> u64 {
@@ -63,6 +65,7 @@ impl ScheduledContext {
             fatal_error: None,
             retry_not_before: now,
             timeout_skips: 0,
+            unavailable_item_skips: 0,
         }
     }
 
@@ -110,6 +113,7 @@ impl ScheduledContext {
             fatal_error: None,
             retry_not_before: started_at,
             timeout_skips: 0,
+            unavailable_item_skips: 0,
         }
     }
 }
@@ -265,12 +269,56 @@ pub(crate) fn override_scheduled_timeout_skip_cap(cap: usize) -> ScheduledTimeou
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    static SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE: RefCell<Option<usize>> =
+        const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) struct ScheduledUnavailableItemSkipCapGuard {
+    previous: Option<usize>,
+}
+
+#[cfg(test)]
+impl Drop for ScheduledUnavailableItemSkipCapGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE.with(|cap| {
+            *cap.borrow_mut() = previous;
+        });
+    }
+}
+
+#[cfg(test)]
+fn install_shared_unavailable_item_skip_cap(cap: usize) -> ScheduledUnavailableItemSkipCapGuard {
+    let previous =
+        SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE.with(|slot| slot.replace(Some(cap)));
+    ScheduledUnavailableItemSkipCapGuard { previous }
+}
+
+#[cfg(test)]
+pub(crate) fn override_scheduled_unavailable_item_skip_cap(
+    cap: usize,
+) -> ScheduledUnavailableItemSkipCapGuard {
+    assert!(
+        cap > 0,
+        "scheduled unavailable-item-skip cap must be positive"
+    );
+    SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE.with(|slot| {
+        let previous = slot.replace(Some(cap));
+        ScheduledUnavailableItemSkipCapGuard { previous }
+    })
+}
+
 pub(crate) struct ScheduledWorker {
     context: Option<SharedScheduledContext>,
     #[cfg(test)]
     response_hook: Option<ScheduledResponseHook>,
     #[cfg(test)]
     timeout_skip_cap: Option<usize>,
+    #[cfg(test)]
+    unavailable_item_skip_cap: Option<usize>,
 }
 
 pub(crate) struct ScheduledWorkerGuard {
@@ -278,6 +326,8 @@ pub(crate) struct ScheduledWorkerGuard {
     _response_hook: Option<ScheduledResponseHookGuard>,
     #[cfg(test)]
     _timeout_skip_cap: Option<ScheduledTimeoutSkipCapGuard>,
+    #[cfg(test)]
+    _unavailable_item_skip_cap: Option<ScheduledUnavailableItemSkipCapGuard>,
     _context: Option<ScheduledContextGuard>,
 }
 
@@ -289,6 +339,9 @@ impl ScheduledWorker {
             response_hook: SCHEDULED_RESPONSE_HOOK.with(|slot| slot.borrow().clone()),
             #[cfg(test)]
             timeout_skip_cap: SCHEDULED_TIMEOUT_SKIP_CAP_OVERRIDE.with(|slot| *slot.borrow()),
+            #[cfg(test)]
+            unavailable_item_skip_cap: SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE
+                .with(|slot| *slot.borrow()),
         }
     }
 
@@ -297,12 +350,18 @@ impl ScheduledWorker {
         let response_hook = self.response_hook.clone().map(install_shared_response_hook);
         #[cfg(test)]
         let timeout_skip_cap = self.timeout_skip_cap.map(install_shared_timeout_skip_cap);
+        #[cfg(test)]
+        let unavailable_item_skip_cap = self
+            .unavailable_item_skip_cap
+            .map(install_shared_unavailable_item_skip_cap);
         let context = self.context.clone().map(install_shared_context);
         ScheduledWorkerGuard {
             #[cfg(test)]
             _response_hook: response_hook,
             #[cfg(test)]
             _timeout_skip_cap: timeout_skip_cap,
+            #[cfg(test)]
+            _unavailable_item_skip_cap: unavailable_item_skip_cap,
             _context: context,
         }
     }
@@ -418,6 +477,17 @@ pub(crate) fn scheduled_timeout_skip_cap() -> usize {
 #[cfg(not(test))]
 pub(crate) fn scheduled_timeout_skip_cap() -> usize {
     SCHEDULED_MAX_TIMEOUT_SKIPS
+}
+
+#[cfg(test)]
+pub(crate) fn scheduled_unavailable_item_skip_cap() -> usize {
+    SCHEDULED_UNAVAILABLE_ITEM_SKIP_CAP_OVERRIDE
+        .with(|cap| cap.borrow().unwrap_or(SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS))
+}
+
+#[cfg(not(test))]
+pub(crate) fn scheduled_unavailable_item_skip_cap() -> usize {
+    SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS
 }
 
 pub(crate) fn scheduled_try_for_each_window<T, R, F, A>(

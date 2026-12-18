@@ -11,7 +11,8 @@ pub(crate) use crate::scheduled_parallel::{
     install_scheduled_response_hook, ScheduledContextGuard, ScheduledResponseHookGuard,
 };
 use crate::scheduled_parallel::{
-    scheduled_context_installed, scheduled_timeout_skip_cap, with_scheduled_context,
+    scheduled_context_installed, scheduled_timeout_skip_cap, scheduled_unavailable_item_skip_cap,
+    with_scheduled_context,
 };
 
 // ---- scheduled-only HTTP: token scope, retries, and two hard budgets ----
@@ -68,6 +69,41 @@ impl ScheduledSource {
             Self::GitHub
         }
     }
+}
+
+pub(crate) fn is_unavailable_http_error(error: &str) -> bool {
+    ["HTTP status 401", "HTTP status 403", "HTTP status 404"]
+        .iter()
+        .any(|status| error.contains(status))
+}
+
+fn is_hf_listing_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let Some(path_start) = rest.find('/') else {
+        return false;
+    };
+    let path = rest[path_start..]
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default();
+    matches!(path, "/api/datasets" | "/api/models")
+}
+
+fn is_hf_item_url(url: &str) -> bool {
+    ScheduledSource::for_url(url) == ScheduledSource::HuggingFace && !is_hf_listing_url(url)
+}
+
+pub(crate) fn unavailable_hf_item_status(url: &str, error: &str) -> bool {
+    is_hf_item_url(url) && is_unavailable_http_error(error)
+}
+
+pub(crate) fn unavailable_hf_metadata_status(url: &str, error: &str) -> bool {
+    is_hf_item_url(url)
+        && ["HTTP status 401", "HTTP status 403"]
+            .iter()
+            .any(|status| error.contains(status))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -602,6 +638,25 @@ pub(crate) fn record_timeout_skip(url: &str) -> Result<(), String> {
         Ok(())
     })
     .expect("scheduled timeout skips require a scheduled context")
+}
+
+pub(crate) fn record_unavailable_item_skip(url: &str) -> Result<(), String> {
+    let cap = scheduled_unavailable_item_skip_cap();
+    with_scheduled_context(|context| {
+        if let Some(error) = &context.fatal_error {
+            return Err(error.clone());
+        }
+        context.unavailable_item_skips += 1;
+        if context.unavailable_item_skips > cap {
+            let error = format!(
+                "error: scheduled collection exceeds its {cap}-item unavailable-item-skip cap at '{url}'"
+            );
+            context.fatal_error = Some(error.clone());
+            return Err(error);
+        }
+        Ok(())
+    })
+    .expect("scheduled unavailable item skips require a scheduled context")
 }
 
 pub(crate) fn scheduled_fetch_text(url: &str) -> Option<Result<String, String>> {
