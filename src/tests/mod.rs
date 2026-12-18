@@ -19,6 +19,7 @@ mod proptest_parquet;
 mod proptest_schema;
 mod proptest_support;
 mod rebuild;
+mod scheduled_github_readme;
 mod scheduled_offline;
 mod scheduled_parallel;
 mod scheduled_publication;

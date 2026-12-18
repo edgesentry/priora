@@ -209,6 +209,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
         include_str!("hardware_validations/mod.rs"),
     ),
     ("front_matter.rs", include_str!("front_matter.rs")),
+    ("github_readme.rs", include_str!("github_readme.rs")),
     ("intent_compile.rs", include_str!("intent_compile.rs")),
     ("json.rs", include_str!("json.rs")),
     ("lib.rs", include_str!("lib.rs")),

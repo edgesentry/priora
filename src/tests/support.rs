@@ -4,7 +4,7 @@ use std::fs;
 use std::rc::Rc;
 
 use crate::cli::run;
-use crate::json::{Json, Parser};
+use crate::json::{json_string, Json, Parser};
 use crate::schema::check_texts;
 use crate::search::{
     github_repositories_search_url, hf_datasets_search_url, load_committed_search, FetchedDataset,
@@ -422,6 +422,55 @@ pub(super) fn offline_github_listing() -> String {
     .to_owned()
 }
 
+fn encode_base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = u32::from(*chunk.get(1).unwrap_or(&0));
+        let third = u32::from(*chunk.get(2).unwrap_or(&0));
+        let bits = (first << 16) | (second << 8) | third;
+        out.push(char::from(ALPHABET[(bits >> 18) as usize & 0x3f]));
+        out.push(char::from(ALPHABET[(bits >> 12) as usize & 0x3f]));
+        out.push(if chunk.len() > 1 {
+            char::from(ALPHABET[(bits >> 6) as usize & 0x3f])
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            char::from(ALPHABET[bits as usize & 0x3f])
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub(super) fn github_readme_api_url(id: &str, sha: &str) -> String {
+    format!("https://api.github.com/repos/{id}/readme?ref={sha}")
+}
+
+pub(super) fn github_readme_json_bytes(path: &str, bytes: &[u8]) -> String {
+    let encoded = encode_base64(bytes);
+    let mut content = String::new();
+    for chunk in encoded.as_bytes().chunks(60) {
+        if !content.is_empty() {
+            content.push_str("\\n");
+        }
+        content.push_str(std::str::from_utf8(chunk).expect("base64 is ASCII"));
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    format!(
+        "{{\"name\":{},\"path\":{},\"encoding\":\"base64\",\"content\":\"{content}\"}}\n",
+        json_string(name),
+        json_string(path)
+    )
+}
+
+pub(super) fn github_readme_json(path: &str, text: &str) -> String {
+    github_readme_json_bytes(path, text.as_bytes())
+}
+
 // Every URL one full-cap run fetches, with the body the real run would
 // read: the six pinned sources at their recorded shas, then the search
 // half's two listings and its ten datasets' and three repositories'
@@ -560,8 +609,8 @@ pub(super) fn offline_fetch_bodies() -> BTreeMap<String, String> {
             format!("{{\"sha\": \"{WIDENED_ASSET_SHA}\"}}"),
         );
         serve(
-            &format!("https://raw.githubusercontent.com/{repo}/{WIDENED_ASSET_SHA}/README.md"),
-            WIDENED_ASSET_README.to_owned(),
+            &github_readme_api_url(repo, WIDENED_ASSET_SHA),
+            github_readme_json("README.md", WIDENED_ASSET_README),
         );
         serve(
             &format!("https://raw.githubusercontent.com/{repo}/{WIDENED_ASSET_SHA}/LICENSE"),

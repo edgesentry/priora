@@ -595,7 +595,7 @@ fn hf_dataset_api_500_still_aborts_and_stops_later_windows() {
 }
 
 #[test]
-fn authenticated_github_repository_item_unavailable_statuses_fail_closed() {
+fn authenticated_github_repository_item_unavailable_statuses_skip_the_repository() {
     let repo = "unavailable-gh/asset";
     for status in [401, 403, 404] {
         let mut responses = base_responses();
@@ -615,7 +615,18 @@ fn authenticated_github_repository_item_unavailable_statuses_fail_closed() {
             SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS,
             |_, _| None,
         );
-        assert_fatal_without_output(&run, status);
+        let expected = vec![unavailable_note(repo, &target)];
+        assert_eq!(
+            run.result
+                .as_ref()
+                .unwrap_or_else(|error| panic!("GitHub item {status} must skip: {error}")),
+            &expected
+        );
+        assert_eq!(
+            read_skipped_table(&run.out).expect("read GitHub item skip"),
+            expected
+        );
+        assert_eq!(run.unavailable_item_skips(), 1);
         assert_eq!(run.attempts(&listing), 1);
         assert_eq!(run.attempts(&target), 1);
         assert!(run.sends_token(&target));

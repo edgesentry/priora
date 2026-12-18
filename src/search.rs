@@ -2,6 +2,7 @@ use std::fs;
 
 use crate::ask_search::ask_search_parquet_dir;
 use crate::embedded::{guard_output_not_committed_fixtures, SEARCH_SO101_JSON};
+use crate::github_readme::parse_github_readme;
 use crate::json::{obj, string_value, text, Json, Parser};
 use crate::live::{
     fetch_text, pinned_pins, pins_manifest, response_sha, utc_now_iso, write_pin, TempDirGuard,
@@ -32,23 +33,22 @@ use crate::skipped::{dataset_skip, repository_skip, write_skipped_table, Skipped
 // per IP; anonymous Hugging Face: 500 API, 3,000 resolver, and 100 page
 // requests per IP per 5 minutes). Worst case, with both caps at their
 // ceilings and every fetch succeeding, one run makes 57 HTTP requests:
-// - 6 GitHub REST API requests: 2 pinned revisions + 1 search + 3
-//   per-repository revisions (raw.githubusercontent.com file fetches do not
-//   count against the 60/hour REST limit);
+// - 9 GitHub REST API requests: 2 pinned revisions + 1 search + a revision
+//   HEAD and a README resolution per search repository;
 // - 15 Hugging Face API requests: 4 pinned revisions + 1 search + 10
 //   per-dataset revisions;
 // - 27 Hugging Face resolver requests: 7 pinned + 2 per search dataset;
-// - 9 raw.githubusercontent.com requests: 3 pinned + a README and a LICENSE
-//   per search repository.
+// - 6 raw.githubusercontent.com requests: 3 pinned + a LICENSE per search
+//   repository.
 pub(crate) const HUGGINGFACE_DATASETS_CEILING: usize = 10;
 pub(crate) const GITHUB_REPOSITORIES_CEILING: usize = 3;
 
-// The GitHub REST ceiling the worst-case comment above documents — the
-// two pinned revisions, the one search, and one revision HEAD per
-// repository at the cap's ceiling — as the named number the offline
-// request-count test holds one full-cap run to.
+// The GitHub REST count the worst-case comment above documents — the two
+// pinned revisions, the one search, and one revision HEAD plus one README
+// resolution per repository at the cap's ceiling — as the named number the
+// offline request-count test holds one full-cap run to.
 #[cfg(test)]
-pub(crate) const GITHUB_REST_REQUESTS_CEILING: usize = 2 + 1 + GITHUB_REPOSITORIES_CEILING;
+pub(crate) const GITHUB_REST_REQUESTS_CEILING: usize = 2 + 1 + 2 * GITHUB_REPOSITORIES_CEILING;
 
 // The committed public search's name and the file it lives in; the command
 // runs it as committed, never an argument's spelling.
@@ -315,6 +315,7 @@ pub(crate) struct FetchedDataset {
 pub(crate) struct FetchedRepo {
     pub(crate) full_name: String,
     pub(crate) sha: String,
+    pub(crate) readme_path: String,
     pub(crate) readme: String,
     pub(crate) license: Option<String>,
 }
@@ -415,8 +416,8 @@ pub(crate) fn repo_pins(fetched: &FetchedRepo, retrieved_at: &str) -> FetchOutco
     fields.push((
         "readme_url",
         string_value(&format!(
-            "https://github.com/{}/blob/{}/README.md",
-            fetched.full_name, fetched.sha
+            "https://github.com/{}/blob/{}/{}",
+            fetched.full_name, fetched.sha, fetched.readme_path
         )),
     ));
     FetchOutcome::Node {
@@ -445,21 +446,24 @@ pub(crate) fn fetch_dataset(repo: &str) -> Result<FetchedDataset, String> {
 }
 
 // One GitHub repository the search listing named, fetched at its current
-// API revision: the revision's sha, then the README and LICENSE at that sha
-// through raw.githubusercontent.com. The README is the admission evidence
-// itself, so a revision without a readable one fails the fetch; a revision
-// without a readable LICENSE simply records no license file.
+// API revision: the revision's sha, then the README through GitHub's README
+// endpoint — which resolves the file's actual spelling and extension — and
+// the LICENSE at that sha through raw.githubusercontent.com. The README is
+// the admission evidence itself, so a revision without a readable one fails
+// the fetch; a revision without a readable LICENSE simply records no license
+// file.
 pub(crate) fn fetch_repository(full_name: &str) -> Result<FetchedRepo, String> {
     let head_url = format!("https://api.github.com/repos/{full_name}/commits/HEAD");
     let sha = response_sha(&head_url, &fetch_text(&head_url)?)?;
-    let readme_url = format!("https://raw.githubusercontent.com/{full_name}/{sha}/README.md");
-    let readme = fetch_text(&readme_url)?;
+    let readme_url = format!("https://api.github.com/repos/{full_name}/readme?ref={sha}");
+    let readme = parse_github_readme(&fetch_text(&readme_url)?, &readme_url)?;
     let license_url = format!("https://raw.githubusercontent.com/{full_name}/{sha}/LICENSE");
     let license = fetch_text(&license_url).ok();
     Ok(FetchedRepo {
         full_name: full_name.to_owned(),
         sha,
-        readme,
+        readme_path: readme.path,
+        readme: readme.text,
         license,
     })
 }

@@ -581,6 +581,37 @@ fn url_in_invalid_error<'a>(error: &'a str, fallback: &'a str) -> &'a str {
     fallback
 }
 
+fn github_error_url<'a>(full_name: &str, error: &'a str) -> Option<&'a str> {
+    let url = url_in_invalid_error(error, "");
+    let prefix = format!("https://api.github.com/repos/{full_name}/");
+    url.starts_with(&prefix).then_some(url)
+}
+
+fn github_endpoint_url(full_name: &str, endpoint: &str, url: &str) -> bool {
+    let prefix = format!("https://api.github.com/repos/{full_name}/{endpoint}");
+    url.strip_prefix(&prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('?'))
+}
+
+fn http_status(error: &str) -> Option<u16> {
+    let marker = "HTTP status ";
+    let start = error.rfind(marker)? + marker.len();
+    error[start..].split_whitespace().next()?.parse().ok()
+}
+
+fn record_repository_skip(
+    state: &mut ScheduledRunState,
+    full_name: &str,
+    url: &str,
+    reason: SkipReason,
+) -> Result<(), String> {
+    state
+        .notes
+        .push(SkippedCandidate::new(full_name, url, reason)?);
+    state.mark_resolved(GITHUB_REPOSITORIES_SOURCE, full_name);
+    state.save_checkpoint()
+}
+
 pub(crate) fn collect_repositories(
     state: &mut ScheduledRunState,
     queries: &[ScheduledQuery],
@@ -623,7 +654,37 @@ pub(crate) fn collect_repositories(
                     continue;
                 }
                 Err(error) if wall_clock_error(state, &error) => break,
-                result => result?,
+                Err(error) => {
+                    let Some(url) = github_error_url(&full_name, &error) else {
+                        return Err(error);
+                    };
+                    let readme_endpoint = github_endpoint_url(&full_name, "readme", url);
+                    let head_endpoint = github_endpoint_url(&full_name, "commits/HEAD", url);
+                    let status = http_status(&error);
+                    if readme_endpoint && status == Some(404) {
+                        record_repository_skip(
+                            state,
+                            &full_name,
+                            url,
+                            SkipReason::MissingMetadataFile,
+                        )?;
+                        continue;
+                    }
+                    let unavailable = (readme_endpoint && matches!(status, Some(401 | 403)))
+                        || (head_endpoint && matches!(status, Some(401 | 403 | 404)));
+                    if unavailable {
+                        record_unavailable_item_skip(url)?;
+                        record_repository_skip(
+                            state,
+                            &full_name,
+                            url,
+                            SkipReason::UnavailableRemoteItem,
+                        )?;
+                        continue;
+                    }
+                    return Err(error);
+                }
+                Ok(fetched) => fetched,
             };
             // The repository itself was fetched; a sibling wall-clock stop is
             // handled at the next item boundary after recording it.

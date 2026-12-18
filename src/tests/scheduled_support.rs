@@ -8,7 +8,9 @@ use crate::scheduled::ScheduledQuery;
 use crate::scheduled_fetch::{ScheduledContext, ScheduledResponse, SourceBudgets};
 use crate::search::{github_repositories_query_url, hf_datasets_query_url};
 
-use super::support::{offline_fetch_bodies, APACHE_HEADER};
+use super::support::{
+    github_readme_api_url, github_readme_json, offline_fetch_bodies, APACHE_HEADER,
+};
 
 pub(super) const RETRIEVED: &str = "2026-12-05T00:00:00Z";
 pub(super) const CONFLICT_DATASET: &str = "recorded/so101";
@@ -270,8 +272,8 @@ fn serve_repository(map: &mut ResponseMap, id: &str, format: Option<&str>) {
     };
     serve(
         map,
-        format!("https://raw.githubusercontent.com/{id}/{REPO_SHA}/README.md"),
-        readme,
+        github_readme_api_url(id, REPO_SHA),
+        github_readme_json("README.md", &readme),
     );
     serve(
         map,

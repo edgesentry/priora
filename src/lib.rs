@@ -15,6 +15,7 @@ pub mod embedded;
 pub mod evaluations;
 pub mod export_metadata;
 pub mod front_matter;
+pub mod github_readme;
 pub mod hardware_validations;
 pub mod http_bundle;
 pub mod intent_compile;
