@@ -58,7 +58,7 @@ impl ScheduledSource {
     }
 
     pub(crate) fn for_url(url: &str) -> Self {
-        if url_host(url) == Some("huggingface.co") {
+        if url_host(url).is_some_and(is_hf_host) {
             Self::HuggingFace
         } else if url.contains("/google-deepmind/mujoco_menagerie/")
             && !url.contains("robotstudio_so101")
@@ -111,10 +111,37 @@ impl ScheduledResponse {
     }
 }
 
+fn valid_hostname(host: &str) -> bool {
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+}
+
+pub(crate) fn is_hf_host(host: &str) -> bool {
+    if !valid_hostname(host) {
+        return false;
+    }
+    let host = host.to_ascii_lowercase();
+    host == "huggingface.co"
+        || host
+            .strip_suffix(".huggingface.co")
+            .is_some_and(|subdomain| !subdomain.is_empty())
+        || host
+            .strip_suffix(".hf.co")
+            .is_some_and(|subdomain| !subdomain.is_empty())
+}
+
 fn url_host(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("https://")?;
-    let end = rest.find('/').unwrap_or(rest.len());
-    Some(&rest[..end])
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let host = &rest[..end];
+    valid_hostname(host).then_some(host)
 }
 
 fn sends_token(url: &str, token: &str) -> bool {
@@ -174,7 +201,7 @@ pub(crate) fn scheduled_curl_args(
     let mut args: Vec<std::ffi::OsString> = Vec::new();
     // `-q` must stay first: curl then ignores the user's default config file.
     // Redirects are never followed by curl; the caller follows and counts each
-    // same-host hop itself.
+    // permitted hop itself.
     for flag in [
         "-q",
         "-sS",
@@ -419,18 +446,25 @@ fn wait_for_shared_retry(url: &str) -> Result<(), String> {
 
 const MAX_REDIRECT_HOPS: usize = 3;
 
-// The next URL of a redirect: same host only, https only, never to another
-// host, so the token cannot travel and per-host accounting stays valid.
+// The next URL of a redirect: https only, with cross-host hops confined to
+// the Hugging Face allowlist so tokens and per-source accounting stay valid.
 fn redirect_target(url: &str, response: &ScheduledResponse) -> Result<String, String> {
-    let host = url_host(url).unwrap_or_default();
     let location = header(response, "location").unwrap_or_default();
-    let target = if location.starts_with('/') && !location.starts_with("//") {
-        format!("https://{host}{location}")
-    } else if url_host(location) == Some(host) && !host.is_empty() {
-        location.to_owned()
+    let target = if let Some(host) = url_host(url) {
+        if location.starts_with('/') && !location.starts_with("//") {
+            format!("https://{host}{location}")
+        } else if url_host(location).is_some_and(|target_host| {
+            host.eq_ignore_ascii_case(target_host) || (is_hf_host(host) && is_hf_host(target_host))
+        }) {
+            location.to_owned()
+        } else {
+            return Err(format!(
+                "error: cannot fetch '{url}': refusing a redirect to a disallowed host or a non-https location"
+            ));
+        }
     } else {
         return Err(format!(
-            "error: cannot fetch '{url}': refusing a redirect that leaves the host or uses a non-https location"
+            "error: cannot fetch '{url}': refusing a redirect from an invalid https host"
         ));
     };
     Ok(target)
