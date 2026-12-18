@@ -24,6 +24,7 @@ mod scheduled_publication;
 mod scheduled_redirects;
 mod scheduled_support;
 mod scheduled_timeouts;
+mod scheduled_unavailable;
 mod scheduled_windows;
 mod search_offline;
 mod support;

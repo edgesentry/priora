@@ -13,8 +13,9 @@ use crate::parquet::{conflicts_table, edges_table, nodes_table, table_rows, writ
 use crate::rebuild::rebuild_scheduled_document;
 use crate::robot_profile::{profile_by_id, profile_for_robot_type, ROBOT_PROFILES};
 use crate::scheduled_fetch::{
-    is_oversized_error, is_timeout_error, record_timeout_skip, scheduled_context_failure,
-    scheduled_fetch_item_text, scheduled_redact_error, scheduled_retrieved_at,
+    is_oversized_error, is_timeout_error, record_timeout_skip, record_unavailable_item_skip,
+    scheduled_context_failure, scheduled_fetch_item_text, scheduled_redact_error,
+    scheduled_retrieved_at, unavailable_hf_item_status, unavailable_hf_metadata_status,
 };
 use crate::scheduled_pages::fetch_listing_pages;
 use crate::scheduled_parallel::scheduled_try_for_each_window;
@@ -38,6 +39,7 @@ pub(crate) const SCHEDULED_FETCH_CONCURRENCY: usize = 8;
 pub(crate) const SCHEDULED_FETCH_WINDOW_SIZE: usize = 256;
 pub(crate) const SCHEDULED_TIMEOUT_MAX_RETRIES: usize = 2;
 pub(crate) const SCHEDULED_MAX_TIMEOUT_SKIPS: usize = 25;
+pub(crate) const SCHEDULED_MAX_UNAVAILABLE_ITEM_SKIPS: usize = 100;
 const PINNED_MENAGERIE_ASSET: &str = "robotstudio_so101";
 
 // Worst-case transport arithmetic, including the same pinned-six overhead as
@@ -164,6 +166,15 @@ fn timeout_item_outcome(id: &str, url: &str) -> Result<ScheduledItemOutcome, Str
     )?))
 }
 
+fn unavailable_item_outcome(id: &str, url: &str) -> Result<ScheduledItemOutcome, String> {
+    record_unavailable_item_skip(url)?;
+    Ok(ScheduledItemOutcome::note(SkippedCandidate::new(
+        id,
+        url,
+        SkipReason::UnavailableRemoteItem,
+    )?))
+}
+
 fn optional_metadata<T>(result: Result<T, String>) -> Result<Option<T>, String> {
     match result {
         Ok(value) => Ok(Some(value)),
@@ -223,6 +234,9 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
                 SkipReason::OversizedRemoteFile,
             )?));
         }
+        Err(error) if unavailable_hf_item_status(&api_url, &error) => {
+            return unavailable_item_outcome(repo, &api_url);
+        }
         result => result?,
     };
     let sha = response_sha(&api_url, &api_body)?;
@@ -232,6 +246,15 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
     let info_result = scheduled_fetch_item_text(&info_url);
     if let Some(error) = scheduled_context_failure() {
         return Err(error);
+    }
+    let unavailable_metadata_url = [(&card_result, &card_url), (&info_result, &info_url)]
+        .into_iter()
+        .find_map(|(result, url)| match result {
+            Err(error) if unavailable_hf_metadata_status(url, error) => Some(url),
+            _ => None,
+        });
+    if let Some(url) = unavailable_metadata_url {
+        return unavailable_item_outcome(repo, url);
     }
     let timed_out_metadata_url = [(&card_result, &card_url), (&info_result, &info_url)]
         .into_iter()
@@ -275,6 +298,9 @@ fn dataset_outcome(repo: &str, retrieved_at: &str) -> Result<ScheduledItemOutcom
                 SkipReason::OversizedRemoteFile,
             )?);
             None
+        }
+        Err(error) if unavailable_hf_metadata_status(&tasks_url, &error) => {
+            return unavailable_item_outcome(repo, &tasks_url);
         }
         result => optional_metadata(result)?,
     };
@@ -435,6 +461,9 @@ fn collect_models(
                             SkipReason::OversizedRemoteFile,
                         )?));
                     }
+                    Err(error) if unavailable_hf_item_status(&api_url, &error) => {
+                        return unavailable_item_outcome(id, &api_url);
+                    }
                     result => result?,
                 };
                 let sha = response_sha(&api_url, &api_body)?;
@@ -448,6 +477,9 @@ fn collect_models(
                         return timeout_item_outcome(id, &card_url);
                     }
                     Err(error) if is_oversized_error(&error) => None,
+                    Err(error) if unavailable_hf_metadata_status(&card_url, &error) => {
+                        return unavailable_item_outcome(id, &card_url);
+                    }
                     result => optional_metadata(result)?,
                 };
                 model_outcome(id, &sha, card, retrieved_at)

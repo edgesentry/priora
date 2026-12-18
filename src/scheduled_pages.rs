@@ -1,5 +1,5 @@
 use crate::live::fetch_text;
-use crate::scheduled_fetch::{is_timeout_error, scheduled_next_link};
+use crate::scheduled_fetch::{is_timeout_error, is_unavailable_http_error, scheduled_next_link};
 
 // ---- cursor pagination for scheduled listing requests ----
 //
@@ -32,10 +32,13 @@ pub(crate) fn fetch_listing_pages(
         let body = match fetch_text(&url) {
             Ok(body) => body,
             Err(error) => {
-                if entries.is_empty() || is_timeout_error(&error) {
+                if entries.is_empty()
+                    || is_timeout_error(&error)
+                    || is_unavailable_http_error(&error)
+                {
                     return Err(error);
                 }
-                // A later non-timeout failure leaves a partial first crawl
+                // Other later non-timeout failures leave a partial first crawl
                 // rather than no crawl at all: truncation, not a hard failure.
                 return Ok(ListingPages {
                     entries,

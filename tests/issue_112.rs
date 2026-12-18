@@ -233,7 +233,8 @@ fn reason_codes_are_a_closed_two_value_enum_and_raw_text_is_rejected() {
             "search_truncated",
             "unconfirmed_robot_type",
             "oversized_remote_file",
-            "timed_out_remote_request"
+            "timed_out_remote_request",
+            "unavailable_remote_item"
         ]
     );
     for reason in SkipReason::ALL {
