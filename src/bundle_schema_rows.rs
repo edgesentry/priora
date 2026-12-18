@@ -1,5 +1,5 @@
 use crate::json::{obj, string_value, Json};
-use crate::parquet::{is_typed_integer_column, TableRow};
+use crate::parquet::{is_typed_boolean_column, is_typed_integer_column, TableRow};
 use crate::schema::{parse_schema, SnapshotSchemaChecker};
 
 pub(crate) fn column_text<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
@@ -22,11 +22,14 @@ pub(crate) fn node_row_json(row: &TableRow) -> Json {
     for (key, value) in row {
         if key != "id" && key != "kind" {
             if let Some(value) = value {
-                let cell_value = if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
-                    Json::Num(value.clone())
-                } else {
-                    string_value(value)
-                };
+                let cell_value =
+                    if is_typed_boolean_column(key) && matches!(value.as_str(), "true" | "false") {
+                        Json::Bool(value == "true")
+                    } else if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
+                        Json::Num(value.clone())
+                    } else {
+                        string_value(value)
+                    };
                 fields.push((key.clone(), cell_value));
             }
         }

@@ -1073,3 +1073,16 @@ fn scheduled_template_publishes_fetches_queries_and_searches_a_recorded_collecti
         server.requests()
     );
 }
+
+#[test]
+fn collect_search_rejects_invalid_snapshot_id_before_writing_bundle() {
+    let temp = TempDir::new("bad-snapshot-id");
+    let parquet = temp.0.join("parquet");
+    copy_live_search_tables(&parquet);
+    let out = temp.0.join("out");
+    failure(&collect(&parquet, &out, "bad/id"), "invalid snapshot id");
+    assert!(
+        !out.exists(),
+        "invalid snapshot id must not create a bundle directory"
+    );
+}

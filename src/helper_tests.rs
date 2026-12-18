@@ -547,7 +547,7 @@ fn read_schema_skips_non_string_datatypes_and_reads_unconstrained_relationships(
 fn maintainer_remap_numeric_dataset_ids_in_fixture_parquets() {
     use std::collections::BTreeMap;
 
-    use crate::parquet::remap_table_string_values;
+    use crate::parquet_tasks::remap_table_string_values;
 
     let mut map = BTreeMap::new();
     map.insert("1".into(), "lerobot/svla_so101_pickplace".into());

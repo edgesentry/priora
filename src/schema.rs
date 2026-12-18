@@ -665,6 +665,7 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
                 "robot_type": "robot_type stated by a dataset's meta/info.json; asserting source is info_json_url",
                 "total_episodes": "episode count stated by a dataset's meta/info.json; asserting source is info_json_url",
                 "total_tasks": "task count stated by a dataset's meta/info.json; asserting source is info_json_url",
+                "tasks_omitted": "true when a dataset's distinct normalized tasks exceed MAX_EXPANDED_TASKS_PER_DATASET (50), so Task nodes and has_task edges are omitted while total_tasks and tasks_parquet_url remain on the Dataset node",
                 "tasks_parquet_url": "meta/tasks.parquet URL asserting the tasks a dataset names via has_task edges"
             }),
         );

@@ -6,12 +6,12 @@ use crate::front_matter::{
     push_license_fields,
 };
 use crate::json::{obj, serialize_snapshot, string_value, text, Json, Parser};
-use crate::parquet::read_tasks_parquet;
+use crate::parquet_tasks::read_tasks_parquet;
 use crate::robot_profile::{
     matching_name_profiles, profile_by_id, profile_for_robot_type, RobotProfile,
 };
-use crate::sha256::hex_digest;
 use crate::skipped::{SkipReason, SkippedCandidate};
+use crate::task_nodes::SharedTaskRegistry;
 
 // ---- rebuild: the snapshot reconstructed from pinned public metadata ----
 //
@@ -171,15 +171,9 @@ fn non_negative_integer_str(value: &Json) -> Option<&str> {
         .map(|_| number.as_str())
 }
 
-fn task_node_id(dataset_id: &str, task_index: usize) -> String {
-    let digest = hex_digest(dataset_id.as_bytes());
-    let short = digest.get(..12).unwrap_or(&digest);
-    format!("task:{short}:{task_index}")
-}
-
 struct RebuildOutput<'a> {
     include_experiment_metadata: bool,
-    extra_nodes: &'a mut Vec<Json>,
+    task_registry: &'a mut SharedTaskRegistry,
     edges: &'a mut Vec<Json>,
     conflicts: &'a mut Vec<Json>,
     notes: Option<&'a mut Vec<SkippedCandidate>>,
@@ -254,22 +248,14 @@ fn rebuild_dataset(
             let full_path = format!("{pins_dir}/{tasks_path}");
             if let Ok(tasks) = read_tasks_parquet(&full_path) {
                 fields.push(("tasks_parquet_url", string_value(tasks_url)));
-                for (task_index, task_label) in tasks {
-                    let task_id = task_node_id(id, task_index);
-                    out.extra_nodes.push(obj(vec![
-                        ("id", string_value(&task_id)),
-                        ("label", string_value(&task_label)),
-                        ("kind", string_value("Task")),
-                        ("source_url", string_value(tasks_url)),
-                        ("retrieved_at", string_value(retrieved_at)),
-                    ]));
-                    out.edges.push(obj(vec![
-                        ("from", string_value(id)),
-                        ("to", string_value(&task_id)),
-                        ("relation", string_value("has_task")),
-                        ("asserting_source", string_value(tasks_url)),
-                        ("retrieved_at", string_value(retrieved_at)),
-                    ]));
+                if out.task_registry.record_dataset_tasks(
+                    id,
+                    tasks_url,
+                    retrieved_at,
+                    tasks,
+                    out.edges,
+                ) {
+                    fields.push(("tasks_omitted", Json::Bool(true)));
                 }
             }
         }
@@ -609,7 +595,7 @@ fn rebuild_document_with_options(
     let datasets = manifest_datasets(entries)?;
 
     let mut nodes: Vec<Json> = Vec::new();
-    let mut extra_nodes: Vec<Json> = Vec::new();
+    let mut task_registry = SharedTaskRegistry::default();
     let mut edges: Vec<Json> = Vec::new();
     let mut conflicts: Vec<Json> = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -621,7 +607,7 @@ fn rebuild_document_with_options(
             "Dataset" => {
                 let mut out = RebuildOutput {
                     include_experiment_metadata,
-                    extra_nodes: &mut extra_nodes,
+                    task_registry: &mut task_registry,
                     edges: &mut edges,
                     conflicts: &mut conflicts,
                     notes: notes.as_deref_mut(),
@@ -646,7 +632,7 @@ fn rebuild_document_with_options(
         };
         nodes.push(node);
     }
-    nodes.extend(extra_nodes);
+    nodes.extend(task_registry.into_nodes());
 
     let doc = obj(vec![
         ("nodes", Json::Arr(nodes)),

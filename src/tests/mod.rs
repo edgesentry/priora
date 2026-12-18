@@ -1,4 +1,3 @@
-mod bundle;
 mod check_schema;
 mod cli_list;
 mod derived_from;
@@ -35,5 +34,6 @@ mod scheduled_wall_clock_budget;
 mod scheduled_windows;
 mod search_offline;
 mod support;
+mod task_nodes;
 mod traverse;
 mod validation_scale;

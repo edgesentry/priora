@@ -173,3 +173,86 @@ fn later_duplicate_node_id_does_not_replace_endpoint_kind() {
         ]
     );
 }
+
+#[test]
+fn first_duplicate_node_row_grounds_edge_source() {
+    let first = node_row("duplicate/model".to_owned(), "Model");
+    let mut second = node_row("duplicate/model".to_owned(), "Model");
+    set(&mut second, "source_url", "https://example.com/other-model");
+    let dataset = node_row("scale/dataset".to_owned(), "Dataset");
+    let edge = vec![
+        cell("from", "duplicate/model"),
+        cell("to", "scale/dataset"),
+        cell("relation", "derived_from"),
+        cell("asserting_source", "https://example.com/duplicate/model"),
+        cell("retrieved_at", RETRIEVED),
+    ];
+
+    let violations = validate_bundle_rows(&[first, second, dataset], &[edge], &[]);
+
+    assert_eq!(
+        violations,
+        vec!["node 'duplicate/model': duplicate id 'duplicate/model'".to_owned()]
+    );
+}
+
+fn describes_edge(asset: &str, source: &str) -> TableRow {
+    vec![
+        cell("from", asset),
+        cell("to", "scale/robot"),
+        cell("relation", "describes"),
+        cell("asserting_source", source),
+        cell("retrieved_at", RETRIEVED),
+    ]
+}
+
+fn run_on_from(from: &str, asset: &str, source: &str) -> TableRow {
+    vec![
+        cell("from", from),
+        cell("to", asset),
+        cell("relation", "run_on"),
+        cell("asserting_source", source),
+        cell("retrieved_at", RETRIEVED),
+    ]
+}
+
+fn sourced_node(id: &str, kind: &str, source: &str) -> TableRow {
+    let mut row = node_row(id.to_owned(), kind);
+    set(&mut row, "source_url", source);
+    row
+}
+
+#[test]
+fn evaluation_record_describes_needs_run_on_from_simulation_evaluation() {
+    let source = "https://example.com/evaluation-record";
+    let robot = sourced_node("scale/robot", "Robot", source);
+    let asset = sourced_node("scale/asset", "SimulationAsset", source);
+    let evaluation = sourced_node("scale/evaluation", "SimulationEvaluation", source);
+    let model = sourced_node("scale/model", "Model", source);
+
+    let backed = validate_bundle_rows(
+        &[robot.clone(), asset.clone(), evaluation.clone()],
+        &[
+            run_on_from("scale/evaluation", "scale/asset", source),
+            describes_edge("scale/asset", source),
+        ],
+        &[],
+    );
+    assert_eq!(backed, Vec::<String>::new());
+
+    let unbacked = validate_bundle_rows(
+        &[robot, asset, evaluation, model],
+        &[
+            run_on_from("scale/model", "scale/asset", source),
+            describes_edge("scale/asset", source),
+        ],
+        &[],
+    );
+    assert!(
+        unbacked
+            .iter()
+            .any(|message| message
+                == "edge 2: 'describes' edge from 'scale/asset' is not backed by a declared or stated claim (missing matching declared or stated describes evidence)"),
+        "{unbacked:?}"
+    );
+}

@@ -1,7 +1,7 @@
 use crate::bundle::validate_bundle_rows;
 use crate::bundle_schema_rows::schema_row_violations;
 use crate::json::{obj, string_value, Json};
-use crate::parquet::{is_typed_integer_column, read_table, TableRow};
+use crate::parquet::{is_typed_boolean_column, is_typed_integer_column, read_table, TableRow};
 use crate::schema::{check_snapshot_json, schema_violation_error};
 
 type Rows = (Vec<TableRow>, Vec<TableRow>, Vec<TableRow>);
@@ -49,12 +49,15 @@ fn legacy_snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
             for (key, value) in row {
                 if key != "id" && key != "kind" {
                     if let Some(value) = value {
-                        let cell_value =
-                            if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
-                                Json::Num(value.clone())
-                            } else {
-                                string_value(value)
-                            };
+                        let cell_value = if is_typed_boolean_column(key)
+                            && matches!(value.as_str(), "true" | "false")
+                        {
+                            Json::Bool(value == "true")
+                        } else if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
+                            Json::Num(value.clone())
+                        } else {
+                            string_value(value)
+                        };
                         fields.push((key.clone(), cell_value));
                     }
                 }
@@ -267,6 +270,9 @@ fn row_schema_check_matches_document_schema_check() {
     dataset.push(comparison_cell("total_episodes", "42"));
     dataset.push(comparison_cell("total_tasks", "not-an-integer"));
     dataset.push(comparison_cell("mystery", "x"));
+    dataset.push(comparison_cell("tasks_omitted", "true"));
+    let mut bad_boolean = comparison_node("bad-boolean", "Dataset");
+    bad_boolean.push(comparison_cell("tasks_omitted", "yes"));
 
     let mut missing_id = comparison_node("missing-id", "Task");
     remove_column(&mut missing_id, "id");
@@ -281,6 +287,7 @@ fn row_schema_check_matches_document_schema_check() {
         duplicate.clone(),
         duplicate,
         newline_endpoint,
+        bad_boolean,
     ];
 
     let valid_edge = comparison_edge("dataset", "duplicate");
@@ -309,6 +316,7 @@ fn row_schema_check_matches_document_schema_check() {
         "duplicate id 'duplicate'",
         "edge 2: missing 'retrieved_at'",
         "edge 3: missing 'relation'",
+        "property 'tasks_omitted' must be a boolean",
     ] {
         assert!(
             document_lines.iter().any(|line| line.contains(needle)),

@@ -119,6 +119,7 @@ classes:
       - robot_type
       - total_episodes
       - total_tasks
+      - tasks_omitted
       # The scene conditions a pinned info.json states, ingested onto the Dataset
       # node (optional: only a field the recorded info.json asserts is stored).
       # fps keeps the exact raw number text and fps_typed carries the typed
@@ -317,6 +318,8 @@ slots:
     range: integer
   total_tasks:
     range: integer
+  tasks_omitted:
+    range: boolean
   fps:
     range: string
   fps_typed:
