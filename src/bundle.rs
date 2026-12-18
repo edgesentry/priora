@@ -1,14 +1,15 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
+use crate::bundle_schema_rows::{column_text, schema_row_violations};
 use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
-use crate::parquet::{is_typed_integer_column, read_table, TableRow};
+use crate::parquet::{read_table, TableRow};
 use crate::robot_profile::matches_resolved_robot;
-use crate::schema::{check_texts, is_utc_second_datetime, UTC_SECOND_DATETIME_RULE};
+use crate::schema::{is_utc_second_datetime, schema_violation_error, UTC_SECOND_DATETIME_RULE};
 use crate::skipped::SKIPPED_FILE;
 use crate::table_counts::{counts_json, edge_counts, node_counts};
 
@@ -21,64 +22,6 @@ pub(crate) struct Bundle {
     pub(crate) nodes: Vec<TableRow>,
     pub(crate) edges: Vec<TableRow>,
     pub(crate) conflicts: Vec<TableRow>,
-}
-
-fn cell(row: &TableRow, column: &str) -> Json {
-    row.iter()
-        .find(|(key, _)| key == column)
-        .and_then(|(_, value)| value.as_deref())
-        .map(string_value)
-        .unwrap_or(Json::Null)
-}
-
-// Conflicts stay out of the schema document: their table shape is checked below.
-fn snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
-    let nodes = nodes
-        .iter()
-        .map(|row| {
-            let mut fields = vec![
-                ("id".to_owned(), cell(row, "id")),
-                ("kind".to_owned(), cell(row, "kind")),
-            ];
-            for (key, value) in row {
-                if key != "id" && key != "kind" {
-                    if let Some(value) = value {
-                        let cell_value =
-                            if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
-                                Json::Num(value.clone())
-                            } else {
-                                string_value(value)
-                            };
-                        fields.push((key.clone(), cell_value));
-                    }
-                }
-            }
-            Json::Obj(fields)
-        })
-        .collect();
-    let edges = edges
-        .iter()
-        .map(|row| {
-            let mut fields = Vec::new();
-            for key in ["from", "to", "relation", "asserting_source", "retrieved_at"] {
-                if let Some(value) = column_text(row, key) {
-                    fields.push((key, string_value(value)));
-                }
-            }
-            obj(fields)
-        })
-        .collect();
-    obj(vec![
-        ("nodes", Json::Arr(nodes)),
-        ("edges", Json::Arr(edges)),
-        ("conflicts", Json::Arr(Vec::new())),
-    ])
-}
-
-fn column_text<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
-    row.iter()
-        .find(|(key, _)| key == column)
-        .and_then(|(_, value)| value.as_deref())
 }
 
 fn model_readme_blob_is_recorded(model: &TableRow, asserting_source: &str) -> bool {
@@ -99,17 +42,10 @@ fn edge_asserting_source_is_grounded(
     relation: &str,
     source: &str,
 ) -> bool {
-    let mut urls = Vec::new();
-    if let Some(row) = from_row {
-        urls.extend(node_recorded_urls(row));
-        if relation == "derived_from" && model_readme_blob_is_recorded(row, source) {
-            return true;
-        }
-    }
-    if let Some(row) = to_row {
-        urls.extend(node_recorded_urls(row));
-    }
-    urls.iter().any(|url| url == source)
+    from_row.is_some_and(|row| {
+        node_records_url(row, source)
+            || (relation == "derived_from" && model_readme_blob_is_recorded(row, source))
+    }) || to_row.is_some_and(|row| node_records_url(row, source))
 }
 
 fn is_valid_https_url(url: &str) -> bool {
@@ -167,52 +103,94 @@ fn is_valid_https_url(url: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b':'))
 }
 
-fn node_recorded_urls(row: &TableRow) -> Vec<String> {
-    row.iter()
-        .filter_map(|(column, value)| {
-            if column == "id" || column == "kind" {
-                return None;
-            }
-            value
+fn node_records_url(row: &TableRow, url: &str) -> bool {
+    row.iter().any(|(column, value)| {
+        column != "id"
+            && column != "kind"
+            && value
                 .as_deref()
-                .filter(|text| text.starts_with("https://"))
-                .map(|url| url.to_owned())
-        })
-        .collect()
+                .is_some_and(|text| text.starts_with("https://") && text == url)
+    })
+}
+
+struct ValidationIndexes<'a> {
+    nodes_by_id: HashMap<&'a str, &'a TableRow>,
+    conflicts_by_subject: HashMap<&'a str, Vec<&'a TableRow>>,
+    evaluation_record_assets: HashSet<(&'a str, &'a str)>,
+}
+
+fn validation_indexes<'a>(
+    nodes: &'a [TableRow],
+    edges: &'a [TableRow],
+    conflicts: &'a [TableRow],
+) -> ValidationIndexes<'a> {
+    let mut nodes_by_id = HashMap::new();
+    let mut simulation_evaluation_ids = HashSet::new();
+    for row in nodes {
+        let id = column_text(row, "id");
+        if let Some(id) = id {
+            nodes_by_id.entry(id).or_insert(row);
+        }
+        if column_text(row, "kind") == Some("SimulationEvaluation") {
+            simulation_evaluation_ids.insert(id);
+        }
+    }
+
+    let mut evaluation_record_assets = HashSet::new();
+    for edge in edges {
+        if column_text(edge, "relation") != Some("run_on") {
+            continue;
+        }
+        if let (Some(to), Some(source)) = (
+            column_text(edge, "to"),
+            column_text(edge, "asserting_source"),
+        ) {
+            if simulation_evaluation_ids.contains(&column_text(edge, "from")) {
+                evaluation_record_assets.insert((to, source));
+            }
+        }
+    }
+
+    let mut conflicts_by_subject: HashMap<&str, Vec<&TableRow>> = HashMap::new();
+    for row in conflicts {
+        if let Some(subject) = column_text(row, "subject") {
+            conflicts_by_subject.entry(subject).or_default().push(row);
+        }
+    }
+
+    ValidationIndexes {
+        nodes_by_id,
+        conflicts_by_subject,
+        evaluation_record_assets,
+    }
 }
 
 // A robot-type conflict blocks a `uses` edge unless a declared claim resolved it
 // to the target robot profile.
-fn robot_type_disputed(conflicts: &[TableRow], subject: &str, target_robot: &str) -> bool {
-    conflicts
-        .iter()
-        .filter(|row| column_text(row, "subject") == Some(subject))
-        .any(|row| {
+fn robot_type_disputed(
+    conflicts_by_subject: &HashMap<&str, Vec<&TableRow>>,
+    subject: &str,
+    target_robot: &str,
+) -> bool {
+    conflicts_by_subject.get(subject).is_some_and(|rows| {
+        rows.iter().any(|row| {
             let resolved_to_target = column_text(row, "status") == Some("resolved")
                 && column_text(row, "resolved_value")
                     .is_some_and(|value| matches_resolved_robot(target_robot, value));
             !resolved_to_target
         })
+    })
 }
 
 // Evaluation-record assets carry no describes claim of their own: the record that names the
 // evaluation also names the environment it ran on, so the `describes` edge shares the source
 // of the `run_on` edge from a SimulationEvaluation node to the asset.
 fn is_evaluation_record_asset(
-    nodes: &[TableRow],
-    edges: &[TableRow],
+    evaluation_record_assets: &HashSet<(&str, &str)>,
     asset: &str,
     source: &str,
 ) -> bool {
-    edges.iter().any(|edge| {
-        column_text(edge, "relation") == Some("run_on")
-            && column_text(edge, "to") == Some(asset)
-            && column_text(edge, "asserting_source") == Some(source)
-            && nodes.iter().any(|node| {
-                column_text(node, "id") == column_text(edge, "from")
-                    && column_text(node, "kind") == Some("SimulationEvaluation")
-            })
-    })
+    evaluation_record_assets.contains(&(asset, source))
 }
 
 pub(crate) fn validate_bundle_rows(
@@ -220,20 +198,17 @@ pub(crate) fn validate_bundle_rows(
     edges: &[TableRow],
     conflicts: &[TableRow],
 ) -> Vec<String> {
-    let snapshot = serialize_snapshot(&snapshot_json(nodes, edges));
     let schema = crate::embedded::SCHEMA_JSON;
-    let mut violations = match check_texts(&snapshot, schema) {
-        Ok(_) => Vec::new(),
-        Err(message) => message
-            .lines()
-            .skip(1)
-            .map(|line| line.trim_start().to_owned())
-            .filter(|line| {
-                !line.contains("'retrieved_at' must be a UTC datetime string")
-                    && !line.contains("missing 'retrieved_at'")
-            })
-            .collect(),
-    };
+    let schema_violations = schema_row_violations(nodes, edges, schema).unwrap_or_default();
+    let mut violations: Vec<String> = schema_violation_error(&schema_violations)
+        .lines()
+        .skip(1)
+        .map(|line| line.trim_start().to_owned())
+        .filter(|line| {
+            !line.contains("'retrieved_at' must be a UTC datetime string")
+                && !line.contains("missing 'retrieved_at'")
+        })
+        .collect();
 
     for row in nodes {
         let id = column_text(row, "id").unwrap_or("<unknown>");
@@ -286,6 +261,7 @@ pub(crate) fn validate_bundle_rows(
         }
     }
 
+    let indexes = validation_indexes(nodes, edges, conflicts);
     for (index, row) in edges.iter().enumerate() {
         let source = column_text(row, "asserting_source").unwrap_or("");
         if !source.starts_with("https://") {
@@ -304,10 +280,8 @@ pub(crate) fn validate_bundle_rows(
             ));
         }
         let relation = column_text(row, "relation").unwrap_or("");
-        let from_row = nodes
-            .iter()
-            .find(|row| column_text(row, "id") == Some(from));
-        let to_row = nodes.iter().find(|row| column_text(row, "id") == Some(to));
+        let from_row = indexes.nodes_by_id.get(from).copied();
+        let to_row = indexes.nodes_by_id.get(to).copied();
         if !edge_asserting_source_is_grounded(from_row, to_row, relation, source) {
             violations.push(format!(
                 "edge {}: asserting_source '{source}' is not recorded on either endpoint",
@@ -322,7 +296,7 @@ pub(crate) fn validate_bundle_rows(
                 let subject = format!("robot type of {from}");
                 if !declared {
                     Some("asserting_source does not equal the from-node's info_json_url")
-                } else if robot_type_disputed(conflicts, &subject, to) {
+                } else if robot_type_disputed(&indexes.conflicts_by_subject, &subject, to) {
                     Some("the from-node's robot type is disputed")
                 } else {
                     None
@@ -341,7 +315,9 @@ pub(crate) fn validate_bundle_rows(
                         ) && from_row.and_then(|row| column_text(row, "describes_asserting_source"))
                             == Some(source)
                     }
-                    None => is_evaluation_record_asset(nodes, edges, from, source),
+                    None => {
+                        is_evaluation_record_asset(&indexes.evaluation_record_assets, from, source)
+                    }
                 };
                 if backed {
                     None
@@ -570,17 +546,14 @@ pub(crate) fn validate_snapshot_id(snapshot_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn bundle(
+fn write_validated_bundle(
     parquet_dir: &str,
     bundle_dir: &str,
     snapshot_id: &str,
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
 ) -> Result<String, String> {
-    validate_snapshot_id(snapshot_id)?;
-    let nodes = read_table(&bundle_path(parquet_dir, TABLES[0]).to_string_lossy())?;
-    let edges = read_table(&bundle_path(parquet_dir, TABLES[1]).to_string_lossy())?;
-    let conflicts = read_table(&bundle_path(parquet_dir, TABLES[2]).to_string_lossy())?;
-    ensure_valid(parquet_dir, &nodes, &edges, &conflicts)?;
-
     let manifest_path = bundle_path(bundle_dir, "manifest.json");
     if manifest_path.exists() {
         return Err(format!(
@@ -628,7 +601,7 @@ pub(crate) fn bundle(
     let counts = [nodes.len(), edges.len(), conflicts.len()];
     fs::write(
         &manifest_path,
-        serialize_snapshot(&manifest(snapshot_id, &counts, &nodes, &edges)),
+        serialize_snapshot(&manifest(snapshot_id, &counts, nodes, edges)),
     )
     .map_err(|error| {
         format!(
@@ -640,6 +613,45 @@ pub(crate) fn bundle(
         "Bundled {snapshot_id}: nodes {}, edges {}, conflicts {} -> {bundle_dir}\n",
         counts[0], counts[1], counts[2]
     ))
+}
+
+pub(crate) fn bundle_validated_rows(
+    parquet_dir: &str,
+    bundle_dir: &str,
+    snapshot_id: &str,
+    nodes: &[TableRow],
+    edges: &[TableRow],
+    conflicts: &[TableRow],
+) -> Result<String, String> {
+    validate_snapshot_id(snapshot_id)?;
+    write_validated_bundle(
+        parquet_dir,
+        bundle_dir,
+        snapshot_id,
+        nodes,
+        edges,
+        conflicts,
+    )
+}
+
+pub(crate) fn bundle(
+    parquet_dir: &str,
+    bundle_dir: &str,
+    snapshot_id: &str,
+) -> Result<String, String> {
+    validate_snapshot_id(snapshot_id)?;
+    let nodes = read_table(&bundle_path(parquet_dir, TABLES[0]).to_string_lossy())?;
+    let edges = read_table(&bundle_path(parquet_dir, TABLES[1]).to_string_lossy())?;
+    let conflicts = read_table(&bundle_path(parquet_dir, TABLES[2]).to_string_lossy())?;
+    ensure_valid(parquet_dir, &nodes, &edges, &conflicts)?;
+    write_validated_bundle(
+        parquet_dir,
+        bundle_dir,
+        snapshot_id,
+        &nodes,
+        &edges,
+        &conflicts,
+    )
 }
 
 fn manifest_text<'a>(doc: &'a Json, key: &str, path: &str) -> Result<&'a str, String> {
@@ -725,167 +737,4 @@ pub(crate) fn load_bundle(dir: &str) -> Result<Bundle, String> {
         let rows = read_table(&label)?;
         Ok((label, rows))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    type Rows = (Vec<TableRow>, Vec<TableRow>, Vec<TableRow>);
-
-    fn rows(name: &str) -> Rows {
-        let dir = format!("{}/fixtures/bundles/{name}", env!("CARGO_MANIFEST_DIR"));
-        let read = |table| read_table(&format!("{dir}/{table}.parquet")).expect("recorded table");
-        (read("nodes"), read("edges"), read("conflicts"))
-    }
-
-    fn set(row: &mut TableRow, column: &str, value: &str) {
-        row.iter_mut()
-            .find(|(key, _)| key == column)
-            .expect("recorded column")
-            .1 = Some(value.to_owned());
-    }
-
-    fn set_null(row: &mut TableRow, column: &str) {
-        row.iter_mut()
-            .find(|(key, _)| key == column)
-            .expect("recorded column")
-            .1 = None;
-    }
-
-    fn assert_bad(rows: &Rows, needle: &str) {
-        let violations = validate_bundle_rows(&rows.0, &rows.1, &rows.2);
-        assert!(
-            violations.iter().any(|message| message.contains(needle)),
-            "missing {needle:?} in {violations:?}"
-        );
-    }
-
-    #[test]
-    fn recorded_bundles_are_valid() {
-        for name in [
-            "so101-pinned",
-            "so101-search",
-            "latchbench-so101",
-            "so101-evaluation-sources",
-            "so101-hardware-validations",
-            "so100-so101-two-robot",
-        ] {
-            let rows = rows(name);
-            assert_eq!(
-                validate_bundle_rows(&rows.0, &rows.1, &rows.2),
-                Vec::<String>::new()
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_node_property_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        rows.0[0].push(("mystery".to_owned(), Some("x".to_owned())));
-        assert_bad(&rows, "unknown property 'mystery'");
-    }
-
-    #[test]
-    fn empty_edge_source_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set(&mut rows.1[0], "asserting_source", "");
-        assert_bad(&rows, "asserting_source must be non-empty");
-    }
-
-    #[test]
-    fn non_https_edge_source_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set(
-            &mut rows.1[0],
-            "asserting_source",
-            "http://example.com/claim",
-        );
-        assert_bad(&rows, "start with https://");
-    }
-
-    #[test]
-    fn missing_edge_endpoint_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set(&mut rows.1[0], "to", "missing-node");
-        assert_bad(&rows, "'to' endpoint 'missing-node' not found");
-    }
-
-    #[test]
-    fn ungrounded_edge_asserting_source_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set(
-            &mut rows.1[0],
-            "asserting_source",
-            "https://example.com/invented-ungrounded-assertion",
-        );
-        assert_bad(&rows, "not recorded on either endpoint");
-    }
-
-    #[test]
-    fn missing_node_retrieved_at_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set_null(&mut rows.0[0], "retrieved_at");
-        assert_bad(&rows, "missing retrieved_at");
-    }
-
-    #[test]
-    fn missing_edge_retrieved_at_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set_null(&mut rows.1[0], "retrieved_at");
-        assert_bad(&rows, "edge 1: missing retrieved_at");
-    }
-
-    #[test]
-    fn offset_edge_retrieved_at_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set(&mut rows.1[0], "retrieved_at", "2026-12-01T10:38:30+00:00");
-        assert_bad(
-            &rows,
-            "edge 1: retrieved_at must be a UTC datetime string like YYYY-MM-DDTHH:MM:SSZ",
-        );
-    }
-
-    #[test]
-    fn offset_node_retrieved_at_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        set(&mut rows.0[0], "retrieved_at", "2026-12-01T10:38:30+00:00");
-        assert_bad(&rows, "retrieved_at must be a UTC datetime string");
-    }
-
-    #[test]
-    fn status_that_disagrees_with_claim_evidence_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        for row in &mut rows.2 {
-            if column_text(row, "conflict_id") == Some("dataset-robot-type") {
-                set(row, "status", "unresolved");
-            }
-        }
-        assert_bad(&rows, "does not match evidence-kind resolution rule");
-    }
-
-    #[test]
-    fn video_property_is_rejected() {
-        let mut rows = rows("so101-pinned");
-        rows.0[0].push((
-            "video_url".to_owned(),
-            Some("https://example.com/v".to_owned()),
-        ));
-        assert_bad(&rows, "forbidden video/weights metadata");
-    }
-
-    #[test]
-    fn local_overlay_rows_are_rejected() {
-        let mut node_rows = rows("so101-pinned");
-        set(&mut node_rows.0[0], "id", "local:probe");
-        assert_bad(&node_rows, "local:");
-
-        let mut edge_rows = rows("so101-pinned");
-        set(&mut edge_rows.1[0], "from", "local:probe");
-        assert_bad(&edge_rows, "local:");
-
-        let mut conflict_rows = rows("so101-pinned");
-        set(&mut conflict_rows.2[0], "conflict_id", "local:probe");
-        assert_bad(&conflict_rows, "local:");
-    }
 }

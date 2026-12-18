@@ -1,3 +1,4 @@
+mod bundle;
 mod check_schema;
 mod cli_list;
 mod derived_from;
@@ -35,3 +36,4 @@ mod scheduled_windows;
 mod search_offline;
 mod support;
 mod traverse;
+mod validation_scale;
