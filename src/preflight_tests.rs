@@ -216,6 +216,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("main.rs", include_str!("main.rs")),
     ("metadata_mapping.rs", include_str!("metadata_mapping.rs")),
     ("parquet.rs", include_str!("parquet.rs")),
+    ("parquet_tasks.rs", include_str!("parquet_tasks.rs")),
     ("preflight.rs", include_str!("preflight.rs")),
     ("publish_check.rs", include_str!("publish_check.rs")),
     ("publish_layout.rs", include_str!("publish_layout.rs")),
@@ -254,6 +255,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("skipped.rs", include_str!("skipped.rs")),
     ("snapshot_stats.rs", include_str!("snapshot_stats.rs")),
     ("table_counts.rs", include_str!("table_counts.rs")),
+    ("task_nodes.rs", include_str!("task_nodes.rs")),
     ("traverse.rs", include_str!("traverse.rs")),
 ];
 
@@ -1330,6 +1332,7 @@ fn offline_production_modules_cover_all_non_live_src_files() {
         "http_bundle.rs",
         "published.rs",
         "helper_tests.rs",
+        "bundle_tests.rs",
         "preflight_tests.rs",
         "conditions_tests.rs",
         "runtime_tests.rs",
