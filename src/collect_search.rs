@@ -1,5 +1,5 @@
 use crate::attribution::ATTRIBUTION_FILE;
-use crate::bundle::{bundle, validate_bundle_rows};
+use crate::bundle::{bundle_validated_rows, validate_bundle_rows};
 use crate::embedded::guard_output_not_committed_fixtures;
 use crate::live::TempDirGuard;
 use crate::parquet::{read_table, TableRow};
@@ -55,8 +55,15 @@ pub(crate) fn collect_search_from_parquet(
     guard_not_fixtures(bundle_dir)?;
     let [nodes, edges, conflicts] = read_parquet_dir(parquet_dir)?;
     refuse_invalid_parquet(parquet_dir, (&nodes, &edges, &conflicts))?;
-    bundle(parquet_dir, bundle_dir, snapshot_id)
-        .map(|summary| summary.replace("Bundled ", "Collected "))
+    bundle_validated_rows(
+        parquet_dir,
+        bundle_dir,
+        snapshot_id,
+        &nodes,
+        &edges,
+        &conflicts,
+    )
+    .map(|summary| summary.replace("Bundled ", "Collected "))
 }
 
 pub(crate) fn collect_search_live(bundle_dir: &str, snapshot_id: &str) -> Result<String, String> {

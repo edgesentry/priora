@@ -185,6 +185,10 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("ask_search.rs", include_str!("ask_search.rs")),
     ("attribution.rs", include_str!("attribution.rs")),
     ("bundle.rs", include_str!("bundle.rs")),
+    (
+        "bundle_schema_rows.rs",
+        include_str!("bundle_schema_rows.rs"),
+    ),
     ("cli.rs", include_str!("cli.rs")),
     ("collect_search.rs", include_str!("collect_search.rs")),
     ("compare.rs", include_str!("compare.rs")),

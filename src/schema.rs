@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 
 use crate::conflict::{
@@ -50,6 +50,43 @@ impl LineageSchema {
             .iter()
             .find(|(rel, _, _)| rel.as_str() == name)
             .map(|(_, from, to)| (from.as_deref(), to.as_deref()))
+    }
+}
+
+pub(crate) struct SnapshotSchemaChecker<'a> {
+    schema: &'a LineageSchema,
+    seen: HashSet<String>,
+    nodes: HashMap<String, Option<String>>,
+    violations: Vec<String>,
+}
+
+impl<'a> SnapshotSchemaChecker<'a> {
+    pub(crate) fn new(schema: &'a LineageSchema) -> Self {
+        Self {
+            schema,
+            seen: HashSet::new(),
+            nodes: HashMap::new(),
+            violations: Vec::new(),
+        }
+    }
+
+    pub(crate) fn node(&mut self, node: &Json, index: usize) {
+        check_node(
+            node,
+            index,
+            self.schema,
+            &mut self.seen,
+            &mut self.nodes,
+            &mut self.violations,
+        );
+    }
+
+    pub(crate) fn edge(&mut self, edge: &Json, index: usize) {
+        check_edge(edge, index, self.schema, &self.nodes, &mut self.violations);
+    }
+
+    pub(crate) fn into_violations(self) -> Vec<String> {
+        self.violations
     }
 }
 
@@ -226,9 +263,9 @@ fn conformance_violations(doc: &Json, schema: &LineageSchema) -> Vec<String> {
         }
     }
 
-    // Node ids and kinds in fixture order, for edge endpoint checks.
-    let mut nodes: Vec<(String, Option<String>)> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
+    // First node kind by id, for edge endpoint checks.
+    let mut nodes: HashMap<String, Option<String>> = HashMap::new();
+    let mut seen: HashSet<String> = HashSet::new();
     if let Some(items) = doc.get("nodes").and_then(Json::as_arr) {
         for (index, node) in items.iter().enumerate() {
             check_node(node, index, schema, &mut seen, &mut nodes, &mut violations);
@@ -322,8 +359,8 @@ fn check_node(
     node: &Json,
     index: usize,
     schema: &LineageSchema,
-    seen: &mut Vec<String>,
-    nodes: &mut Vec<(String, Option<String>)>,
+    seen: &mut HashSet<String>,
+    nodes: &mut HashMap<String, Option<String>>,
     violations: &mut Vec<String>,
 ) {
     let id = node.get("id").and_then(Json::as_str);
@@ -336,12 +373,10 @@ fn check_node(
     match node.get("id") {
         None => violations.push(format!("{name}: missing 'id'")),
         Some(Json::Str(id)) => {
-            if seen.iter().any(|seen| seen.as_str() == id) {
+            if !seen.insert(id.clone()) {
                 violations.push(format!("{name}: duplicate id '{id}'"));
-            } else {
-                seen.push(id.to_owned());
             }
-            node_id = Some(id.to_owned());
+            node_id = Some(id.clone());
         }
         Some(_) => violations.push(format!("{name}: 'id' must be a string")),
     }
@@ -351,18 +386,18 @@ fn check_node(
             violations.push(format!("{name}: missing 'kind'"));
             None
         }
-        Some(Json::Str(kind)) => Some(kind),
+        Some(Json::Str(kind)) => Some(kind.clone()),
         Some(_) => {
             violations.push(format!("{name}: 'kind' must be a string"));
             None
         }
     };
     if let Some(id) = node_id {
-        nodes.push((id, kind.map(|kind| kind.to_owned())));
+        nodes.entry(id).or_insert(kind.clone());
     }
 
     let Some(kind) = kind else { return };
-    let Some(class) = schema.class(kind) else {
+    let Some(class) = schema.class(&kind) else {
         violations.push(format!("{name}: unknown kind '{kind}'"));
         return;
     };
@@ -398,7 +433,7 @@ fn check_edge(
     edge: &Json,
     index: usize,
     schema: &LineageSchema,
-    nodes: &[(String, Option<String>)],
+    nodes: &HashMap<String, Option<String>>,
     violations: &mut Vec<String>,
 ) {
     let name = format!("edge {}", index + 1);
@@ -452,15 +487,15 @@ fn check_endpoint(
     side: &str,
     expected: Option<&str>,
     name: &str,
-    nodes: &[(String, Option<String>)],
+    nodes: &HashMap<String, Option<String>>,
     violations: &mut Vec<String>,
 ) {
     let Some(id) = id else { return };
-    let Some(node) = nodes.iter().find(|(node_id, _)| node_id.as_str() == id) else {
+    let Some(node_kind) = nodes.get(id) else {
         violations.push(format!("{name}: '{side}' endpoint '{id}' not found"));
         return;
     };
-    if let (Some(expected), Some(kind)) = (expected, node.1.as_deref()) {
+    if let (Some(expected), Some(kind)) = (expected, node_kind.as_deref()) {
         if kind != expected {
             violations.push(format!(
                 "{name}: '{side}' endpoint '{id}' has kind '{kind}', expected '{expected}'"
@@ -469,15 +504,26 @@ fn check_endpoint(
     }
 }
 
-pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String> {
-    let doc = Parser::new(snapshot)
-        .parse()
-        .map_err(|error| format!("error: invalid snapshot JSON: {error}"))?;
+pub(crate) fn parse_schema(schema: &str) -> Result<LineageSchema, String> {
     let schema_doc = Parser::new(schema)
         .parse()
         .map_err(|error| format!("error: invalid schema JSON: {error}"))?;
-    let lineage = read_schema(&schema_doc)?;
-    let violations = conformance_violations(&doc, &lineage);
+    read_schema(&schema_doc)
+}
+
+pub(crate) fn schema_violation_error(violations: &[String]) -> String {
+    let mut message = String::from("error: snapshot does not conform to schema\n");
+    for violation in violations {
+        message.push_str("  ");
+        message.push_str(violation);
+        message.push('\n');
+    }
+    message
+}
+
+pub(crate) fn check_snapshot_json(doc: &Json, schema: &str) -> Result<String, String> {
+    let lineage = parse_schema(schema)?;
+    let violations = conformance_violations(doc, &lineage);
     if violations.is_empty() {
         let nodes = doc
             .get("nodes")
@@ -493,13 +539,14 @@ pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String
             "OK: snapshot conforms to schema (nodes: {nodes}, edges: {edges})\n"
         ));
     }
-    let mut message = String::from("error: snapshot does not conform to schema\n");
-    for violation in &violations {
-        message.push_str("  ");
-        message.push_str(violation);
-        message.push('\n');
-    }
-    Err(message)
+    Err(schema_violation_error(&violations))
+}
+
+pub(crate) fn check_texts(snapshot: &str, schema: &str) -> Result<String, String> {
+    let doc = Parser::new(snapshot)
+        .parse()
+        .map_err(|error| format!("error: invalid snapshot JSON: {error}"))?;
+    check_snapshot_json(&doc, schema)
 }
 
 /// Committed ontology schema JSON for snapshot `check`.

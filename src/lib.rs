@@ -4,6 +4,7 @@ pub mod ask;
 pub mod ask_search;
 pub mod attribution;
 pub mod bundle;
+pub(crate) mod bundle_schema_rows;
 pub mod cli;
 pub mod collect_search;
 pub mod compare;

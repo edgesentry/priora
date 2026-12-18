@@ -1,5 +1,8 @@
 use crate::bundle::validate_bundle_rows;
-use crate::parquet::{read_table, TableRow};
+use crate::bundle_schema_rows::schema_row_violations;
+use crate::json::{obj, string_value, Json};
+use crate::parquet::{is_typed_boolean_column, is_typed_integer_column, read_table, TableRow};
+use crate::schema::{check_snapshot_json, schema_violation_error};
 
 type Rows = (Vec<TableRow>, Vec<TableRow>, Vec<TableRow>);
 
@@ -7,12 +10,6 @@ fn rows(name: &str) -> Rows {
     let dir = format!("{}/fixtures/bundles/{name}", env!("CARGO_MANIFEST_DIR"));
     let read = |table| read_table(&format!("{dir}/{table}.parquet")).expect("recorded table");
     (read("nodes"), read("edges"), read("conflicts"))
-}
-
-fn column_text<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
-    row.iter()
-        .find(|(key, _)| key == column)
-        .and_then(|(_, value)| value.as_deref())
 }
 
 fn set(row: &mut TableRow, column: &str, value: &str) {
@@ -27,6 +24,104 @@ fn set_null(row: &mut TableRow, column: &str) {
         .find(|(key, _)| key == column)
         .expect("recorded column")
         .1 = None;
+}
+
+fn column_text<'a>(row: &'a TableRow, column: &str) -> Option<&'a str> {
+    row.iter()
+        .find(|(key, _)| key == column)
+        .and_then(|(_, value)| value.as_deref())
+}
+
+fn json_cell(row: &TableRow, column: &str) -> Json {
+    column_text(row, column)
+        .map(string_value)
+        .unwrap_or(Json::Null)
+}
+
+fn legacy_snapshot_json(nodes: &[TableRow], edges: &[TableRow]) -> Json {
+    let nodes = nodes
+        .iter()
+        .map(|row| {
+            let mut fields = vec![
+                ("id".to_owned(), json_cell(row, "id")),
+                ("kind".to_owned(), json_cell(row, "kind")),
+            ];
+            for (key, value) in row {
+                if key != "id" && key != "kind" {
+                    if let Some(value) = value {
+                        let cell_value = if is_typed_boolean_column(key)
+                            && matches!(value.as_str(), "true" | "false")
+                        {
+                            Json::Bool(value == "true")
+                        } else if is_typed_integer_column(key) && value.parse::<i64>().is_ok() {
+                            Json::Num(value.clone())
+                        } else {
+                            string_value(value)
+                        };
+                        fields.push((key.clone(), cell_value));
+                    }
+                }
+            }
+            Json::Obj(fields)
+        })
+        .collect();
+    let edges = edges
+        .iter()
+        .map(|row| {
+            let mut fields = Vec::new();
+            for key in ["from", "to", "relation", "asserting_source", "retrieved_at"] {
+                if let Some(value) = column_text(row, key) {
+                    fields.push((key, string_value(value)));
+                }
+            }
+            obj(fields)
+        })
+        .collect();
+    obj(vec![
+        ("nodes", Json::Arr(nodes)),
+        ("edges", Json::Arr(edges)),
+        ("conflicts", Json::Arr(Vec::new())),
+    ])
+}
+
+fn error_lines(result: Result<String, String>) -> Vec<String> {
+    match result {
+        Ok(_) => Vec::new(),
+        Err(message) => message
+            .lines()
+            .skip(1)
+            .map(|line| line.trim_start().to_owned())
+            .collect(),
+    }
+}
+
+fn remove_column(row: &mut TableRow, column: &str) {
+    if let Some(index) = row.iter().position(|(key, _)| key == column) {
+        row.remove(index);
+    }
+}
+
+fn comparison_cell(name: &str, value: &str) -> (String, Option<String>) {
+    (name.to_owned(), Some(value.to_owned()))
+}
+
+fn comparison_node(id: &str, kind: &str) -> TableRow {
+    vec![
+        comparison_cell("id", id),
+        comparison_cell("kind", kind),
+        comparison_cell("source_url", "https://example.com/source"),
+        comparison_cell("retrieved_at", "2026-12-13T00:00:00Z"),
+    ]
+}
+
+fn comparison_edge(from: &str, to: &str) -> TableRow {
+    vec![
+        comparison_cell("from", from),
+        comparison_cell("to", to),
+        comparison_cell("relation", "has_task"),
+        comparison_cell("asserting_source", "https://example.com/source"),
+        comparison_cell("retrieved_at", "2026-12-13T00:00:00Z"),
+    ]
 }
 
 fn assert_bad(rows: &Rows, needle: &str) {
@@ -163,4 +258,76 @@ fn local_overlay_rows_are_rejected() {
     let mut conflict_rows = rows("so101-pinned");
     set(&mut conflict_rows.2[0], "conflict_id", "local:probe");
     assert_bad(&conflict_rows, "local:");
+}
+
+#[test]
+fn row_schema_check_matches_document_schema_check() {
+    let mut dataset = comparison_node("dataset", "Dataset");
+    dataset.push(comparison_cell(
+        "tasks_parquet_url",
+        "https://example.com/tasks.parquet",
+    ));
+    dataset.push(comparison_cell("total_episodes", "42"));
+    dataset.push(comparison_cell("total_tasks", "not-an-integer"));
+    dataset.push(comparison_cell("mystery", "x"));
+    dataset.push(comparison_cell("tasks_omitted", "true"));
+    let mut bad_boolean = comparison_node("bad-boolean", "Dataset");
+    bad_boolean.push(comparison_cell("tasks_omitted", "yes"));
+
+    let mut missing_id = comparison_node("missing-id", "Task");
+    remove_column(&mut missing_id, "id");
+    let mut null_kind = comparison_node("null-kind", "Task");
+    set_null(&mut null_kind, "kind");
+    let duplicate = comparison_node("duplicate", "Task");
+    let newline_endpoint = comparison_node("line\nbreak", "Task");
+    let nodes = vec![
+        dataset,
+        missing_id,
+        null_kind,
+        duplicate.clone(),
+        duplicate,
+        newline_endpoint,
+        bad_boolean,
+    ];
+
+    let valid_edge = comparison_edge("dataset", "duplicate");
+    let mut missing_time = comparison_edge("dataset", "duplicate");
+    remove_column(&mut missing_time, "retrieved_at");
+    let mut null_relation = comparison_edge("dataset", "duplicate");
+    set_null(&mut null_relation, "relation");
+    let newline_missing_edge = comparison_edge("dataset", "missing\nnode");
+    let edges = vec![
+        valid_edge,
+        missing_time,
+        null_relation,
+        newline_missing_edge,
+    ];
+
+    let document = legacy_snapshot_json(&nodes, &edges);
+    let document_lines = error_lines(check_snapshot_json(&document, crate::embedded::SCHEMA_JSON));
+    let row_violations = schema_row_violations(&nodes, &edges, crate::embedded::SCHEMA_JSON)
+        .expect("committed schema");
+    let row_lines = error_lines(Err(schema_violation_error(&row_violations)));
+    for needle in [
+        "property 'total_tasks' must be an integer",
+        "unknown property 'mystery'",
+        "'id' must be a string",
+        "'kind' must be a string",
+        "duplicate id 'duplicate'",
+        "edge 2: missing 'retrieved_at'",
+        "edge 3: missing 'relation'",
+        "property 'tasks_omitted' must be a boolean",
+    ] {
+        assert!(
+            document_lines.iter().any(|line| line.contains(needle)),
+            "missing {needle:?} in {document_lines:?}"
+        );
+    }
+    assert!(
+        !document_lines
+            .iter()
+            .any(|line| line.contains("total_episodes")),
+        "typed integer value was not preserved as a number: {document_lines:?}"
+    );
+    assert_eq!(row_lines, document_lines);
 }
