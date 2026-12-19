@@ -246,3 +246,91 @@ fn mutated_demo_expectations_are_detected_as_mismatches() {
         "{error}"
     );
 }
+
+#[test]
+fn null_order_keys_sort_last_ascending_and_first_descending_like_relate() {
+    let (mut nodes, edges) = synthetic_large_rows();
+    // Drop the license of every third model so the per-license count has a Null group.
+    let mut model_index = 0;
+    for row in nodes.iter_mut() {
+        let is_model = row
+            .iter()
+            .any(|(key, value)| key == "kind" && value.as_deref() == Some("Model"));
+        if is_model {
+            if model_index % 3 == 0 {
+                row.retain(|(key, _)| key != "license");
+            }
+            model_index += 1;
+        }
+    }
+    assert!(model_index > 0, "synthetic graph must contain models");
+    let base: serde_json::Value =
+        serde_json::from_str(demo_question("models_per_license_count.json"))
+            .expect("models_per_license_count intent");
+    let mut conn = crate::ask::load_graph(&nodes, &edges).expect("load synthetic graph");
+    for descending in [false, true] {
+        let mut intent = base.clone();
+        intent["order_by"]["descending"] = serde_json::Value::Bool(descending);
+        let raw = intent.to_string();
+        let (_, compiled) =
+            compile_demo_intent("models_per_license_count.json", &raw).expect("compile intent");
+        let relate_rows = crate::demo_check::relate_rows_for(
+            &mut conn,
+            &compiled,
+            "models_per_license_count.json",
+        )
+        .expect("Relate rows");
+        let checker_rows =
+            evaluate_intent_direct(&nodes, &edges, &intent).expect("independent checker rows");
+        let null_groups = checker_rows
+            .iter()
+            .filter(|row| row.first() == Some(&CheckValue::Null))
+            .count();
+        assert_eq!(
+            null_groups, 1,
+            "expected one Null license group: {checker_rows:?}"
+        );
+        assert!(
+            checker_rows.len() >= 2,
+            "expected licensed groups too: {checker_rows:?}"
+        );
+        let null_position = if descending {
+            0
+        } else {
+            checker_rows.len() - 1
+        };
+        assert_eq!(
+            checker_rows[null_position].first(),
+            Some(&CheckValue::Null),
+            "checker must place the Null group like Relate (descending={descending}): {checker_rows:?}"
+        );
+        detect_row_mismatch("models_per_license_count.json", &relate_rows, &checker_rows)
+            .unwrap_or_else(|error| panic!("descending={descending}: {error}"));
+    }
+}
+
+#[test]
+fn descending_order_keeps_tied_rows_in_original_order_like_relate() {
+    let (nodes, edges) = synthetic_large_rows();
+    let mut conn = crate::ask::load_graph(&nodes, &edges).expect("load synthetic graph");
+    for descending in [false, true] {
+        // Every model shares one license, so all rows tie on the order key.
+        let raw = format!(
+            r#"{{"start": {{"class": "Model", "alias": "m"}}, "return": [{{"alias": "m", "property": "id", "as_name": "model"}}, {{"alias": "m", "property": "license", "as_name": "license"}}], "order_by": {{"alias": "license", "descending": {descending}}}, "limit": 5}}"#
+        );
+        let intent: serde_json::Value = serde_json::from_str(&raw).expect("tie intent");
+        let (_, compiled) = compile_demo_intent("tie-probe", &raw).expect("compile tie intent");
+        let relate_rows =
+            crate::demo_check::relate_rows_for(&mut conn, &compiled, "tie-probe").expect("Relate");
+        let checker_rows = evaluate_intent_direct(&nodes, &edges, &intent).expect("checker");
+        assert_eq!(relate_rows.len(), 5, "limit keeps five tied rows");
+        assert!(
+            relate_rows
+                .iter()
+                .all(|row| row.get(1) == relate_rows[0].get(1)),
+            "all probed rows must tie on license: {relate_rows:?}"
+        );
+        detect_row_mismatch("tie-probe", &relate_rows, &checker_rows)
+            .unwrap_or_else(|error| panic!("descending={descending}: {error}"));
+    }
+}

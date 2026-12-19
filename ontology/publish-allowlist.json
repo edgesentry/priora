@@ -6,7 +6,7 @@
       "columns": {
         "id": {},
         "kind": {},
-        "action_names": { "max_len": 1024 },
+        "action_names": { "max_len": 2000 },
         "action_names_bytes": { "requires": "info_json_url" },
         "action_names_count": { "requires": "info_json_url" },
         "action_names_omitted": { "requires": "info_json_url" },
@@ -41,7 +41,7 @@
         "score": {},
         "seed": {},
         "source_url": { "max_len": 512 },
-        "state_names": { "max_len": 1024 },
+        "state_names": { "max_len": 2000 },
         "state_names_bytes": { "requires": "info_json_url" },
         "state_names_count": { "requires": "info_json_url" },
         "state_names_omitted": { "requires": "info_json_url" },

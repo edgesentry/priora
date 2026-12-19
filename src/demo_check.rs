@@ -449,6 +449,18 @@ fn project_aggregates(
     Ok(rows)
 }
 
+/// ORDER BY comparison for the independent checker. Relate ranks Null above
+/// every other value, so ascending order places Null keys last and
+/// descending order places them first.
+fn compare_order_keys(left: &CheckValue, right: &CheckValue) -> Ordering {
+    match (left, right) {
+        (CheckValue::Null, CheckValue::Null) => Ordering::Equal,
+        (CheckValue::Null, _) => Ordering::Greater,
+        (_, CheckValue::Null) => Ordering::Less,
+        _ => compare_values(left, right).unwrap_or(Ordering::Equal),
+    }
+}
+
 fn order_column(intent: &Intent) -> Option<usize> {
     let order = intent.order_by.as_ref()?;
     intent.r#return.iter().position(|item| {
@@ -465,10 +477,22 @@ fn order_column(intent: &Intent) -> Option<usize> {
 
 fn apply_output_shape(intent: &Intent, mut rows: Vec<ProjectedRow>) -> Vec<Vec<CheckValue>> {
     if let Some(order) = &intent.order_by {
+        // Descending reverses only the key comparison. Like Relate, ties keep
+        // their original order in both directions (stable sort), instead of
+        // reversing the whole list.
+        let directed = |ordering: Ordering| {
+            if order.descending {
+                ordering.reverse()
+            } else {
+                ordering
+            }
+        };
         if let Some(column) = order_column(intent) {
             rows.sort_by(|left, right| {
-                compare_values(&left.values[column], &right.values[column])
-                    .unwrap_or(Ordering::Equal)
+                directed(compare_order_keys(
+                    &left.values[column],
+                    &right.values[column],
+                ))
             });
         } else if order.property.is_none() {
             rows.sort_by(|left, right| {
@@ -477,11 +501,8 @@ fn apply_output_shape(intent: &Intent, mut rows: Vec<ProjectedRow>) -> Vec<Vec<C
                     Some(Bound::Relationship(index)) => (*index as i64, 1i64),
                     None => (0, 0),
                 };
-                key(left).cmp(&key(right))
+                directed(key(left).cmp(&key(right)))
             });
-        }
-        if order.descending {
-            rows.reverse();
         }
     }
     let mut values = rows.into_iter().map(|row| row.values).collect::<Vec<_>>();

@@ -372,7 +372,7 @@ fn bimanual_feature_names_and_camera_keys_above_256_chars_are_published() {
     let over_temp = TempDir::new("over-feature-names");
     let over_bundle = over_temp.0.join("bundle");
     copy_bundle(&over_bundle);
-    let over_list = "x".repeat(1025);
+    let over_list = "x".repeat(2001);
     let mut dataset_id = String::new();
     update_rows(&over_bundle.join("nodes.parquet"), |rows| {
         let dataset = rows
@@ -386,7 +386,55 @@ fn bimanual_feature_names_and_camera_keys_above_256_chars_are_published() {
     let stderr = failure(&publish(&over_bundle, &over_out));
     assert!(
         stderr.contains(&format!(
-            "nodes.parquet: row '{dataset_id}' column 'action_names' has 1025 characters, limit is 1024"
+            "nodes.parquet: row '{dataset_id}' column 'action_names' has 2001 characters, limit is 2000"
+        )),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn feature_names_between_1025_and_2000_chars_are_published() {
+    for (column, length) in [
+        ("state_names", 1025),
+        ("action_names", 1500),
+        ("state_names", 2000),
+        ("action_names", 2000),
+    ] {
+        let temp = TempDir::new(&format!("feature-names-{column}-{length}"));
+        let bundle = temp.0.join("bundle");
+        copy_bundle(&bundle);
+        let names = "x".repeat(length);
+        update_rows(&bundle.join("nodes.parquet"), |rows| {
+            let dataset = rows
+                .iter_mut()
+                .find(|row| value(row, "kind") == Some("Dataset"))
+                .expect("Dataset node");
+            set(dataset, column, &names);
+        });
+        let out = temp.0.join("out");
+        success(publish(&bundle, &out));
+        assert!(
+            out.join("v1/latest/manifest.json").is_file(),
+            "{column} {length}"
+        );
+    }
+
+    let temp = TempDir::new("over-state-names");
+    let bundle = temp.0.join("bundle");
+    copy_bundle(&bundle);
+    let mut dataset_id = String::new();
+    update_rows(&bundle.join("nodes.parquet"), |rows| {
+        let dataset = rows
+            .iter_mut()
+            .find(|row| value(row, "kind") == Some("Dataset"))
+            .expect("Dataset node");
+        dataset_id = value(dataset, "id").expect("Dataset id").to_owned();
+        set(dataset, "state_names", &"x".repeat(2001));
+    });
+    let stderr = failure(&publish(&bundle, &temp.0.join("out")));
+    assert!(
+        stderr.contains(&format!(
+            "nodes.parquet: row '{dataset_id}' column 'state_names' has 2001 characters, limit is 2000"
         )),
         "{stderr}"
     );
