@@ -53,6 +53,7 @@ pub mod snapshot_stats;
 pub mod table_counts;
 mod task_nodes;
 pub mod traverse;
+pub(crate) mod typed_columns;
 
 #[cfg(test)]
 mod bundle_tests;

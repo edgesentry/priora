@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ask_search::column;
-use crate::bundle::LOCAL_OVERLAY_PREFIX;
+use crate::bundle::{BUNDLE_CELL_LIMIT, LOCAL_OVERLAY_PREFIX};
 use crate::json::{json_string, Json, Parser};
 use crate::parquet::TableRow;
 
@@ -46,13 +46,19 @@ const ALLOWED_KEYS: [&str; 9] = [
 
 // The node properties the rebuild ingests from a pinned info.json. A Dataset
 // row that carries any of them is an ingested dataset for the report.
-const INGESTED_PROPERTIES: [&str; 7] = [
+const INGESTED_PROPERTIES: [&str; 13] = [
     "fps",
     "fps_typed",
     "camera_keys",
     "action_names",
+    "action_names_omitted",
+    "action_names_count",
+    "action_names_bytes",
     "action_shape",
     "state_names",
+    "state_names_omitted",
+    "state_names_count",
+    "state_names_bytes",
     "state_shape",
 ];
 
@@ -152,9 +158,30 @@ pub(crate) fn ingest_fields(info: &Json) -> Vec<(&'static str, String)> {
         .map(|(key, _)| key.clone())
         .collect();
     fields.push(("camera_keys", json_string_array_text(&cameras)));
-    for (names_property, shape_property, feature_key) in [
-        ("action_names", "action_shape", "action"),
-        ("state_names", "state_shape", "observation.state"),
+    for (
+        names_property,
+        shape_property,
+        feature_key,
+        omitted_property,
+        count_property,
+        bytes_property,
+    ) in [
+        (
+            "action_names",
+            "action_shape",
+            "action",
+            "action_names_omitted",
+            "action_names_count",
+            "action_names_bytes",
+        ),
+        (
+            "state_names",
+            "state_shape",
+            "observation.state",
+            "state_names_omitted",
+            "state_names_count",
+            "state_names_bytes",
+        ),
     ] {
         let Some(feature) = features
             .iter()
@@ -164,7 +191,14 @@ pub(crate) fn ingest_fields(info: &Json) -> Vec<(&'static str, String)> {
             continue;
         };
         if let Some(names) = string_array(feature.get("names")) {
-            fields.push((names_property, json_string_array_text(&names)));
+            let serialized = json_string_array_text(&names);
+            if serialized.len() > BUNDLE_CELL_LIMIT {
+                fields.push((omitted_property, "true".to_owned()));
+                fields.push((count_property, names.len().to_string()));
+                fields.push((bytes_property, serialized.len().to_string()));
+            } else {
+                fields.push((names_property, serialized));
+            }
         }
         if let Some(shape) = feature.get("shape").and_then(Json::as_arr) {
             let dims: Vec<String> = shape
@@ -497,6 +531,20 @@ fn stored_names(stored: &str) -> Option<Vec<String>> {
     Some(names)
 }
 
+fn omitted_names_reason(premise: &str, row: &TableRow) -> Option<String> {
+    let flag = format!("{premise}_omitted");
+    if column(row, &flag) != Some("true") {
+        return None;
+    }
+    let count_key = format!("{premise}_count");
+    let count = column(row, &count_key)
+        .map(|count| format!("; recorded count: {count}"))
+        .unwrap_or_default();
+    Some(format!(
+        "the recorded list was omitted because it exceeded the 2,000-byte limit{count}"
+    ))
+}
+
 fn names_row(
     premise: &str,
     row: &TableRow,
@@ -511,9 +559,9 @@ fn names_row(
         None => (
             "unconfirmed",
             None,
-            Some(format!(
-                "no recorded info.json asserts {premise} for {dataset_id}"
-            )),
+            Some(omitted_names_reason(premise, row).unwrap_or_else(|| {
+                format!("no recorded info.json asserts {premise} for {dataset_id}")
+            })),
         ),
         Some(stored) => match stored_names(stored) {
             None => (

@@ -271,8 +271,10 @@ fn row_schema_check_matches_document_schema_check() {
     dataset.push(comparison_cell("total_tasks", "not-an-integer"));
     dataset.push(comparison_cell("mystery", "x"));
     dataset.push(comparison_cell("tasks_omitted", "true"));
+    dataset.push(comparison_cell("state_names_count", "abc"));
     let mut bad_boolean = comparison_node("bad-boolean", "Dataset");
     bad_boolean.push(comparison_cell("tasks_omitted", "yes"));
+    bad_boolean.push(comparison_cell("state_names_omitted", "yes"));
 
     let mut missing_id = comparison_node("missing-id", "Task");
     remove_column(&mut missing_id, "id");
@@ -317,6 +319,8 @@ fn row_schema_check_matches_document_schema_check() {
         "edge 2: missing 'retrieved_at'",
         "edge 3: missing 'relation'",
         "property 'tasks_omitted' must be a boolean",
+        "property 'state_names_omitted' must be a boolean",
+        "property 'state_names_count' must be an integer",
     ] {
         assert!(
             document_lines.iter().any(|line| line.contains(needle)),

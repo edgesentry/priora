@@ -260,6 +260,7 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("snapshot_stats.rs", include_str!("snapshot_stats.rs")),
     ("table_counts.rs", include_str!("table_counts.rs")),
     ("task_nodes.rs", include_str!("task_nodes.rs")),
+    ("typed_columns.rs", include_str!("typed_columns.rs")),
     ("traverse.rs", include_str!("traverse.rs")),
 ];
 

@@ -16,6 +16,7 @@ use crate::table_counts::{counts_json, edge_counts, node_counts};
 const FORMAT: &str = "priora-static-bundle";
 pub(crate) const LOCAL_OVERLAY_PREFIX: &str = "local:";
 pub(crate) const TABLES: [&str; 3] = ["nodes.parquet", "edges.parquet", "conflicts.parquet"];
+pub(crate) const BUNDLE_CELL_LIMIT: usize = 2000;
 
 pub(crate) struct Bundle {
     pub(crate) snapshot_id: String,
@@ -238,7 +239,17 @@ pub(crate) fn validate_bundle_rows(
                     ));
                 }
             }
-            for field in ["robot_type", "total_episodes", "total_tasks"] {
+            for field in [
+                "robot_type",
+                "total_episodes",
+                "total_tasks",
+                "action_names_omitted",
+                "action_names_count",
+                "action_names_bytes",
+                "state_names_omitted",
+                "state_names_count",
+                "state_names_bytes",
+            ] {
                 if column_text(row, field).is_some() && !has_info_url {
                     violations.push(format!(
                         "node '{id}': '{field}' requires an https:// 'info_json_url' asserting source"
@@ -473,11 +484,12 @@ pub(crate) fn validate_bundle_rows(
                     index + 1
                 ));
             }
-            if value.len() > 2000 {
+            if value.len() > BUNDLE_CELL_LIMIT {
                 violations.push(format!(
-                    "node {}: property '{column}' is {} bytes; the limit is 2000",
+                    "node {}: property '{column}' is {} bytes; the limit is {}",
                     index + 1,
-                    value.len()
+                    value.len(),
+                    BUNDLE_CELL_LIMIT
                 ));
             }
         }

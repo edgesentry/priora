@@ -221,7 +221,13 @@ fn rebuild_dataset(
         fields.push(("codebase_version", string_value(version)));
     }
     for (property, value) in crate::conditions::ingest_fields(&info) {
-        fields.push((property, string_value(&value)));
+        let value = match property {
+            "action_names_omitted" | "state_names_omitted" => Json::Bool(true),
+            "action_names_count" | "action_names_bytes" | "state_names_count"
+            | "state_names_bytes" => Json::Num(value),
+            _ => string_value(&value),
+        };
+        fields.push((property, value));
     }
     if out.include_experiment_metadata {
         if let Some(robot_type) = info

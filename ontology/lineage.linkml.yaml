@@ -130,8 +130,14 @@ classes:
       - fps_typed
       - camera_keys
       - action_names
+      - action_names_omitted
+      - action_names_count
+      - action_names_bytes
       - action_shape
       - state_names
+      - state_names_omitted
+      - state_names_count
+      - state_names_bytes
       - state_shape
       - uses
       - has_task
@@ -328,10 +334,22 @@ slots:
     range: string
   action_names:
     range: string
+  action_names_omitted:
+    range: boolean
+  action_names_count:
+    range: integer
+  action_names_bytes:
+    range: integer
   action_shape:
     range: string
   state_names:
     range: string
+  state_names_omitted:
+    range: boolean
+  state_names_count:
+    range: integer
+  state_names_bytes:
+    range: integer
   state_shape:
     range: string
   model_version:
