@@ -3,11 +3,11 @@
   "data_format_major": "1",
   "snapshot_id": "so101-search",
   "schema_version": "schema-sha256:85f0b97b08e528ba6f13af56c972f06b0a207c708db52e609c0bfc6f55c07cdb",
-  "min_priora_version": "0.1.5",
+  "min_priora_version": "0.3.0",
   "snapshot_path": "snapshots/so101-search",
   "files": {
     "manifest.json": {
-      "sha256": "3dbea22b31ea96ca60cd7f3575a5de81c77c79fa5a0707d654d7bfe00f36a689"
+      "sha256": "fde4743bf4da72d678141593ecefa453f97fad493769f07590c8d8a0abbafeb6"
     },
     "nodes.parquet": {
       "sha256": "07afe83db1b703db7f4db3418a7457fc0edcc29bdbf86d5bbcef362a8c2119fb"

@@ -3,7 +3,7 @@
   "data_format_major": "1",
   "snapshot_id": "so101-search",
   "schema_version": "schema-sha256:85f0b97b08e528ba6f13af56c972f06b0a207c708db52e609c0bfc6f55c07cdb",
-  "min_priora_version": "0.1.5",
+  "min_priora_version": "0.3.0",
   "files": {
     "nodes.parquet": {
       "sha256": "07afe83db1b703db7f4db3418a7457fc0edcc29bdbf86d5bbcef362a8c2119fb",
