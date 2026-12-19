@@ -339,7 +339,7 @@ fn published_layout_schema_version_matches_current_golden_and_loads() {
         &fs::read_to_string(root.join("ontology/snapshot-compat.json")).expect("compat"),
     )
     .expect("compat JSON");
-    assert_eq!(compat["min_priora_version"].as_str(), Some("0.1.5"));
+    assert_eq!(compat["min_priora_version"].as_str(), Some("0.3.0"));
 
     let golden_latest: Value = serde_json::from_str(
         &fs::read_to_string(root.join("tests/golden/publish_layout/v1/latest/manifest.json"))
@@ -347,7 +347,7 @@ fn published_layout_schema_version_matches_current_golden_and_loads() {
     )
     .expect("golden v1 latest JSON");
     assert_eq!(golden_latest["data_format_major"].as_str(), Some("1"));
-    assert_eq!(golden_latest["min_priora_version"].as_str(), Some("0.1.5"));
+    assert_eq!(golden_latest["min_priora_version"].as_str(), Some("0.3.0"));
 
     // Publish the migrated so101-search fixture, then verify its schema version
     // matches the regenerated golden.

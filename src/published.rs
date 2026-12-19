@@ -20,6 +20,7 @@ use crate::sha256::hex_digest;
 use crate::skipped::{read_skipped_bytes, read_skipped_table, SKIPPED_FILE};
 
 pub const DEFAULT_SNAPSHOT_BASE_URL: &str = "https://snapshots.edgesentry.io";
+const SNAPSHOT_READER_VERSION: &str = "0.3.0";
 const FILES: [&str; 4] = [
     "manifest.json",
     "nodes.parquet",
@@ -98,7 +99,13 @@ fn check_compatibility(doc: &Value, label: &str, schema_notice: bool) -> Result<
         ));
     }
     let minimum = field(doc, "min_priora_version", label)?;
-    match numeric_version_cmp(env!("CARGO_PKG_VERSION"), minimum) {
+    let package = env!("CARGO_PKG_VERSION");
+    let reader = if numeric_version_cmp(package, SNAPSHOT_READER_VERSION) == Some(Ordering::Less) {
+        SNAPSHOT_READER_VERSION
+    } else {
+        package
+    };
+    match numeric_version_cmp(reader, minimum) {
         Some(Ordering::Less) => {
             return Err(format!(
                 "error: INCOMPATIBLE: this snapshot needs priora >= {minimum}; update priora\n"

@@ -4,7 +4,7 @@ use crate::bundle::{load_bundle, load_bundle_with, Bundle};
 use crate::compare::{compare_loaded_bundles, CompareFormat};
 use crate::parquet::read_table_bytes;
 
-const MAX_STATIC_FILE_BYTES: usize = 5_000_000;
+const MAX_STATIC_FILE_BYTES: usize = 50_000_000;
 const DISALLOWED_STATIC_HOSTS: [&str; 4] = [
     "github.com",
     "githubusercontent.com",
