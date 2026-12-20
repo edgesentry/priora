@@ -3,7 +3,7 @@ use std::fs;
 
 use crate::conflict::{
     evaluate_conflict, schema_evidence_kinds_json, schema_resolution_rules_json, ClaimEvidenceKind,
-    ConflictClaim,
+    ConflictClaim, ConflictStatus,
 };
 use crate::embedded::load_committed_ontology;
 use crate::json::{Json, Parser};
@@ -292,8 +292,11 @@ fn check_conflict(conflict: &Json, index: usize, violations: &mut Vec<String>) {
         Some(id) => format!("conflict '{id}'"),
         None => format!("conflict #{}", index + 1),
     };
-    let status = conflict.get("status").and_then(Json::as_str);
-    if !matches!(status, Some("unresolved" | "resolved")) {
+    let status = conflict
+        .get("status")
+        .and_then(Json::as_str)
+        .and_then(ConflictStatus::parse);
+    if status.is_none() {
         violations.push(format!(
             "{name}: 'status' must be 'unresolved' or 'resolved'"
         ));
@@ -349,7 +352,7 @@ fn check_conflict(conflict: &Json, index: usize, violations: &mut Vec<String>) {
         {
             violations.push(format!(
                 "{name}: status/resolution does not match evidence-kind resolution rule (expected status '{}')",
-                expected.status
+                expected.status.as_str()
             ));
         }
     }

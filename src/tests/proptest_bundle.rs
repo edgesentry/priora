@@ -8,7 +8,7 @@ use proptest::test_runner::{Config, RngSeed};
 
 use super::proptest_support::config as support_config;
 use crate::bundle::{load_bundle, validate_bundle_rows};
-use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
+use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim, ConflictStatus};
 use crate::parquet::TableRow;
 
 type Rows = (Vec<TableRow>, Vec<TableRow>, Vec<TableRow>);
@@ -126,13 +126,13 @@ proptest! {
         assert_baseline_is_clean(&rows);
         let key = target_key(&rows.2);
         let expected = evaluate_conflict(&group_claims(&rows.2, &key));
-        let options = if expected.status == "resolved" {
+        let options = if expected.status == ConflictStatus::Resolved {
             ["unresolved", "invented", "", "RESOLVED"]
         } else {
             ["resolved", "invented", "", "UNRESOLVED"]
         };
         let tampered = options[choice];
-        prop_assert_ne!(tampered, expected.status);
+        prop_assert_ne!(tampered, expected.status.as_str());
         mutate_conflict_group(&mut rows.2, &key, "status", tampered);
         let violations = validate_bundle_rows(&rows.0, &rows.1, &rows.2);
         prop_assert!(

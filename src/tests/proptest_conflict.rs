@@ -6,7 +6,7 @@ use proptest::sample::select;
 
 use super::proptest_support::config;
 use crate::conflict::{
-    conflict_json, evaluate_conflict, ClaimEvidenceKind, ConflictClaim,
+    conflict_json, evaluate_conflict, ClaimEvidenceKind, ConflictClaim, ConflictStatus,
     DECLARED_OVER_NAME_INFERRED_RULE,
 };
 use crate::json::{serialize_snapshot, Json};
@@ -80,7 +80,7 @@ proptest! {
         let inferred = count(&claims, ClaimEvidenceKind::InferredFromName);
         let outcome = evaluate_conflict(&claims);
         if declared == 1 && prose == 0 && inferred >= 1 {
-            prop_assert_eq!(outcome.status, "resolved");
+            prop_assert_eq!(outcome.status, ConflictStatus::Resolved);
             prop_assert_eq!(outcome.resolution_rule, Some(DECLARED_OVER_NAME_INFERRED_RULE));
             let winner = claims
                 .iter()
@@ -89,7 +89,7 @@ proptest! {
             prop_assert_eq!(outcome.resolved_value.as_deref(), Some(winner.value.as_str()));
             prop_assert_eq!(outcome.resolved_source_url.as_deref(), Some(winner.source_url.as_str()));
         } else {
-            prop_assert_eq!(outcome.status, "unresolved");
+            prop_assert_eq!(outcome.status, ConflictStatus::Unresolved);
             prop_assert!(outcome.resolution_rule.is_none());
             prop_assert!(outcome.resolved_value.is_none());
             prop_assert!(outcome.resolved_source_url.is_none());
@@ -126,7 +126,7 @@ proptest! {
         let verdict = check_texts(&snapshot, COMMITTED_SCHEMA_JSON);
         prop_assert!(verdict.is_ok(), "emitted conflict must conform: {verdict:?}");
 
-        let flipped = if evaluate_conflict(&claims).status == "resolved" {
+        let flipped = if evaluate_conflict(&claims).status == ConflictStatus::Resolved {
             snapshot.replace("\"status\": \"resolved\"", "\"status\": \"unresolved\"")
         } else {
             snapshot.replace("\"status\": \"unresolved\"", "\"status\": \"resolved\"")

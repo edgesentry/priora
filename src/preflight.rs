@@ -11,6 +11,7 @@ use crate::compare::{
     preflight_link_row_entry, preflight_model_row_entry, readable_asset_id, section, Key,
 };
 use crate::conditions::{render_section, Conditions, DatasetScope};
+use crate::conflict::ConflictStatus;
 use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
@@ -221,7 +222,7 @@ fn pin_asset_template<'a>(
 
 fn dataset_is_disputed(nodes: &[TableRow], groups: &[ConflictGroup], asset: &str) -> bool {
     groups.iter().any(|group| {
-        group.status == "unresolved"
+        group.status == ConflictStatus::Unresolved
             && disputed_node(nodes, group).is_some_and(|(row, _)| column(row, "id") == Some(asset))
     })
 }
@@ -570,7 +571,7 @@ fn render_preflight(report: PreflightReport<'_>) -> Result<String, String> {
     let mut on_asset = Vec::new();
     let mut other = Vec::new();
     for group in groups {
-        if group.status != "unresolved" {
+        if group.status != ConflictStatus::Unresolved {
             continue;
         }
         let key = (group.id.clone(), group.subject.clone());

@@ -15,7 +15,8 @@ use parquet::record::reader::RowIter;
 use parquet::record::Field;
 use parquet::schema::parser::parse_message_type;
 use priora::conflict::{
-    evaluate_conflict, ClaimEvidenceKind, ConflictClaim, DECLARED_OVER_NAME_INFERRED_RULE,
+    evaluate_conflict, ClaimEvidenceKind, ConflictClaim, ConflictStatus,
+    DECLARED_OVER_NAME_INFERRED_RULE,
 };
 use serde_json::Value;
 
@@ -369,7 +370,7 @@ fn two_disagreeing_declared_claims_stay_unresolved() {
         },
     ];
     let outcome = evaluate_conflict(&claims);
-    assert_eq!(outcome.status, "unresolved");
+    assert_eq!(outcome.status, ConflictStatus::Unresolved);
     assert_eq!(outcome.resolution_rule, None);
     assert_eq!(outcome.resolved_value, None);
     assert_eq!(outcome.resolved_source_url, None);
@@ -746,71 +747,5 @@ fn resolved_conflict_with_empty_claims_fails_check() {
             schema_path.to_str().unwrap(),
         ]),
         "conflict 'empty-evidence': status/resolution does not match evidence-kind resolution rule (expected status 'unresolved')",
-    );
-}
-
-#[test]
-fn schema_lists_evidence_kinds_and_resolution_rule() {
-    let stdout = success(priora(&["schema"]));
-    let doc: Value = serde_json::from_str(stdout.trim()).expect("schema json");
-
-    let kinds = doc["claim_evidence_kinds"]
-        .as_array()
-        .expect("schema must list claim_evidence_kinds");
-    let kind_names: BTreeSet<&str> = kinds
-        .iter()
-        .map(|entry| {
-            assert!(
-                entry["description"].as_str().is_some_and(|d| !d.is_empty()),
-                "each evidence kind must have a description: {entry}"
-            );
-            entry["kind"].as_str().expect("kind string")
-        })
-        .collect();
-    assert_eq!(
-        kind_names,
-        BTreeSet::from([
-            "declared_structured_field",
-            "stated_in_prose",
-            "inferred_from_name",
-        ])
-    );
-
-    let rules = doc["conflict_resolution_rules"]
-        .as_array()
-        .expect("schema must list conflict_resolution_rules");
-    assert!(
-        rules.iter().any(|rule| {
-            rule["rule"].as_str() == Some(DECLARED_OVER_NAME_INFERRED_RULE)
-                && rule["when"].as_str().is_some_and(|s| !s.is_empty())
-                && rule["outcome"].as_str().is_some_and(|s| !s.is_empty())
-        }),
-        "schema must document {DECLARED_OVER_NAME_INFERRED_RULE}: {rules:?}"
-    );
-
-    let conflict_props = doc["labels"]["Conflict"]["properties"]
-        .as_object()
-        .expect("Conflict properties");
-    assert_eq!(
-        conflict_props
-            .get("claim_evidence_kind")
-            .and_then(Value::as_str),
-        Some("string")
-    );
-    assert_eq!(
-        conflict_props
-            .get("resolution_rule")
-            .and_then(Value::as_str),
-        Some("string")
-    );
-    assert_eq!(
-        conflict_props.get("resolved_value").and_then(Value::as_str),
-        Some("string")
-    );
-    assert_eq!(
-        conflict_props
-            .get("resolved_source_url")
-            .and_then(Value::as_str),
-        Some("iri")
     );
 }

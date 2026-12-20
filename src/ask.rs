@@ -1,6 +1,7 @@
 use relate::{Connection, Database, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::conflict::ConflictStatus;
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
@@ -282,10 +283,12 @@ pub(crate) fn render_unresolved_conflicts(rows: &[TableRow]) -> Result<String, S
         let name = format!("conflict row {}", index + 1);
         let conflict_id = row_text(row, "conflict_id", &name)?;
         let subject = row_text(row, "subject", &name)?;
-        let status = row_text(row, "status", &name)?;
+        let raw_status = row_text(row, "status", &name)?;
+        let status = ConflictStatus::parse(raw_status)
+            .ok_or_else(|| format!("error: {name} has unknown status '{raw_status}'"))?;
         let claim_value = row_text(row, "claim_value", &name)?;
         let claim_source = row_text(row, "claim_source_url", &name)?;
-        if status != "unresolved" {
+        if status != ConflictStatus::Unresolved {
             continue;
         }
         blocks

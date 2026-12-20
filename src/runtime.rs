@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::ask_search::{column, disputed_node, ConflictGroup};
 use crate::bundle::LOCAL_OVERLAY_PREFIX;
+use crate::conflict::ConflictStatus;
 use crate::json::Json;
 use crate::parquet::TableRow;
 
@@ -310,7 +311,7 @@ pub(crate) fn compare_stored(
 fn unresolved_ids_for(nodes: &[TableRow], groups: &[ConflictGroup], node_id: &str) -> Vec<String> {
     let mut ids: Vec<String> = groups
         .iter()
-        .filter(|group| group.status == "unresolved")
+        .filter(|group| group.status == ConflictStatus::Unresolved)
         .filter(|group| {
             disputed_node(nodes, group).is_some_and(|(row, _)| column(row, "id") == Some(node_id))
         })

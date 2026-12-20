@@ -1,5 +1,64 @@
 use crate::json::{obj, string_value, Json};
 
+/// Closed vocabulary of recorded conflict statuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConflictStatus {
+    Resolved,
+    Unresolved,
+}
+
+impl ConflictStatus {
+    pub const ALL: [ConflictStatus; 2] = [ConflictStatus::Resolved, ConflictStatus::Unresolved];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConflictStatus::Resolved => "resolved",
+            ConflictStatus::Unresolved => "unresolved",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "resolved" => Some(ConflictStatus::Resolved),
+            "unresolved" => Some(ConflictStatus::Unresolved),
+            _ => None,
+        }
+    }
+}
+
+/// Closed vocabulary of one conditions report row's status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ConditionStatus {
+    Matched,
+    Mismatched,
+    Unconfirmed,
+}
+
+impl ConditionStatus {
+    pub const ALL: [ConditionStatus; 3] = [
+        ConditionStatus::Matched,
+        ConditionStatus::Mismatched,
+        ConditionStatus::Unconfirmed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ConditionStatus::Matched => "matched",
+            ConditionStatus::Mismatched => "mismatched",
+            ConditionStatus::Unconfirmed => "unconfirmed",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "matched" => Some(ConditionStatus::Matched),
+            "mismatched" => Some(ConditionStatus::Mismatched),
+            "unconfirmed" => Some(ConditionStatus::Unconfirmed),
+            _ => None,
+        }
+    }
+}
+
 /// Fixed enum of how a conflict claim's value was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ClaimEvidenceKind {
@@ -62,7 +121,7 @@ pub struct ConflictClaim {
 /// Deterministic outcome of applying the conflict resolution rule to a conflict's claims.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictOutcome {
-    pub status: &'static str,
+    pub status: ConflictStatus,
     pub resolution_rule: Option<&'static str>,
     pub resolved_value: Option<String>,
     pub resolved_source_url: Option<String>,
@@ -89,14 +148,14 @@ pub fn evaluate_conflict(claims: &[ConflictClaim]) -> ConflictOutcome {
     if declared.len() == 1 && has_inferred && all_others_inferred {
         let winner = declared[0];
         ConflictOutcome {
-            status: "resolved",
+            status: ConflictStatus::Resolved,
             resolution_rule: Some(DECLARED_OVER_NAME_INFERRED_RULE),
             resolved_value: Some(winner.value.clone()),
             resolved_source_url: Some(winner.source_url.clone()),
         }
     } else {
         ConflictOutcome {
-            status: "unresolved",
+            status: ConflictStatus::Unresolved,
             resolution_rule: None,
             resolved_value: None,
             resolved_source_url: None,
@@ -110,7 +169,7 @@ pub(crate) fn conflict_json(id: &str, subject: &str, claims: &[ConflictClaim]) -
     let mut fields = vec![
         ("id", string_value(id)),
         ("subject", string_value(subject)),
-        ("status", string_value(outcome.status)),
+        ("status", string_value(outcome.status.as_str())),
     ];
     if let Some(rule) = outcome.resolution_rule {
         fields.push(("resolution_rule", string_value(rule)));

@@ -29,7 +29,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{Config, RngAlgorithm, RngSeed};
 use serde_json::{json, Value};
 
-use priora::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
+use priora::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim, ConflictStatus};
 use priora::parquet::{
     read_table, read_table_column_names, table_with_named_columns, write_table, TableRow,
 };
@@ -715,13 +715,13 @@ proptest! {
         let (mut conflicts, columns) = read_table_rows(&bundle, "conflicts");
         let key = conflict_group_key(&conflicts);
         let expected = evaluate_conflict(&group_claims(&conflicts, &key));
-        let options = if expected.status == "resolved" {
+        let options = if expected.status == ConflictStatus::Resolved {
             ["unresolved", "invented", "", "RESOLVED"]
         } else {
             ["resolved", "invented", "", "UNRESOLVED"]
         };
         let tampered = options[choice];
-        prop_assert_ne!(tampered, expected.status);
+        prop_assert_ne!(tampered, expected.status.as_str());
         tamper_conflict_group(&mut conflicts, &key, "status", tampered);
         rewrite_table(&bundle, "conflicts", &columns, &conflicts);
         assert_bundle_rejected(&bundle, "status");

@@ -34,6 +34,7 @@ mod scheduled_unavailable;
 mod scheduled_wall_clock_budget;
 mod scheduled_windows;
 mod search_offline;
+mod status_enums;
 mod support;
 mod task_nodes;
 mod traverse;
