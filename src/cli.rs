@@ -529,7 +529,7 @@ fn run_export_metadata(args: &[String]) -> Result<String, String> {
     }
     let Some(format) = format else {
         return Err(format!(
-            "error: 'export-metadata' requires '--format <dcat|croissant|prov>'\n\n{EXPORT_METADATA_HELP}"
+            "error: 'export-metadata' requires '--format <dcat|croissant|prov|datapackage>'\n\n{EXPORT_METADATA_HELP}"
         ));
     };
     if bundles.len() != 1 {

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://datapackage.org/profiles/2.0/datapackage.json",
+  "name": "datapackage-csv-minimal",
+  "resources": [
+    {
+      "name": "inspection_items",
+      "path": "inspection_items.csv",
+      "format": "csv",
+      "mediatype": "text/csv",
+      "hash": "sha256:5a071e3a836f69ef0de3ed88e32a800ff38bb2adca6187e3a24fb25e19e947a1",
+      "schema": {
+        "fields": [
+          {
+            "name": "item_id",
+            "type": "string",
+            "constraints": { "required": true }
+          },
+          {
+            "name": "category",
+            "type": "string",
+            "constraints": {
+              "required": true,
+              "enum": ["bracket", "housing"]
+            }
+          },
+          {
+            "name": "count",
+            "type": "integer",
+            "constraints": { "required": true }
+          },
+          {
+            "name": "weight_kg",
+            "type": "number",
+            "constraints": { "required": true }
+          },
+          {
+            "name": "verified",
+            "type": "boolean",
+            "constraints": { "required": true }
+          }
+        ],
+        "primaryKey": "item_id"
+      }
+    }
+  ]
+}

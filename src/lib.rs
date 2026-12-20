@@ -10,6 +10,8 @@ pub mod collect_search;
 pub mod compare;
 pub mod conditions;
 pub mod conflict;
+pub mod csv_import;
+pub mod datapackage;
 pub mod demo_check;
 pub mod diff_summary;
 pub mod embedded;
