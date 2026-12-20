@@ -11,7 +11,7 @@ use parquet::record::reader::RowIter;
 use parquet::record::Field;
 use parquet::schema::parser::parse_message_type;
 
-use crate::conflict::ClaimEvidenceKind;
+use crate::conflict::{ClaimEvidenceKind, ConflictStatus};
 use crate::json::{text, Json};
 pub(crate) use crate::parquet_tasks::{
     read_table_bytes, read_table_bytes_with_columns, read_table_column_names_bytes,
@@ -265,7 +265,9 @@ pub(crate) fn conflicts_table(doc: &Json) -> Result<Table, String> {
         let name = format!("conflict {}", index + 1);
         let conflict_id = text(conflict, "id", &name)?.to_owned();
         let subject = text(conflict, "subject", &name)?.to_owned();
-        let status = text(conflict, "status", &name)?.to_owned();
+        let raw_status = text(conflict, "status", &name)?;
+        let status = ConflictStatus::parse(raw_status)
+            .ok_or_else(|| format!("error: {name} has unknown status '{raw_status}'"))?;
         let resolution_rule = conflict
             .get("resolution_rule")
             .and_then(Json::as_str)
@@ -293,7 +295,7 @@ pub(crate) fn conflicts_table(doc: &Json) -> Result<Table, String> {
             rows.push([
                 Some(conflict_id.clone()),
                 Some(subject.clone()),
-                Some(status.clone()),
+                Some(status.as_str().to_owned()),
                 Some(text(claim, "value", &claim_name)?.to_owned()),
                 Some(text(claim, "source_url", &claim_name)?.to_owned()),
                 Some(evidence_kind.to_owned()),

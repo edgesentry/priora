@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::attribution::{validate_attribution_bytes, ATTRIBUTION_FILE};
 use crate::bundle_schema_rows::{column_text, schema_row_violations};
-use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim};
+use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictClaim, ConflictStatus};
 use crate::front_matter::MAX_LICENSE_RAW_LEN;
 use crate::json::{obj, serialize_snapshot, string_value, Json, Parser};
 use crate::parquet::{read_table, TableRow};
@@ -175,7 +175,8 @@ fn robot_type_disputed(
 ) -> bool {
     conflicts_by_subject.get(subject).is_some_and(|rows| {
         rows.iter().any(|row| {
-            let resolved_to_target = column_text(row, "status") == Some("resolved")
+            let resolved_to_target = column_text(row, "status").and_then(ConflictStatus::parse)
+                == Some(ConflictStatus::Resolved)
                 && column_text(row, "resolved_value")
                     .is_some_and(|value| matches_resolved_robot(target_robot, value));
             !resolved_to_target
@@ -355,7 +356,12 @@ pub(crate) fn validate_bundle_rows(
         }
     }
     type ConflictGroupKey = (String, String);
-    type ConflictMeta = (String, Option<String>, Option<String>, Option<String>);
+    type ConflictMeta = (
+        ConflictStatus,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
     let mut conflict_groups: BTreeMap<ConflictGroupKey, (ConflictMeta, Vec<ConflictClaim>)> =
         BTreeMap::new();
     for (index, row) in conflicts.iter().enumerate() {
@@ -364,13 +370,16 @@ pub(crate) fn validate_bundle_rows(
                 .find(|(key, _)| key == column)
                 .and_then(|(_, value)| value.as_deref())
         };
-        let status = value("status");
-        if !matches!(status, Some("unresolved" | "resolved")) {
-            violations.push(format!(
-                "conflict row {}: status must be 'unresolved' or 'resolved'",
-                index + 1
-            ));
-        }
+        let status = match value("status").and_then(ConflictStatus::parse) {
+            Some(status) => Some(status),
+            None => {
+                violations.push(format!(
+                    "conflict row {}: status must be 'unresolved' or 'resolved'",
+                    index + 1
+                ));
+                None
+            }
+        };
         for column in [
             "conflict_id",
             "subject",
@@ -422,7 +431,7 @@ pub(crate) fn validate_bundle_rows(
             parsed_kind,
         ) {
             let meta = (
-                status.to_owned(),
+                status,
                 value("resolution_rule").map(str::to_owned),
                 value("resolved_value").map(str::to_owned),
                 value("resolved_source_url").map(str::to_owned),
@@ -459,7 +468,7 @@ pub(crate) fn validate_bundle_rows(
         {
             violations.push(format!(
                 "conflict '{id}': status/resolution does not match evidence-kind resolution rule (expected status '{}')",
-                expected.status
+                expected.status.as_str()
             ));
         }
     }

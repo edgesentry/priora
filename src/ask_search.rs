@@ -6,6 +6,7 @@ use crate::ask::{
     compile_intents_for_robot, load_graph, pinned_robot_id, relate_value, render_links_and_models,
     render_unresolved_conflicts, run_intents, LinkRow,
 };
+use crate::conflict::{ClaimEvidenceKind, ConflictStatus};
 use crate::embedded::{
     committed_intent_json, committed_intent_path_label, load_committed_ontology,
 };
@@ -225,7 +226,7 @@ pub(crate) fn compile_unlinked_intents() -> Result<Vec<CompiledUnlinkedIntent>, 
 pub(crate) struct RecordedClaim {
     pub(crate) value: String,
     pub(crate) source_url: String,
-    pub(crate) evidence_kind: Option<String>,
+    pub(crate) evidence_kind: Option<ClaimEvidenceKind>,
 }
 
 // One recorded conflict as the graph carries it: the (id, subject) pair the
@@ -234,7 +235,7 @@ pub(crate) struct RecordedClaim {
 pub(crate) struct ConflictGroup {
     pub(crate) id: String,
     pub(crate) subject: String,
-    pub(crate) status: String,
+    pub(crate) status: ConflictStatus,
     pub(crate) resolution_rule: Option<String>,
     pub(crate) resolved_value: Option<String>,
     pub(crate) resolved_source_url: Option<String>,
@@ -259,10 +260,17 @@ pub(crate) fn conflict_groups(rows: &[TableRow]) -> Result<Vec<ConflictGroup>, S
         let name = format!("conflict row {}", index + 1);
         let id = row_text(row, "conflict_id", &name)?.to_owned();
         let subject = row_text(row, "subject", &name)?.to_owned();
-        let status = row_text(row, "status", &name)?.to_owned();
+        let raw_status = row_text(row, "status", &name)?;
+        let status = ConflictStatus::parse(raw_status)
+            .ok_or_else(|| format!("error: conflict '{id}' has unknown status '{raw_status}'"))?;
         let claim_value = row_text(row, "claim_value", &name)?.to_owned();
         let claim_source = row_text(row, "claim_source_url", &name)?.to_owned();
-        let evidence_kind = column(row, "claim_evidence_kind").map(str::to_owned);
+        let evidence_kind = match column(row, "claim_evidence_kind") {
+            Some(raw) => Some(ClaimEvidenceKind::parse(raw).ok_or_else(|| {
+                format!("error: conflict '{id}' has unknown claim_evidence_kind '{raw}'")
+            })?),
+            None => None,
+        };
         let resolution_rule = column(row, "resolution_rule").map(str::to_owned);
         let resolved_value = column(row, "resolved_value").map(str::to_owned);
         let resolved_source_url = column(row, "resolved_source_url").map(str::to_owned);
@@ -426,7 +434,7 @@ pub(crate) fn load_conflicts(
                     Value::String(claim.source_url.as_str().into()),
                 ),
             ]);
-            if let Some(evidence_kind) = &claim.evidence_kind {
+            if let Some(evidence_kind) = claim.evidence_kind {
                 props.insert(
                     "claim_evidence_kind".to_owned(),
                     Value::String(evidence_kind.as_str().into()),
@@ -745,96 +753,5 @@ pub(crate) fn ask_search_parquet_dir(parquet_dir: &str) -> Result<String, String
 }
 
 #[cfg(test)]
-mod tests {
-    use super::load_conflicts;
-    use crate::ask::load_graph;
-    use crate::parquet::TableRow;
-
-    const DATASET_URL: &str = "https://huggingface.co/datasets/org/so101_test";
-    const INFO_URL: &str = "https://huggingface.co/datasets/org/so101_test/resolve/main/info.json";
-    const EXTERNAL_CLAIM_URL: &str = "https://example.com/unrecorded-so101-claim";
-    const RETRIEVED: &str = "2026-12-01T10:38:30Z";
-
-    fn row(fields: &[(&str, &str)]) -> TableRow {
-        fields
-            .iter()
-            .map(|(key, value)| ((*key).to_owned(), Some((*value).to_owned())))
-            .collect()
-    }
-
-    fn dataset_node() -> TableRow {
-        row(&[
-            ("id", "org/so101_test"),
-            ("kind", "Dataset"),
-            ("label", "SO-101 test dataset"),
-            ("source_url", DATASET_URL),
-            ("info_json_url", INFO_URL),
-            ("retrieved_at", RETRIEVED),
-        ])
-    }
-
-    fn conflict_row(claim_value: &str, claim_source_url: &str) -> TableRow {
-        row(&[
-            ("conflict_id", "robot-type"),
-            ("subject", "robot type of org/so101_test"),
-            ("status", "unresolved"),
-            ("claim_value", claim_value),
-            ("claim_source_url", claim_source_url),
-        ])
-    }
-
-    fn dispute_edge_count(conn: &mut relate::Connection) -> i64 {
-        let returned = conn
-            .query_with_params(
-                "MATCH ()-[r:disputes_dataset]->() RETURN count(r) AS edges",
-                std::collections::BTreeMap::new(),
-            )
-            .expect("count dispute edges");
-        returned.rows[0][0].as_int().expect("edge count")
-    }
-
-    #[test]
-    fn dispute_edge_uses_url_owning_node_retrieved_at() {
-        let nodes = vec![dataset_node()];
-        let claims = vec![
-            conflict_row("inferred-so101", DATASET_URL),
-            conflict_row("declared-so101", INFO_URL),
-        ];
-        let mut conn = load_graph(&nodes, &[]).expect("load graph");
-        load_conflicts(&mut conn, &nodes, &claims).expect("load conflicts");
-
-        let returned = conn
-            .query_with_params(
-                "MATCH ()-[r:disputes_dataset]->() RETURN r.retrieved_at AS retrieved_at",
-                std::collections::BTreeMap::new(),
-            )
-            .expect("read dispute edge");
-        assert_eq!(returned.rows.len(), 2);
-        assert!(
-            returned
-                .rows
-                .iter()
-                .all(|row| row[0].as_string() == Some(RETRIEVED)),
-            "every dispute edge must carry the URL-owning node's retrieved_at"
-        );
-    }
-
-    #[test]
-    fn dispute_edge_without_url_owning_node_is_rejected() {
-        let nodes = vec![dataset_node()];
-        let claims = vec![
-            conflict_row("inferred-so101", DATASET_URL),
-            conflict_row("declared-so101", EXTERNAL_CLAIM_URL),
-        ];
-        let mut conn = load_graph(&nodes, &[]).expect("load graph");
-        let error = match load_conflicts(&mut conn, &nodes, &claims) {
-            Ok(_) => panic!("conflict without a URL-owning node must be rejected"),
-            Err(error) => error,
-        };
-
-        assert!(error.contains("conflict 'robot-type'"), "{error}");
-        assert!(error.contains(EXTERNAL_CLAIM_URL), "{error}");
-        assert!(error.contains("dispute asserting_source"), "{error}");
-        assert_eq!(dispute_edge_count(&mut conn), 0);
-    }
-}
+#[path = "tests/ask_search.rs"]
+mod tests;

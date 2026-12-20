@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ask_search::column;
 use crate::bundle::{BUNDLE_CELL_LIMIT, LOCAL_OVERLAY_PREFIX};
+use crate::conflict::ConditionStatus;
 use crate::json::{json_string, Json, Parser};
 use crate::parquet::TableRow;
 
@@ -438,7 +439,7 @@ fn is_ingested_dataset(row: &TableRow) -> bool {
 
 // One premise row for one dataset, in the fixed layout the report documents.
 struct Row {
-    status: &'static str,
+    status: ConditionStatus,
     local: String,
     published: Option<String>,
     reason: Option<String>,
@@ -447,7 +448,7 @@ struct Row {
 }
 
 fn render_row(out: &mut String, premise: &str, row: &Row, overlay_id: &str) {
-    out.push_str(&format!("    {premise}: {}\n", row.status));
+    out.push_str(&format!("    {premise}: {}\n", row.status.as_str()));
     out.push_str(&format!("      local: {}\n", row.local));
     if let Some(published) = &row.published {
         out.push_str(&format!("      published: {published}\n"));
@@ -472,7 +473,7 @@ fn fps_row(
     local: &str,
     dataset_id: &str,
     overlay_id: &str,
-) -> (&'static str, String) {
+) -> (ConditionStatus, String) {
     let typed = column(row, "fps_typed");
     let published = typed.and_then(typed_number);
     let local_typed = typed_number(local);
@@ -482,9 +483,9 @@ fn fps_row(
         // a mismatch.
         (Some(typed), Some(published), Some(local_value)) => {
             let status = if local_value == published {
-                "matched"
+                ConditionStatus::Matched
             } else {
-                "mismatched"
+                ConditionStatus::Mismatched
             };
             let published_text = match column(row, "fps") {
                 Some(raw) => format!("{typed} (raw: {raw})"),
@@ -498,7 +499,7 @@ fn fps_row(
             } else {
                 format!("no recorded info.json asserts fps for {dataset_id}")
             };
-            ("unconfirmed", None, Some(reason))
+            (ConditionStatus::Unconfirmed, None, Some(reason))
         }
     };
     let mut out = String::new();
@@ -552,12 +553,12 @@ fn names_row(
     conditions: &Conditions,
     dataset_id: &str,
     overlay_id: &str,
-) -> (&'static str, String) {
+) -> (ConditionStatus, String) {
     let stored = column(row, premise);
     let mut notes = Vec::new();
     let (status, published, reason) = match stored {
         None => (
-            "unconfirmed",
+            ConditionStatus::Unconfirmed,
             None,
             Some(omitted_names_reason(premise, row).unwrap_or_else(|| {
                 format!("no recorded info.json asserts {premise} for {dataset_id}")
@@ -565,7 +566,7 @@ fn names_row(
         ),
         Some(stored) => match stored_names(stored) {
             None => (
-                "unconfirmed",
+                ConditionStatus::Unconfirmed,
                 Some(stored.to_owned()),
                 Some(format!(
                     "the recorded {premise} value is not a readable JSON array of names"
@@ -611,7 +612,7 @@ fn names_row(
                     .map(|(name, _)| name)
                     .collect();
                 if unmatched.is_empty() && uncovered.is_empty() {
-                    ("matched", Some(stored.to_owned()), None)
+                    (ConditionStatus::Matched, Some(stored.to_owned()), None)
                 } else {
                     // Candidate lines appear only under an unconfirmed row:
                     // every unmatched name, local or published, must have a
@@ -655,7 +656,7 @@ fn names_row(
                     if all_near_miss {
                         notes.extend(candidates);
                         (
-                            "unconfirmed",
+                            ConditionStatus::Unconfirmed,
                             Some(stored.to_owned()),
                             Some(
                                 "no local name matches exactly or through an alias; near-miss names are candidates, never matches"
@@ -663,7 +664,7 @@ fn names_row(
                             ),
                         )
                     } else {
-                        ("mismatched", Some(stored.to_owned()), None)
+                        (ConditionStatus::Mismatched, Some(stored.to_owned()), None)
                     }
                 }
             }
@@ -694,13 +695,13 @@ fn unasserted_row(
     local: &str,
     row: &TableRow,
     overlay_id: &str,
-) -> (&'static str, String) {
+) -> (ConditionStatus, String) {
     let mut out = String::new();
     render_row(
         &mut out,
         name,
         &Row {
-            status: "unconfirmed",
+            status: ConditionStatus::Unconfirmed,
             local: local.to_owned(),
             published: None,
             reason: Some(format!("no recorded info.json asserts {name}")),
@@ -709,7 +710,7 @@ fn unasserted_row(
         },
         overlay_id,
     );
-    ("unconfirmed", out)
+    (ConditionStatus::Unconfirmed, out)
 }
 
 pub(crate) struct DatasetScope<'a> {
@@ -754,11 +755,11 @@ pub(crate) fn render_section(
         let mut mismatched = 0usize;
         let mut unconfirmed = 0usize;
         let mut rows_out = String::new();
-        let mut record = |status: &str, rendered: &str| {
+        let mut record = |status: ConditionStatus, rendered: &str| {
             match status {
-                "matched" => matched += 1,
-                "mismatched" => mismatched += 1,
-                _ => unconfirmed += 1,
+                ConditionStatus::Matched => matched += 1,
+                ConditionStatus::Mismatched => mismatched += 1,
+                ConditionStatus::Unconfirmed => unconfirmed += 1,
             }
             rows_out.push_str(rendered);
         };

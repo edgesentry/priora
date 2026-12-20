@@ -4,6 +4,7 @@ use relate::{Connection, Value};
 
 use crate::ask::load_graph;
 use crate::ask_search::{column, conflict_groups, disputed_node, load_conflicts};
+use crate::conflict::ConflictStatus;
 use crate::intent_compile::{compile_intent_file_for_robot, explain_json};
 use crate::parquet::{read_edge_table, read_table, TableRow};
 use crate::schema::UNRESOLVED_CONFLICT_IDS_KEY;
@@ -60,7 +61,7 @@ fn unresolved_conflicts_by_node(
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut by_node: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for group in conflict_groups(conflicts)? {
-        if group.status != "unresolved" {
+        if group.status != ConflictStatus::Unresolved {
             continue;
         }
         let Some((node, _)) = disputed_node(nodes, &group) else {
