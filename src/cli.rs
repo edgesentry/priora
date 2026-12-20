@@ -398,6 +398,16 @@ fn compare_format(value: &str) -> Result<CompareFormat, String> {
     }
 }
 
+fn preflight_format(value: &str) -> Result<PreflightFormat, String> {
+    match value {
+        "json" => Ok(PreflightFormat::Json),
+        "text" => Ok(PreflightFormat::Text),
+        _ => Err(format!(
+            "error: unknown preflight --format '{value}'; allowed values are 'json' and 'text'\n"
+        )),
+    }
+}
+
 fn run_preflight(args: &[String]) -> Result<String, String> {
     let mut format = PreflightFormat::Text;
     let mut robot_id = None;
@@ -407,6 +417,16 @@ fn run_preflight(args: &[String]) -> Result<String, String> {
         let argument = args[index].as_str();
         if argument == "--runtime-json" {
             format = PreflightFormat::RuntimeJson;
+            index += 1;
+        } else if argument == "--format" {
+            let value = args.get(index + 1).ok_or_else(|| {
+                "error: preflight --format needs a value; allowed values are 'json' and 'text'\n"
+                    .to_owned()
+            })?;
+            format = preflight_format(value)?;
+            index += 2;
+        } else if let Some(value) = argument.strip_prefix("--format=") {
+            format = preflight_format(value)?;
             index += 1;
         } else if argument == "--robot" {
             let value = args

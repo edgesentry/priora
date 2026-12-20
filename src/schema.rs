@@ -628,7 +628,7 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
         root.insert(
             "diff_summary".to_owned(),
             serde_json::json!({
-                "description": "Shared three-list JSON summary. compare --format json is a raw two-bundle edges-table diff. preflight --format json will reuse this shape for replacement impact: what would be gained and lost if the pin replaced the public asset, while its in-memory join and default text stay additive.",
+                "description": "Shared three-list JSON summary. compare --format json is a raw two-bundle edges-table diff. preflight --format json uses this shape for replacement impact: what would be gained and lost if the pin replaced the public asset, while its in-memory join and default text stay additive.",
                 "added_edges": {
                     "meaning": "Raw edges or asserting sources present only in the new bundle; a single-source change is one addition and is not also removed.",
                     "fields": {
@@ -658,6 +658,12 @@ pub(crate) fn agent_lineage_schema_json() -> Result<serde_json::Value, String> {
                             "asserting_source": "Claim source from the conflicts table claim_source_url field."
                         }
                     }
+                },
+                "preflight_replacement_view": {
+                    "not_a_joined_table_dump": "This is not a dump of the joined tables: preflight --format json reports replacement impact only; the in-memory join and default text report stay additive.",
+                    "added_edges": "Edges the additive join introduces on local:<overlay_id>.",
+                    "removed_edges": "Bundle edges whose from or to is the pinned asset id and that are not re-created on the local pin. A copied uses or describes edge that is re-created on the local pin is added on the local id and must not appear as removed on the public id.",
+                    "new_or_changed_conflicts": "For a SimulationAsset pin, pin.commit is a declared_structured_field claim about the asset upstream commit, asserted by pin.source_url. It is added to the pinned asset's recorded menagerie-upstream-commit conflict, or introduces that conflict against the asset's single recorded upstream_commit when they differ. Claims are re-evaluated under the evidence-kind rule; only unresolved conflicts introduced or changed by the replacement are listed and resolved conflicts are omitted."
                 }
             }),
         );

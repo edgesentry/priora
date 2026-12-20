@@ -298,10 +298,12 @@ fn unresolved_conflicts(
     Ok(conflicts)
 }
 
-fn render_json_compare(old: &Bundle, new: &Bundle) -> Result<String, String> {
-    let (added_edges, removed_edges) = raw_edge_diff(&old.edges, &new.edges)?;
-    let old_conflicts = unresolved_conflicts(&conflict_groups(&old.conflicts)?)?;
-    let new_conflicts = unresolved_conflicts(&conflict_groups(&new.conflicts)?)?;
+pub(crate) fn changed_unresolved_conflicts(
+    old_groups: &[ConflictGroup],
+    new_groups: &[ConflictGroup],
+) -> Result<Vec<DiffConflict>, String> {
+    let old_conflicts = unresolved_conflicts(old_groups)?;
+    let new_conflicts = unresolved_conflicts(new_groups)?;
     let mut changed_conflicts = Vec::new();
     for (key, version) in new_conflicts {
         let changed = match old_conflicts.get(&key) {
@@ -314,6 +316,15 @@ fn render_json_compare(old: &Bundle, new: &Bundle) -> Result<String, String> {
             changed_conflicts.push(version.summary);
         }
     }
+    Ok(changed_conflicts)
+}
+
+fn render_json_compare(old: &Bundle, new: &Bundle) -> Result<String, String> {
+    let (added_edges, removed_edges) = raw_edge_diff(&old.edges, &new.edges)?;
+    let changed_conflicts = changed_unresolved_conflicts(
+        &conflict_groups(&old.conflicts)?,
+        &conflict_groups(&new.conflicts)?,
+    )?;
     let summary = DiffSummary {
         added_edges,
         removed_edges,
