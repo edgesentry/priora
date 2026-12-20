@@ -5,13 +5,15 @@ use crate::ask::{
     compile_intent_for_robot, compile_intents_for_robot, load_graph, pinned_robot_id, run_intents,
     LinkRow, ModelRow,
 };
-use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup};
+use crate::ask_search::{column, conflict_groups, disputed_node, ConflictGroup, RecordedClaim};
 use crate::bundle::load_bundle;
 use crate::compare::{
-    preflight_link_row_entry, preflight_model_row_entry, readable_asset_id, section, Key,
+    changed_unresolved_conflicts, preflight_link_row_entry, preflight_model_row_entry,
+    readable_asset_id, section, Key,
 };
 use crate::conditions::{render_section, Conditions, DatasetScope};
-use crate::conflict::ConflictStatus;
+use crate::conflict::{evaluate_conflict, ClaimEvidenceKind, ConflictStatus};
+use crate::diff_summary::{DiffEdge, DiffSummary};
 use crate::hardware_validations::REAL_HARDWARE_VALIDATION_KIND;
 use crate::json::{Json, Parser};
 use crate::parquet::{row_text, TableRow};
@@ -46,10 +48,12 @@ struct Overlay {
     runtime: Option<Runtime>,
 }
 
-/// What `priora preflight` prints: the text report, or the runtime report as JSON.
+/// What `priora preflight` prints: the additive text report, the replacement-impact
+/// summary as JSON, or the runtime report as JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PreflightFormat {
     Text,
+    Json,
     RuntimeJson,
 }
 
@@ -472,6 +476,228 @@ fn affected_node_ids(
     ids
 }
 
+type EdgeFact = (String, String, String, String);
+
+fn edge_fact(row: &TableRow, index: usize) -> Result<EdgeFact, String> {
+    let name = format!("edge {}", index + 1);
+    Ok((
+        row_text(row, "from", &name)?.to_owned(),
+        row_text(row, "to", &name)?.to_owned(),
+        row_text(row, "relation", &name)?.to_owned(),
+        row_text(row, "asserting_source", &name)?.to_owned(),
+    ))
+}
+
+fn diff_edge(fact: &EdgeFact) -> DiffEdge {
+    DiffEdge {
+        from: fact.0.clone(),
+        to: fact.1.clone(),
+        relation: fact.2.clone(),
+        asserting_source: fact.3.clone(),
+        old_asserting_source: None,
+    }
+}
+
+fn incident_fact(fact: &EdgeFact, id: &str) -> bool {
+    fact.0 == id || fact.1 == id
+}
+
+fn recreated_on_local_pin(public: &EdgeFact, local: &EdgeFact, pin: &str, local_id: &str) -> bool {
+    let same_relation_and_source = public.2 == local.2 && public.3 == local.3;
+    (public.0 == pin && local.0 == local_id && public.1 == local.1 && same_relation_and_source)
+        || (public.1 == pin
+            && local.1 == local_id
+            && public.0 == local.0
+            && same_relation_and_source)
+}
+
+fn replacement_edge_diff(
+    bundle_edges: &[TableRow],
+    joined_edges: &[TableRow],
+    overlay: &Overlay,
+) -> Result<(Vec<DiffEdge>, Vec<DiffEdge>), String> {
+    let local_id = local_node_id(&overlay.overlay_id);
+    let mut local_facts = BTreeSet::new();
+    for (index, row) in joined_edges.iter().enumerate() {
+        let fact = edge_fact(row, index)?;
+        if incident_fact(&fact, &local_id) {
+            local_facts.insert(fact);
+        }
+    }
+    let added: Vec<DiffEdge> = local_facts.iter().map(diff_edge).collect();
+
+    let mut public_facts = BTreeSet::new();
+    for (index, row) in bundle_edges.iter().enumerate() {
+        let fact = edge_fact(row, index)?;
+        if incident_fact(&fact, &overlay.pin.asset) {
+            public_facts.insert(fact);
+        }
+    }
+    let removed = public_facts
+        .iter()
+        .filter(|fact| {
+            !local_facts
+                .iter()
+                .any(|local| recreated_on_local_pin(fact, local, &overlay.pin.asset, &local_id))
+        })
+        .map(diff_edge)
+        .collect();
+    Ok((added, removed))
+}
+
+fn evaluate_recorded_claims(group: &mut ConflictGroup) {
+    let claims: Option<Vec<_>> = group
+        .claims
+        .iter()
+        .map(|claim| {
+            claim
+                .evidence_kind
+                .map(|evidence_kind| crate::conflict::ConflictClaim {
+                    value: claim.value.clone(),
+                    source_url: claim.source_url.clone(),
+                    evidence_kind,
+                })
+        })
+        .collect();
+    let Some(claims) = claims else {
+        return;
+    };
+    let outcome = evaluate_conflict(&claims);
+    group.status = outcome.status;
+    group.resolution_rule = outcome.resolution_rule.map(str::to_owned);
+    group.resolved_value = outcome.resolved_value;
+    group.resolved_source_url = outcome.resolved_source_url;
+}
+
+fn overlay_pin_claim(overlay: &Overlay) -> RecordedClaim {
+    RecordedClaim {
+        value: overlay.pin.commit.clone(),
+        source_url: overlay.pin.source_url.clone(),
+        evidence_kind: Some(ClaimEvidenceKind::DeclaredStructuredField),
+    }
+}
+
+fn group_is_upstream_conflict_on_asset(
+    nodes: &[TableRow],
+    group: &ConflictGroup,
+    asset: &str,
+) -> bool {
+    group.id == "menagerie-upstream-commit"
+        && group.subject.starts_with("upstream commit of ")
+        && disputed_node(nodes, group).and_then(|(row, _)| column(row, "id")) == Some(asset)
+}
+
+fn github_repo_name(source_url: &str) -> &str {
+    let rest = source_url
+        .strip_prefix("https://github.com/")
+        .unwrap_or(source_url);
+    let repo = rest.split("/tree/").next().unwrap_or(rest);
+    repo.rsplit('/').next().unwrap_or(source_url)
+}
+
+fn upstream_conflict_subject(node: &TableRow, asset: &str) -> String {
+    let repository = column(node, "source_url")
+        .map(github_repo_name)
+        .unwrap_or(asset);
+    match column(node, "format") {
+        Some(format) => format!("upstream commit of {repository} {asset} {format}"),
+        None => format!("upstream commit of {repository} {asset}"),
+    }
+}
+
+fn conflict_group_from_claims(
+    id: &str,
+    subject: &str,
+    claims: Vec<RecordedClaim>,
+) -> ConflictGroup {
+    let mut group = ConflictGroup {
+        id: id.to_owned(),
+        subject: subject.to_owned(),
+        status: ConflictStatus::Unresolved,
+        resolution_rule: None,
+        resolved_value: None,
+        resolved_source_url: None,
+        claims,
+    };
+    evaluate_recorded_claims(&mut group);
+    group
+}
+
+fn replacement_conflict_groups(
+    nodes: &[TableRow],
+    groups: &[ConflictGroup],
+    overlay: &Overlay,
+) -> Vec<ConflictGroup> {
+    let mut replacement = groups.to_vec();
+    let pin_claim = overlay_pin_claim(overlay);
+    let mut found_upstream_conflict = false;
+    for group in &mut replacement {
+        if !group_is_upstream_conflict_on_asset(nodes, group, &overlay.pin.asset) {
+            continue;
+        }
+        found_upstream_conflict = true;
+        if !group.claims.iter().any(|claim| {
+            claim.value == pin_claim.value
+                && claim.source_url == pin_claim.source_url
+                && claim.evidence_kind == pin_claim.evidence_kind
+        }) {
+            group.claims.push(pin_claim.clone());
+        }
+        evaluate_recorded_claims(group);
+    }
+    if found_upstream_conflict {
+        return replacement;
+    }
+
+    let Some(node) = nodes
+        .iter()
+        .find(|row| column(row, "id") == Some(overlay.pin.asset.as_str()))
+    else {
+        return replacement;
+    };
+    if column(node, "kind") != Some("SimulationAsset") {
+        return replacement;
+    }
+    let Some(upstream) = column(node, "upstream_commit") else {
+        return replacement;
+    };
+    if upstream == overlay.pin.commit {
+        return replacement;
+    }
+    let Some(source) = column(node, "upstream_commit_asserting_source") else {
+        return replacement;
+    };
+    let public_claim = RecordedClaim {
+        value: upstream.to_owned(),
+        source_url: source.to_owned(),
+        evidence_kind: Some(ClaimEvidenceKind::StatedInProse),
+    };
+    let subject = upstream_conflict_subject(node, &overlay.pin.asset);
+    replacement.push(conflict_group_from_claims(
+        "menagerie-upstream-commit",
+        &subject,
+        vec![public_claim, pin_claim],
+    ));
+    replacement
+}
+
+fn render_json_preflight(
+    bundle: &crate::bundle::Bundle,
+    overlay: &Overlay,
+    joined_edges: &[TableRow],
+    groups: &[ConflictGroup],
+) -> Result<String, String> {
+    let (added_edges, removed_edges) = replacement_edge_diff(&bundle.edges, joined_edges, overlay)?;
+    let replacement_groups = replacement_conflict_groups(&bundle.nodes, groups, overlay);
+    let new_or_changed_conflicts = changed_unresolved_conflicts(groups, &replacement_groups)?;
+    let summary = DiffSummary {
+        added_edges,
+        removed_edges,
+        new_or_changed_conflicts,
+    };
+    Ok(format!("{}\n", summary.to_json_string()?))
+}
+
 struct PreflightReport<'a> {
     snapshot_id: &'a str,
     robot_id: &'a str,
@@ -662,6 +888,9 @@ pub(crate) fn preflight_bundle_with_options(
             },
             &rows,
         );
+    }
+    if format == PreflightFormat::Json {
+        return render_json_preflight(&bundle, &overlay, &joined_edges, &groups);
     }
 
     render_preflight(PreflightReport {

@@ -232,6 +232,7 @@ pub(crate) struct RecordedClaim {
 // One recorded conflict as the graph carries it: the (id, subject) pair the
 // claims are grouped under, the status, any resolution provenance, and the
 // claims in table order.
+#[derive(Clone)]
 pub(crate) struct ConflictGroup {
     pub(crate) id: String,
     pub(crate) subject: String,

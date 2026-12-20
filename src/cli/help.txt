@@ -30,12 +30,30 @@ Traverse directions: out (from_class to to_class), in (to_class to from_class), 
 pub(crate) const PREFLIGHT_HELP: &str = "\
 priora preflight — join a bundle with a local overlay and print the join report
 
-Usage: priora preflight [--robot <ROBOT_ID>] [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
+Usage: priora preflight [--robot <ROBOT_ID>] [--format json|text] [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
 
 Reads BUNDLE_DIR's three Parquet tables and the overlay JSON in-process, with no network \
 and nothing written. The overlay format is priora-local-overlay format_version 1, whose \
 required pin names an asset, a 40-hex commit, and an https source_url. Pin-only overlays keep \
 the exact behaviour and bytes they have today.
+
+`--format text` is the default and prints the existing additive report unchanged; \
+`--format=json` and `--format=text` are also accepted. `--format json` prints one JSON object \
+with exactly the shared `added_edges`, `removed_edges`, and `new_or_changed_conflicts` lists \
+and the same item fields as `compare --format json`, including `asserting_source`. This JSON \
+is replacement impact, not a dump of the joined tables: `added_edges` are the edges the join \
+introduces on local:<overlay_id>; `removed_edges` are bundle edges whose `from` or `to` is \
+the pinned asset and that the join does not re-create on the local pin. A copied `uses` or \
+`describes` edge that is re-created on the local pin appears added on the local id and must not \
+appear as removed on the public id. The in-memory join and the default text report stay additive.
+
+For a SimulationAsset pin, the replacement view treats `pin.commit` as one \
+declared_structured_field claim about the asset's upstream commit, asserted by \
+`pin.source_url`. It is added to the pinned asset's recorded menagerie-upstream-commit \
+conflict, or introduces that conflict against the asset's single recorded upstream_commit \
+when they differ. Claims are then re-evaluated under the evidence-kind rule: only unresolved \
+conflicts introduced or changed by the replacement are listed, and resolved conflicts are \
+omitted.
 
 The overlay may also state an optional conditions object of local scene premises:
   fps             a JSON number.
@@ -116,9 +134,10 @@ set or status changed. Each item has `id`, `subject`, and `claims`; each claim h
 and `asserting_source` (the conflicts table's `claim_source_url`). Conflicts resolved by the \
 evidence-kind rule are omitted. All lists and claims are deterministically sorted.
 
-The same three-list shape is what `preflight --format json` will reuse. For preflight, the \
+The same three-list shape is what `preflight --format json` reuses. For preflight, the \
 in-memory join and default text stay additive, while the preflight JSON summary reports \
-replacement impact (what would be gained and lost if the pin replaced the public asset).
+replacement impact (what would be gained and lost if the pin replaced the public asset), not \
+a dump of the joined tables.
 ";
 
 pub(crate) const PUBLISH_LAYOUT_HELP: &str = "\
@@ -333,7 +352,7 @@ Usage: priora [OPTIONS]
        priora publish-upload-plan <TREE_DIR>
        priora compare [--format json|text] <OLD_BUNDLE> <NEW_BUNDLE>
        priora collect-search <PARQUET_DIR|live|scheduled> <BUNDLE_DIR> <SNAPSHOT_ID> [--definition <PATH>] [--max-items <N>] [--state-dir <DIR>]
-       priora preflight [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
+       priora preflight [--format json|text] [--runtime-json] <BUNDLE_DIR> <OVERLAY.json>
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
        priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
