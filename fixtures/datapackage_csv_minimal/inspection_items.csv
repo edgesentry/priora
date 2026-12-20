@@ -1,0 +1,4 @@
+item_id,category,count,weight_kg,verified
+ITEM-001,bracket,2,1.25,true
+ITEM-002,housing,1,3.5,false
+ITEM-003,bracket,4,0.75,true

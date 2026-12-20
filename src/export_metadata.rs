@@ -24,6 +24,7 @@ pub enum MetadataFormat {
     Dcat,
     Croissant,
     Prov,
+    DataPackage,
 }
 
 impl MetadataFormat {
@@ -32,8 +33,9 @@ impl MetadataFormat {
             "dcat" => Ok(Self::Dcat),
             "croissant" => Ok(Self::Croissant),
             "prov" => Ok(Self::Prov),
+            "datapackage" => Ok(Self::DataPackage),
             _ => Err(format!(
-                "error: unknown export-metadata --format '{value}'; allowed values are 'dcat', 'croissant', and 'prov'\n"
+                "error: unknown export-metadata --format '{value}'; allowed values are 'dcat', 'croissant', 'prov', and 'datapackage'\n"
             )),
         }
     }
@@ -119,6 +121,9 @@ pub fn export_metadata_with_mapping_and_base_url(
         MetadataFormat::Dcat => export_dcat(&bundle, dir, mapping, validated_base_url),
         MetadataFormat::Croissant => export_croissant(&bundle, dir, mapping),
         MetadataFormat::Prov => export_prov(&bundle, mapping, env!("CARGO_PKG_VERSION")),
+        MetadataFormat::DataPackage => {
+            crate::datapackage::export_datapackage(&bundle, dir, validated_base_url)
+        }
     }
 }
 

@@ -266,9 +266,9 @@ Intent without traverse (returns nodes with or without edges):
 ";
 
 pub(crate) const EXPORT_METADATA_HELP: &str = "\
-priora export-metadata — export snapshot metadata as DCAT, Croissant JSON-LD, or PROV-O
+priora export-metadata — export snapshot metadata as DCAT, Croissant JSON-LD, PROV-O, or Frictionless Data Package
 
-Usage: priora export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>] [--base-url <URL>]
+Usage: priora export-metadata --format <dcat|croissant|prov|datapackage> <BUNDLE_DIR> [--out <FILE>] [--base-url <URL>]
 
 Reads BUNDLE_DIR locally with no network access and emits deterministic metadata using the \
 vocabulary mappings declared in ontology/lineage.linkml.yaml:
@@ -337,7 +337,7 @@ Usage: priora [OPTIONS]
        priora schema
        priora query <PARQUET_DIR> <INTENT.json>
        priora query [--offline] [--base-url URL] [--cache-dir DIR] [--explain] <INTENT.json>
-       priora export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>]
+       priora export-metadata --format <dcat|croissant|prov|datapackage> <BUNDLE_DIR> [--out <FILE>]
        priora snapshot-stats <BUNDLE_DIR> [--require-large]
        priora demo-check <BUNDLE_DIR> [DEMO_INTENT_DIR]
 
@@ -416,7 +416,7 @@ Commands:
                                         ontology, execute it in-process on Relate over local Parquet
                                         tables, or use one INTENT.json to query the cached latest
                                         published snapshot (see `priora query --help`)
-  export-metadata --format <dcat|croissant|prov> <BUNDLE_DIR> [--out <FILE>]
+  export-metadata --format <dcat|croissant|prov|datapackage> <BUNDLE_DIR> [--out <FILE>]
                                         Export snapshot metadata as W3C DCAT Turtle, MLCommons
                                         Croissant JSON-LD, or W3C PROV-O Turtle using the mappings
                                         declared in ontology/lineage.linkml.yaml

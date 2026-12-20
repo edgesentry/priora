@@ -194,6 +194,8 @@ const OFFLINE_PRODUCTION_SOURCES: &[(&str, &str)] = &[
     ("compare.rs", include_str!("compare.rs")),
     ("conditions.rs", include_str!("conditions.rs")),
     ("conflict.rs", include_str!("conflict.rs")),
+    ("csv_import.rs", include_str!("csv_import.rs")),
+    ("datapackage.rs", include_str!("datapackage.rs")),
     ("diff_summary.rs", include_str!("diff_summary.rs")),
     ("demo_check.rs", include_str!("demo_check.rs")),
     ("embedded.rs", include_str!("embedded.rs")),
@@ -277,6 +279,7 @@ const ALLOWED_MANIFEST_DEPS: &[&str] = &[
     "parquet",
     "serde_json",
     "saphyr",
+    "csv",
 ];
 
 const FORBIDDEN_MANIFEST_DEPS: &[&str] = &[
